@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -12,22 +13,32 @@ namespace SETest
     {
         const string Usage = @"SETest - Space Engineers script test runner
 
-  SETest.exe                       open the window
-  setest list [--code FS] [--blueprint NAME] [--all]
-                                   TEST-* blueprints (or one, or every blueprint with a PB) and their programmable blocks
-  setest push <code> [--blueprint NAME] [--clear-customdata [targets|all]] [--all]
+  SETest.exe                       open the window (the watcher runs while it is open)
+  setest list [--code FS] [--blueprint NAME]
+                                   TEST-* blueprints (or one) and their programmable blocks
+  setest list --name TEXT [--since 2026-12-01|7d] [--sort name|created|changed|size|grids|blocks] [--reverse]
+              [--has-pb] [--tagged] [--detail] [--no-refresh]
+                                   table of ALL blueprints (from the cached index): created, changed, size, grid size, grids, blocks, scripts
+  setest index [--rebuild]         refresh the blueprint index (bpindex.json); only changed blueprints are re-parsed
+  setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
                      [--pick NAME|#INDEX] [--force] [--script FILE] [--dry-run]
                                    put the deployed script into TEST-<code>-* blueprints (or NAME)
-  setest watch [--clear-customdata [targets|all]]
+  setest watch [--clear-customdata]
                                    push automatically after every MDK deploy (Ctrl+C to stop)
+  setest project list              the open projects and what their setest.json says
+  setest project add <folder> [--create [--code X] [--name N] [--pb-tag T] [--deploy D] [--sections ""A;B;C""] [--owns-pb-data]]
+                                   open a project; --create writes a setest.json first if the folder has none
+  setest project remove <code>     close a project (only removes it from the list, deletes nothing)
   setest roundtrip [--blueprint NAME | --all]
                                    read-only: check a blueprint re-saves byte-identical
-  setest config                    show settings.json path and the script map
+  setest config                    show settings.json path and the open projects
   setest help
 
-Codes come from settings.json (FS, CS, HS, GPS, SM, RG).
---pick   choose the block when none is tagged [code] (it gets ' [code]' appended), or one of several tagged
---all    push to every block tagged [code] when there is more than one
+Codes come from each project's setest.json.
+--clear-customdata      remove only the Custom Data sections the script's setest.json lists (other scripts' data stays)
+--wipe-all-customdata   DANGEROUS: empty the Custom Data of EVERY block in the blueprint
+--pick   choose the block when none carries the tag (it gets ' <tag>' appended to its name), or one of several tagged
+--all    push to every block carrying the tag when there is more than one
 --force  overwrite a block whose script carries another code's stamp
 Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched.";
 
@@ -39,7 +50,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
             public string Get(string f) { string v; return Flags.TryGetValue(f, out v) ? v : null; }
         }
 
-        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code" };
+        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code", "--name", "--pb-tag", "--deploy", "--sections", "--since", "--sort" };
 
         static Args Parse(IEnumerable<string> raw)
         {
@@ -56,21 +67,23 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                 }
                 else if (t.Equals("--clear-customdata", StringComparison.OrdinalIgnoreCase))
                 {
-                    string v = "targets";
-                    if (i + 1 < list.Count && new[] { "targets", "all", "none" }.Contains(list[i + 1].ToLowerInvariant())) v = list[++i].ToLowerInvariant();
-                    a.Flags[t] = v;
+                    string v = "manifest";
+                    if (i + 1 < list.Count && new[] { "manifest", "targets", "all", "none" }.Contains(list[i + 1].ToLowerInvariant())) v = list[++i].ToLowerInvariant();
+                    if (v == "all") throw new ArgumentException("--clear-customdata no longer takes 'all'. Use --wipe-all-customdata to empty every block's Custom Data.");
+                    a.Flags[t] = v == "none" ? "none" : "manifest";
                 }
                 else a.Flags[t] = "";
             }
             return a;
         }
 
-        static CustomDataMode ParseCd(string v)
+        static CustomDataMode ParseCd(Args a, string fallback = "none")
         {
-            switch ((v ?? "none").ToLowerInvariant())
+            if (a.Has("--wipe-all-customdata")) return CustomDataMode.WipeAll;
+            switch ((a.Get("--clear-customdata") ?? fallback ?? "none").ToLowerInvariant())
             {
-                case "targets": return CustomDataMode.Targets;
-                case "all": return CustomDataMode.All;
+                case "manifest": return CustomDataMode.Manifest;
+                case "wipe-all": return CustomDataMode.WipeAll;
                 default: return CustomDataMode.None;
             }
         }
@@ -88,7 +101,9 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                 {
                     case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage); return 0;
                     case "config": return Config(s);
-                    case "list": return List(p, a);
+                    case "project": return ProjectCmd(s, a);
+                    case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
+                    case "index": return IndexCmd(p, a);
                     case "push": return Push(p, a);
                     case "watch": return Watch(s, p, a);
                     case "roundtrip": return RoundTrip(p, a);
@@ -105,29 +120,169 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
             Console.WriteLine("blueprints: " + AppSettings.Expand(s.BlueprintsDir));
             Console.WriteLine("backups:    " + AppSettings.Expand(s.BackupDir));
             Console.WriteLine("deploys:    " + AppSettings.Expand(s.IngameScriptsDir));
-            foreach (var d in s.Scripts)
+            return ProjectList(s);
+        }
+
+        static int ProjectList(AppSettings s)
+        {
+            foreach (var d in s.Projects)
             {
                 var g = Git.Get(d.RepoPath, s.GitExe);
                 Console.WriteLine();
-                Console.WriteLine(d.Code.PadRight(4) + d.Name);
+                Console.WriteLine(d.Code.PadRight(4) + d.Name + "   pb tag " + d.PbTag);
+                Console.WriteLine("    folder:  " + d.Folder);
                 Console.WriteLine("    repo:    " + d.RepoPath + "  [" + g.Short + "]");
-                Console.WriteLine("    project: " + d.ProjectPath + (Directory.Exists(d.ProjectPath) ? "" : "  (missing)"));
                 Console.WriteLine("    deploy:  " + d.DeployPath + (d.DeployExists ? "" : "  (missing)"));
+                Console.WriteLine("    custom data: " + (d.OwnsWholePb ? "owns the whole PB Custom Data (not INI)" + (d.Sections.Count > 0 ? "; plus " : "") : "") + (d.Sections.Count > 0 ? string.Join(", ", d.Sections.Select(x => "[" + x + "]")) : (d.OwnsWholePb ? "" : "none (script does not use Custom Data)")));
                 if (!string.IsNullOrEmpty(d.Note)) Console.WriteLine("    note:    " + d.Note);
             }
+            foreach (var e in s.ProjectErrors)
+            {
+                Console.WriteLine();
+                Console.WriteLine("(not loaded) " + e.Key + "   " + e.Value);
+            }
+            if (s.Projects.Count == 0 && s.ProjectErrors.Count == 0) Console.WriteLine("No projects open. Add one with: setest project add <folder>");
             return 0;
         }
 
-        static void PrintBlocks(BlueprintFile bp, IEnumerable<PbBlock> blocks, string code)
+        static int ProjectCmd(AppSettings s, Args a)
+        {
+            var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "list";
+            switch (sub)
+            {
+                case "list": return ProjectList(s);
+                case "remove": case "close":
+                    if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: setest project remove <code>"); return 1; }
+                    if (!s.RemoveProject(a.Pos[1])) { Console.Error.WriteLine("No open project '" + a.Pos[1] + "'."); return 1; }
+                    Console.WriteLine("Closed " + a.Pos[1] + ". Nothing was deleted.");
+                    return 0;
+                case "add": case "open":
+                    {
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: setest project add <folder> [--create ...]"); return 1; }
+                        var folder = Path.GetFullPath(AppSettings.Expand(a.Pos[1]));
+                        if (!Directory.Exists(folder)) { Console.Error.WriteLine("Folder not found: " + folder); return 1; }
+                        var mp = Path.Combine(folder, "setest.json");
+                        if (!File.Exists(mp))
+                        {
+                            if (!a.Has("--create"))
+                            {
+                                bool found;
+                                var g = Manifest.Guess(folder, s, out found);
+                                Console.Error.WriteLine("No setest.json in " + folder + ".");
+                                Console.Error.WriteLine("Create one with: setest project add \"" + folder + "\" --create   (guess: code " + g.Code + ", name '" + g.Name + "', deploy '" + g.Deploy + "'" + (found ? "" : ", deploy not found yet") + ")");
+                                return 1;
+                            }
+                            bool df;
+                            var m = Manifest.Guess(folder, s, out df);
+                            if (a.Get("--code") != null) { m.Code = a.Get("--code").ToUpperInvariant(); m.PbTag = "[" + m.Code + "]"; }
+                            if (a.Get("--name") != null) m.Name = a.Get("--name");
+                            if (a.Get("--pb-tag") != null) m.PbTag = a.Get("--pb-tag");
+                            if (a.Get("--deploy") != null) m.Deploy = a.Get("--deploy");
+                            if (a.Get("--sections") != null) m.CustomData = a.Get("--sections").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
+                            m.OwnsWholePbCustomData = a.Has("--owns-pb-data");
+                            var err = m.Validate();
+                            if (err != null) { Console.Error.WriteLine("Cannot create setest.json: " + err); return 1; }
+                            m.Save(mp);
+                            Console.WriteLine("Wrote " + mp + " (not committed; commit it in the project's repo when you are happy with it)");
+                        }
+                        string error;
+                        var p = s.AddProject(folder, out error);
+                        if (p == null) { Console.Error.WriteLine(error); return 1; }
+                        Console.WriteLine("Opened " + p.Code + " · " + p.Name + (p.DeployExists ? "" : "   (no deploy at " + p.DeployPath + " yet)"));
+                        return 0;
+                    }
+                default:
+                    Console.Error.WriteLine("Unknown project command '" + sub + "'. Use list, add or remove."); return 1;
+            }
+        }
+
+        static void PrintBlocks(BlueprintFile bp, IEnumerable<PbBlock> blocks, string tag)
         {
             foreach (var pb in blocks)
                 Console.WriteLine(string.Format("    #{0,-3} {1,-40} grid: {2,-28} script: {3}{4}", pb.Index, "\"" + pb.DisplayName + "\"", pb.Grid, pb.ScriptSummary,
-                    code != null && pb.HasTag(code) ? "   <- tagged" : ""));
+                    tag != null && pb.HasTag(tag) ? "   <- tagged" : ""));
+        }
+
+        static bool IsTableMode(Args a)
+        {
+            return a.Has("--name") || a.Has("--since") || a.Has("--sort") || a.Has("--all") || a.Has("--has-pb") || a.Has("--tagged") || a.Has("--reverse") || a.Has("--detail") || a.Has("--no-refresh");
+        }
+
+        static BlueprintIndex OpenIndex(Pusher p)
+        {
+            return BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), p.BlueprintsDir);
+        }
+
+        static int IndexCmd(Pusher p, Args a)
+        {
+            var cache = Path.Combine(Program.ExeDir, "bpindex.json");
+            if (a.Has("--rebuild") && File.Exists(cache)) File.Delete(cache);
+            var idx = OpenIndex(p);
+            var st = idx.Refresh();
+            Console.WriteLine(st.ToString());
+            return 0;
+        }
+
+        static bool ParseSince(string v, out DateTime since)
+        {
+            var m = System.Text.RegularExpressions.Regex.Match(v.Trim(), @"^(\d+)\s*([hdw])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            if (m.Success)
+            {
+                double n = double.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture);
+                var u = char.ToLowerInvariant(m.Groups[2].Value[0]);
+                since = DateTime.Now - TimeSpan.FromHours(u == 'h' ? n : u == 'd' ? n * 24 : n * 168);
+                return true;
+            }
+            return DateTime.TryParse(v, CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out since);
+        }
+
+        class TRow { public BpEntry E; public string Scripts; public int Tagged; }
+
+        static int Table(Pusher p, Args a)
+        {
+            DateTime since = DateTime.MinValue;
+            if (a.Get("--since") != null && !ParseSince(a.Get("--since"), out since)) { Console.Error.WriteLine("--since: use a date like 2026-12-01 or a span like 7d, 12h, 2w"); return 1; }
+            var sort = (a.Get("--sort") ?? "changed").ToLowerInvariant();
+            if (!new[] { "name", "created", "changed", "size", "grids", "blocks", "gridsize" }.Contains(sort)) { Console.Error.WriteLine("--sort: name, created, changed, size, grids, blocks or gridsize"); return 1; }
+            var idx = OpenIndex(p);
+            if (!a.Has("--no-refresh") || idx.Entries.Count == 0) idx.Refresh();
+            var all = idx.Entries;
+            var rows = all.Where(e => a.Get("--name") == null || e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0)
+                          .Where(e => e.Changed >= since)
+                          .Select(e => { int t, u; var sc = e.ScriptsText(p.S.Projects, out t, out u); return new TRow { E = e, Scripts = sc, Tagged = t }; })
+                          .Where(r => !(a.Has("--has-pb") || a.Has("--all")) || r.E.HasPb)
+                          .Where(r => !a.Has("--tagged") || r.Tagged > 0).ToList();
+            IOrderedEnumerable<TRow> ordered;
+            switch (sort)
+            {
+                case "name": ordered = rows.OrderBy(r => r.E.Name, StringComparer.OrdinalIgnoreCase); break;
+                case "created": ordered = rows.OrderByDescending(r => r.E.CreatedTicks); break;
+                case "size": ordered = rows.OrderByDescending(r => r.E.FolderBytes); break;
+                case "grids": ordered = rows.OrderByDescending(r => r.E.Grids); break;
+                case "blocks": ordered = rows.OrderByDescending(r => r.E.Blocks); break;
+                case "gridsize": ordered = rows.OrderBy(r => r.E.GridSize); break;
+                default: ordered = rows.OrderByDescending(r => r.E.SbcTicks); break;
+            }
+            var list = ordered.ToList();
+            if (a.Has("--reverse")) list.Reverse();
+            Console.WriteLine(string.Format("{0,-44} {1,-16} {2,-16} {3,9} {4,-6} {5,5} {6,7}  {7}", "Name", "Created", "Last changed", "Size", "Grid", "Grids", "Blocks", "Scripts"));
+            foreach (var r in list)
+            {
+                var e = r.E;
+                var nm = e.Name.Length > 44 ? e.Name.Substring(0, 43) + "…" : e.Name;
+                Console.WriteLine(string.Format("{0,-44} {1,-16} {2,-16} {3,9} {4,-6} {5,5} {6,7}  {7}", nm, e.Created.ToString("yyyy-MM-dd HH:mm"), e.Changed.ToString("yyyy-MM-dd HH:mm"),
+                    BlueprintIndex.FormatBytes(e.FolderBytes), e.GridSize, e.Grids, e.Blocks, e.Error != null ? "ERROR " + e.Error : r.Scripts));
+                if (a.Has("--detail")) foreach (var pb in e.Pbs) Console.WriteLine("      PB \"" + pb.Name + "\"  " + (pb.Stamp ?? "(no stamp)"));
+            }
+            Console.WriteLine(list.Count + " of " + all.Count + " blueprints");
+            return 0;
         }
 
         static int List(Pusher p, Args a)
         {
             var code = a.Get("--code");
+            var lp = code != null ? p.S.Find(code) : null;
+            var ltag = lp != null ? lp.PbTag : null;
             List<string> dirs;
             if (a.Get("--blueprint") != null) dirs = new List<string> { p.ResolveBlueprintDir(a.Get("--blueprint")) };
             else if (a.Has("--all"))
@@ -149,7 +304,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                 {
                     var bp = BlueprintFile.Load(d);
                     Console.WriteLine(bp.Name + "  (" + bp.GridCount + " grid(s), " + bp.Pbs.Count + " programmable block(s)" + (File.Exists(bp.B5Path) ? ", has bp.sbcB5" : "") + ")");
-                    PrintBlocks(bp, bp.Pbs, code);
+                    PrintBlocks(bp, bp.Pbs, ltag);
                 }
                 catch (Exception ex) { Console.WriteLine(Path.GetFileName(d) + "  ERROR " + ex.Message); }
             }
@@ -173,23 +328,23 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                 return null;
             }
 
-            public PbBlock PickUntagged(BlueprintFile bp, string code)
+            public PbBlock PickUntagged(BlueprintFile bp, string tag)
             {
                 var m = Match(bp, bp.Pbs);
                 if (m != null) return m;
-                Console.WriteLine("  No block tagged [" + code + "] in " + bp.Name + ". Programmable blocks:");
-                PrintBlocks(bp, bp.Pbs, code);
-                Console.WriteLine("  Re-run with --pick \"<name>\" or --pick #<index>; the block gets ' [" + code + "]' added to its name.");
+                Console.WriteLine("  No block tagged " + tag + " in " + bp.Name + ". Programmable blocks:");
+                PrintBlocks(bp, bp.Pbs, tag);
+                Console.WriteLine("  Re-run with --pick \"<name>\" or --pick #<index>; the block gets ' " + tag + "' added to its name.");
                 return null;
             }
 
-            public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string code, List<PbBlock> tagged)
+            public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged)
             {
                 if (All) return tagged;
                 var m = Match(bp, tagged);
                 if (m != null) return new List<PbBlock> { m };
-                Console.WriteLine("  " + tagged.Count + " blocks are tagged [" + code + "] in " + bp.Name + ":");
-                PrintBlocks(bp, tagged, code);
+                Console.WriteLine("  " + tagged.Count + " blocks are tagged " + tag + " in " + bp.Name + ":");
+                PrintBlocks(bp, tagged, tag);
                 Console.WriteLine("  Re-run with --all, or --pick to choose one.");
                 return null;
             }
@@ -209,7 +364,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
             {
                 Code = a.Pos[0].ToUpperInvariant(),
                 Blueprint = a.Get("--blueprint"),
-                CustomData = ParseCd(a.Get("--clear-customdata")),
+                CustomData = ParseCd(a),
                 ScriptPath = a.Get("--script"),
                 DryRun = a.Has("--dry-run"),
             };
@@ -222,7 +377,8 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
 
         static int Watch(AppSettings s, Pusher p, Args a)
         {
-            var w = new DeployWatcher(s, p) { CustomData = ParseCd(a.Get("--clear-customdata") ?? s.WatcherCustomData) };
+            if (a.Has("--wipe-all-customdata")) { Console.Error.WriteLine("The watcher never wipes all Custom Data unattended. Use --clear-customdata (script's own sections only)."); return 1; }
+            var w = new DeployWatcher(s, p) { CustomData = a.Has("--wipe-all-customdata") ? CustomDataMode.None : ParseCd(a, s.WatcherCustomData) };
             var stop = new ManualResetEvent(false);
             Console.CancelKeyPress += (o, e) => { e.Cancel = true; stop.Set(); };
             w.Start();

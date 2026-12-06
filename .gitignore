@@ -6,3 +6,4 @@ obj/
 setest.log
 settings.json
 *.setest-tmp
+bpindex.json*

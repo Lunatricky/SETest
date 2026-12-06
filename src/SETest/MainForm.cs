@@ -14,6 +14,7 @@ namespace SETest
     {
         readonly AppSettings S;
         readonly Pusher P;
+        BlueprintIndex _index;
         DeployWatcher _watcher;
         readonly Dictionary<string, GitState> _git = new Dictionary<string, GitState>(StringComparer.OrdinalIgnoreCase);
 
@@ -21,15 +22,15 @@ namespace SETest
         CheckBox _watch;
         Label _lblTitle, _lblChars, _lblStamp, _lblTree, _note;
         Button _btnPushAll, _btnOther, _btnRefresh;
-        CheckBox _chkCd;
-        ComboBox _cmbCd;
+        CheckBox _chkCd, _chkWipe;
+        Button _btnAdd, _btnClose;
         DataGridView _grid;
         TextBox _log;
         readonly List<Button> _tabs = new List<Button>();
         readonly List<Control> _pages = new List<Control>();
         Action<string, string> _logHandler;
 
-        ScriptDef Current { get { return _scripts.SelectedItem as ScriptDef; } }
+        Project Current { get { return _scripts.SelectedItem as Project; } }
 
         public MainForm(AppSettings s)
         {
@@ -52,8 +53,8 @@ namespace SETest
                 try { BeginInvoke((Action)(() => AppendLog(lvl, line))); } catch { }
             };
             Log.Line += _logHandler;
-            Load += (o, e) => { Log.Info("SETest window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath); RefreshAll(); };
-            FormClosing += (o, e) => { Log.Line -= _logHandler; if (_watcher != null) _watcher.Stop(); };
+            Load += (o, e) => { _index = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir); _index.RefreshAsync(); Log.Info("SETest window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath); RefreshAll(); if (S.WatcherOnWithWindow) _watch.Checked = true; };
+            FormClosing += (o, e) => { if (_index != null) _index.Cancel(); Log.Line -= _logHandler; if (_watcher != null) _watcher.Stop(); };
         }
 
         // ---------------- layout ----------------
@@ -70,7 +71,7 @@ namespace SETest
             _watch.FlatAppearance.CheckedBackColor = Theme.Sel;
             _watch.CheckedChanged += (o, e) => ToggleWatcher();
             bar.Controls.Add(_watch);
-            bar.Controls.Add(Theme.Label("MDK deploys → auto push to tagged " + S.TestPrefix + "<code>-* blueprints", Theme.Dim));
+            bar.Controls.Add(Theme.Label("MDK deploys → auto push to tagged " + S.TestPrefix + "<code>-* blueprints (while this window is open)", Theme.Dim));
             bar.Controls.Add(Theme.Label("World save → auto check (next stage)", Theme.Dim));
             bar.Controls.Add(Theme.Label("Blueprints: " + P.BlueprintsDir, Theme.Dim, Theme.Mono));
             return bar;
@@ -85,7 +86,7 @@ namespace SETest
                 Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Theme.Side, ForeColor = Theme.Txt,
                 DrawMode = DrawMode.OwnerDrawFixed, ItemHeight = 48, IntegralHeight = false,
             };
-            foreach (var d in S.Scripts) _scripts.Items.Add(d);
+            ReloadList();
             _scripts.DrawItem += DrawScript;
             _scripts.SelectedIndexChanged += (o, e) => RefreshPush();
             var legend = new Label
@@ -93,14 +94,23 @@ namespace SETest
                 Dock = DockStyle.Bottom, Height = 54, ForeColor = Theme.Dim, Padding = new Padding(14, 4, 8, 0), Font = new Font("Segoe UI", 8f),
                 Text = "Dot: grey = deployed script.cs found\namber = no deploy yet. Test results\nreplace this in the next stage.",
             };
-            side.Controls.Add(_scripts); side.Controls.Add(head); side.Controls.Add(legend);
+            var btns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(10, 6, 0, 0), WrapContents = false };
+            _btnAdd = Theme.Button("Add project…");
+            _btnClose = Theme.Button("Close project");
+            var tip0 = new ToolTip();
+            tip0.SetToolTip(_btnAdd, "Open an MDK project folder. If it has no setest.json you can create one.");
+            tip0.SetToolTip(_btnClose, "Remove the selected project from this list. Nothing is deleted.");
+            _btnAdd.Click += (o, e) => AddProject();
+            _btnClose.Click += (o, e) => CloseProject();
+            btns.Controls.Add(_btnAdd); btns.Controls.Add(_btnClose);
+            side.Controls.Add(_scripts); side.Controls.Add(head); side.Controls.Add(btns); side.Controls.Add(legend);
             return side;
         }
 
         void DrawScript(object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0) return;
-            var d = (ScriptDef)_scripts.Items[e.Index];
+            var d = (Project)_scripts.Items[e.Index];
             var sel = (e.State & DrawItemState.Selected) != 0;
             var g = e.Graphics;
             using (var bg = new SolidBrush(sel ? Theme.Sel : Theme.Side)) g.FillRectangle(bg, e.Bounds);
@@ -183,7 +193,7 @@ namespace SETest
         Control BuildPushPage()
         {
             var page = new Panel();
-            var card = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Theme.Panel, Padding = new Padding(12, 10, 12, 8) };
+            var card = new Panel { Dock = DockStyle.Top, Height = 124, BackColor = Theme.Panel, Padding = new Padding(12, 10, 12, 8) };
             var row1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false };
             _lblTitle = Theme.Label("", Theme.Txt, Theme.UiBold); _lblTitle.Margin = new Padding(0, 4, 14, 0);
             _lblChars = Theme.Label("", Theme.Txt, Theme.Mono);
@@ -194,12 +204,10 @@ namespace SETest
             var row2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
             _btnPushAll = Theme.Button("Push to all blueprints", true);
             _btnPushAll.Click += (o, e) => PushInteractive(null);
-            _chkCd = new CheckBox { Text = "Clear Custom Data:", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(6, 6, 2, 0) };
-            _cmbCd = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat, BackColor = Theme.Btn, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 14, 0) };
-            _cmbCd.Items.AddRange(new object[] { "target blocks only", "all blocks" });
-            _cmbCd.SelectedIndex = 0;
-            _cmbCd.SelectedIndexChanged += (o, e) => SyncWatcherCd();
+            _chkCd = new CheckBox { Text = "Clear this script's Custom Data (from setest.json)", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 6, 18, 0) };
             _chkCd.CheckedChanged += (o, e) => SyncWatcherCd();
+            _chkWipe = new CheckBox { Text = "Wipe ALL Custom Data (every block, every script)", AutoSize = true, ForeColor = Theme.Warn, Margin = new Padding(0, 6, 10, 0) };
+            _chkWipe.CheckedChanged += (o, e) => { if (_chkWipe.Checked) _chkCd.Checked = true; };
             // always on, shown so it's clear what a push does
             var chkBackup = Theme.Label("✓ Back up first", Theme.Dim);
             var chkB5 = Theme.Label("✓ Delete bp.sbcB5", Theme.Dim);
@@ -211,8 +219,12 @@ namespace SETest
             _btnOther.Click += (o, e) => PushOther();
             _btnRefresh = Theme.Button("Refresh");
             _btnRefresh.Click += (o, e) => RefreshAll();
-            row2.Controls.AddRange(new Control[] { _btnPushAll, _chkCd, _cmbCd, chkBackup, chkB5, _btnOther, _btnRefresh });
-            card.Controls.Add(row2); card.Controls.Add(row1);
+            row2.Controls.AddRange(new Control[] { _btnPushAll, _btnOther, _btnRefresh, chkBackup, chkB5 });
+            var row3 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
+            row3.Controls.AddRange(new Control[] { _chkCd, _chkWipe });
+            tip.SetToolTip(_chkCd, "Removes only the INI sections listed in this script's setest.json, from every block. Other scripts' sections stay untouched.\nIf the manifest says the script owns its whole PB Custom Data, the target block is emptied instead.");
+            tip.SetToolTip(_chkWipe, "Empties the Custom Data of EVERY block in the blueprint, including other scripts' settings. Applies to the next push only; the watcher never does this.");
+            card.Controls.Add(row3); card.Controls.Add(row2); card.Controls.Add(row1);
 
             _grid = new DataGridView { Dock = DockStyle.Fill };
             Theme.StyleGrid(_grid);
@@ -255,7 +267,7 @@ namespace SETest
             if (_scripts.SelectedIndex < 0 && _scripts.Items.Count > 0) _scripts.SelectedIndex = 0;
             Task.Run(() =>
             {
-                foreach (var d in S.Scripts)
+                foreach (var d in S.Projects)
                 {
                     var g = Git.Get(d.RepoPath, S.GitExe);
                     lock (_git) _git[d.Code] = g;
@@ -286,7 +298,7 @@ namespace SETest
             _lblStamp.Text = gs == null ? "stamp …" : "stamp " + gs.Stamp(d.Code);
             _lblTree.Text = gs == null ? "" : !gs.Ok ? gs.Error : gs.Dirty ? "uncommitted changes" : "clean tree";
             _lblTree.ForeColor = gs == null || !gs.Ok ? Theme.Bad : gs.Dirty ? Theme.Warn : Theme.Ok;
-            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.\nA blueprint with no [" + d.Code + "] block shows a picker on first push; the chosen block is tagged.";
+            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.\nA blueprint with no " + d.PbTag + " block shows a picker on first push; the chosen block is tagged.";
 
             _grid.Rows.Clear();
             var dirs = P.TestBlueprintDirs(d.Code);
@@ -309,10 +321,10 @@ namespace SETest
                 }
                 var time = File.GetLastWriteTime(bp.SbcPath);
                 var timeText = time.Date == DateTime.Today ? time.ToString("HH:mm") : time.ToString("dd MMM HH:mm");
-                var tagged = bp.Pbs.Where(b => b.HasTag(d.Code)).ToList();
+                var tagged = bp.Pbs.Where(b => b.HasTag(d.PbTag)).ToList();
                 if (tagged.Count == 0)
                 {
-                    int i = _grid.Rows.Add(bp.Name, "no [" + d.Code + "] block", bp.Pbs.Count + " PB(s)", "", "", timeText, "Pick & push");
+                    int i = _grid.Rows.Add(bp.Name, "no " + d.PbTag + " block", bp.Pbs.Count + " PB(s)", "", "", timeText, "Pick & push");
                     _grid.Rows[i].Tag = dir;
                     _grid.Rows[i].Cells["block"].Style.ForeColor = Theme.Warn;
                     continue;
@@ -324,17 +336,77 @@ namespace SETest
                     else if (b.StampCode != d.Code.ToUpperInvariant()) { state = b.StampText + "  ⚠ other script"; c = Theme.Bad; }
                     else if (gs != null && gs.Ok && b.StampSha == gs.Sha) { state = b.StampSha + " ✓ current" + (b.StampText.EndsWith("+dirty") ? " (+dirty)" : ""); c = Theme.Ok; }
                     else { state = b.StampSha + " ⚠ behind"; c = Theme.Warn; }
-                    var cd = b.CustomData;
-                    int i = _grid.Rows.Add(bp.Name, b.DisplayName, b.Grid, state, cd.Length == 0 ? "empty" : cd.Length.ToString("N0") + " chars", timeText, "Push");
+                    var secs = IniSections.SectionNames(b.CustomData);
+                    int mine = secs.Count(x => d.Owns(x)), other = secs.Count - mine;
+                    var cdText = b.CustomData.Length == 0 ? "empty" : secs.Count == 0 ? b.CustomData.Length.ToString("N0") + " chars (no INI)" : mine + " yours, " + other + " other";
+                    int i = _grid.Rows.Add(bp.Name, b.DisplayName, b.Grid, state, cdText, timeText, "Push");
                     _grid.Rows[i].Tag = dir;
                     _grid.Rows[i].Cells["script"].Style.ForeColor = c;
                 }
             }
         }
 
-        CustomDataMode CdMode { get { return !_chkCd.Checked ? CustomDataMode.None : _cmbCd.SelectedIndex == 1 ? CustomDataMode.All : CustomDataMode.Targets; } }
+        CustomDataMode CdMode { get { return _chkWipe.Checked ? CustomDataMode.WipeAll : _chkCd.Checked ? CustomDataMode.Manifest : CustomDataMode.None; } }
+        /// <summary>The watcher only ever clears the script's own sections, never everything.</summary>
+        CustomDataMode WatcherCd { get { return _chkCd.Checked ? CustomDataMode.Manifest : CustomDataMode.None; } }
 
-        void SyncWatcherCd() { if (_watcher != null) { _watcher.CustomData = CdMode; Log.Info("Watcher Custom Data: " + CdMode.ToString().ToLowerInvariant()); } }
+        void SyncWatcherCd() { if (_watcher != null) { _watcher.CustomData = WatcherCd; Log.Info("Watcher Custom Data: " + WatcherCd.ToString().ToLowerInvariant()); } }
+
+        void ReloadList(Project select = null)
+        {
+            var sel = select ?? (_scripts.SelectedItem as Project);
+            var code = sel == null ? null : sel.Code;
+            _scripts.Items.Clear();
+            foreach (var d in S.Projects) _scripts.Items.Add(d);
+            if (_scripts.Items.Count > 0)
+            {
+                int idx = code == null ? 0 : S.Projects.FindIndex(x => x.Code == code);
+                _scripts.SelectedIndex = idx < 0 ? 0 : idx;
+            }
+        }
+
+        void AddProject()
+        {
+            using (var fb = new FolderBrowserDialog { Description = "Pick the MDK project folder (the one with the .csproj)", ShowNewFolderButton = false })
+            {
+                var repos = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "source", "repos");
+                if (Directory.Exists(repos)) fb.SelectedPath = repos;
+                if (fb.ShowDialog(this) != DialogResult.OK) return;
+                var folder = fb.SelectedPath;
+                var mp = Path.Combine(folder, "setest.json");
+                if (!File.Exists(mp))
+                {
+                    if (Manifest.FindCsproj(folder) == null &&
+                        MessageBox.Show(this, "There is no .csproj in this folder. MDK projects keep setest.json next to the .csproj.\n\nUse this folder anyway?", "No .csproj here", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                        return;
+                    using (var f = new NewProjectForm(folder, S))
+                    {
+                        if (f.ShowDialog(this) != DialogResult.OK) return;
+                        try { f.Result.Save(mp); Log.Info("Wrote " + mp + " (not committed)"); }
+                        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not write setest.json", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
+                    }
+                }
+                string err;
+                var p = S.AddProject(folder, out err);
+                if (p == null) { MessageBox.Show(this, err, "Add project", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                ReloadList(p);
+                RestartWatcherIfOn();
+                RefreshAll();
+            }
+        }
+
+        void CloseProject()
+        {
+            var d = Current;
+            if (d == null) return;
+            if (MessageBox.Show(this, "Close " + d.Code + " · " + d.Name + "?\n\nIt is only removed from this list. No files, blueprints or backups are deleted, and its setest.json stays in the project folder.", "Close project", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            S.RemoveProject(d.Code);
+            ReloadList();
+            RestartWatcherIfOn();
+            RefreshAll();
+        }
+
+        void RestartWatcherIfOn() { if (_watch.Checked) { _watch.Checked = false; _watch.Checked = true; } }
 
         void PushInteractive(string dir)
         {
@@ -345,10 +417,14 @@ namespace SETest
                 MessageBox.Show(this, "No blueprints named " + S.TestPrefix + d.Code + "-* in\n" + P.BlueprintsDir + "\n\nSave a test ship in game with a name like " + S.TestPrefix + d.Code + "-Dock, or use \"Other blueprint…\".", "Nothing to push to", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
+            if (CdMode == CustomDataMode.WipeAll &&
+                MessageBox.Show(this, "This empties the Custom Data of EVERY block in the blueprint(s), including other scripts' settings and GPS libraries.\n\nTo remove only " + d.Code + "'s own sections, untick \"Wipe ALL\" and keep \"Clear this script's Custom Data\".\n\nWipe everything?", "Wipe ALL Custom Data?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            var mode = CdMode;
             Cursor = Cursors.WaitCursor;
             try
             {
-                var res = P.Push(new PushOptions { Code = d.Code, Blueprint = dir, CustomData = CdMode }, new GuiDecider(this));
+                var res = P.Push(new PushOptions { Code = d.Code, Blueprint = dir, CustomData = mode }, new GuiDecider(this));
                 var failed = res.Where(r => r.Status == PushStatus.Failed).ToList();
                 if (failed.Count > 0) MessageBox.Show(this, string.Join("\n\n", failed.Select(r => r.Blueprint + ": " + r.Message)), "Push failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
@@ -357,14 +433,14 @@ namespace SETest
                 Log.Error(ex.Message);
                 MessageBox.Show(this, ex.Message, "Push", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
-            finally { Cursor = Cursors.Default; RefreshPush(); }
+            finally { Cursor = Cursors.Default; if (mode == CustomDataMode.WipeAll) _chkWipe.Checked = false; RefreshPush(); }
         }
 
         void PushOther()
         {
             var d = Current;
             if (d == null) return;
-            using (var f = new BlueprintChooser(P.BlueprintsDir))
+            using (var f = new BlueprintChooser(_index, S.Projects))
             {
                 if (f.ShowDialog(this) != DialogResult.OK || f.Selected == null) return;
                 var name = f.Selected;
@@ -381,7 +457,7 @@ namespace SETest
             {
                 try
                 {
-                    _watcher = new DeployWatcher(S, P) { CustomData = CdMode };
+                    _watcher = new DeployWatcher(S, P) { CustomData = WatcherCd };
                     _watcher.Pushed += (code, res) => { try { BeginInvoke((Action)RefreshPush); } catch { } };
                     _watcher.Start();
                     _watch.Text = "●  Watcher on"; _watch.ForeColor = Theme.Ok;

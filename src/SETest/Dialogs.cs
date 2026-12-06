@@ -47,11 +47,11 @@ namespace SETest
     class AllOrOneForm : Form
     {
         public bool All;
-        public AllOrOneForm(string bpName, string code, int n)
+        public AllOrOneForm(string bpName, string tag, int n)
         {
             Theme.Dialog(this);
-            Text = "Several [" + code + "] blocks"; ClientSize = new System.Drawing.Size(460, 130);
-            var lbl = new Label { Text = n + " programmable blocks in " + bpName + " are tagged [" + code + "].\nPush to all of them, or choose one?", Dock = DockStyle.Top, Height = 64, Padding = new Padding(14, 14, 14, 0) };
+            Text = "Several " + tag + " blocks"; ClientSize = new System.Drawing.Size(460, 130);
+            var lbl = new Label { Text = n + " programmable blocks in " + bpName + " are tagged " + tag + ".\nPush to all of them, or choose one?", Dock = DockStyle.Top, Height = 64, Padding = new Padding(14, 14, 14, 0) };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var all = Theme.Button("Push to all " + n, true);
             var one = Theme.Button("Choose one…");
@@ -64,40 +64,263 @@ namespace SETest
         }
     }
 
-    /// <summary>Any blueprint folder, filtered by typing.</summary>
+    /// <summary>Any blueprint: sortable, filterable grid over the cached index (see BlueprintIndex).</summary>
     class BlueprintChooser : Form
     {
-        readonly TextBox _filter;
-        readonly ListBox _list;
-        readonly List<string> _names;
-        public string Selected { get { return _list.SelectedItem as string; } }
-
-        public BlueprintChooser(string root)
+        class Row
         {
+            public BpEntry E;
+            public string Name { get { return E.Name; } }
+            public DateTime Created { get { return E.Created; } }
+            public DateTime Changed { get { return E.Changed; } }
+            public long Size { get { return E.FolderBytes; } }
+            public string GridSize { get { return E.GridSize; } }
+            public int Grids { get { return E.Grids; } }
+            public int Blocks { get { return E.Blocks; } }
+            public string Scripts { get; set; }
+            public bool HasTagged;
+        }
+
+        readonly BlueprintIndex _index;
+        readonly IList<Project> _projects;
+        readonly TextBox _name;
+        readonly DateTimePicker _cFrom, _cTo, _mFrom, _mTo;
+        readonly NumericUpDown _sMin, _sMax;
+        readonly CheckBox _hasPb, _hasTagged;
+        readonly Label _status;
+        readonly DataGridView _grid;
+        readonly Button _refresh;
+        string _sortCol = "Changed";
+        bool _sortAsc;
+        string _keep;
+        bool _closed;
+        readonly Action _onUpdated;
+        readonly Action<IndexStats> _onDone;
+        List<Row> _shown = new List<Row>();
+        public string Selected { get { var r = Current(); return r == null ? null : r.Name; } }
+
+        Row Current() { return _grid.CurrentRow == null ? null : _grid.CurrentRow.DataBoundItem as Row; }
+
+        public BlueprintChooser(BlueprintIndex index, IList<Project> projects)
+        {
+            _index = index; _projects = projects;
             Theme.Dialog(this);
-            Text = "Push to another blueprint"; ClientSize = new System.Drawing.Size(520, 480);
-            _names = Directory.Exists(root) ? Directory.EnumerateDirectories(root).Where(d => File.Exists(Path.Combine(d, "bp.sbc"))).Select(Path.GetFileName).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList() : new List<string>();
-            _filter = new TextBox { Dock = DockStyle.Top, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
-            _list = new ListBox { Dock = DockStyle.Fill, BackColor = Theme.Bg, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, IntegralHeight = false };
-            var lbl = new Label { Text = "Type to filter. Your real blueprints are backed up before any change.", Dock = DockStyle.Top, Height = 28, Padding = new Padding(4, 6, 0, 0), ForeColor = Theme.Dim };
+            Text = "Push to another blueprint"; ClientSize = new System.Drawing.Size(1180, 660); MinimumSize = new System.Drawing.Size(900, 400);
+            var tip = new ToolTip();
+            Func<Control, Control> pad = c => { c.Margin = new Padding(0, 4, 10, 0); return c; };
+            Func<string, Label> lab = t => new Label { Text = t, AutoSize = true, ForeColor = Theme.Dim, Margin = new Padding(0, 9, 4, 0) };
+            Func<DateTimePicker> dtp = () => new DateTimePicker { Format = DateTimePickerFormat.Short, ShowCheckBox = true, Checked = false, Width = 112, Margin = new Padding(0, 4, 6, 0) };
+            Func<NumericUpDown> num = () => new NumericUpDown { Width = 66, Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Margin = new Padding(0, 4, 6, 0), BackColor = Theme.Panel, ForeColor = Theme.Txt, Value = 0 };
+
+            _name = new TextBox { Width = 220, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 5, 14, 0) };
+            _hasPb = new CheckBox { Text = "Has PB", AutoSize = true, Margin = new Padding(0, 6, 12, 0) };
+            _hasTagged = new CheckBox { Text = "Has tagged PB", AutoSize = true, Margin = new Padding(0, 6, 12, 0) };
+            tip.SetToolTip(_hasTagged, "A programmable block whose name contains the tag of one of your open projects, such as [FS].");
+            var reset = Theme.Button("Reset filters"); reset.Margin = new Padding(0, 2, 8, 0);
+            _refresh = Theme.Button("Refresh index"); _refresh.Margin = new Padding(0, 2, 8, 0);
+            tip.SetToolTip(_refresh, "Re-reads blueprints that changed since last time. Unchanged ones come from the cache (bpindex.json).");
+            var row1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0) };
+            row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, reset, _refresh });
+
+            _cFrom = dtp(); _cTo = dtp(); _mFrom = dtp(); _mTo = dtp(); _sMin = num(); _sMax = num();
+            var row2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0) };
+            row2.Controls.AddRange(new Control[] { lab("Created"), _cFrom, lab("to"), _cTo, new Label { Width = 14 }, lab("Changed"), _mFrom, lab("to"), _mTo, new Label { Width = 14 }, lab("Size MB"), _sMin, lab("to"), _sMax });
+            tip.SetToolTip(_sMax, "0 = no upper limit");
+
+            _status = new Label { Dock = DockStyle.Bottom, Height = 24, Padding = new Padding(8, 4, 0, 0), ForeColor = Theme.Dim };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var ok = Theme.Button("Select", true); ok.DialogResult = DialogResult.OK;
             var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
             bar.Controls.Add(cancel); bar.Controls.Add(ok);
             AcceptButton = ok; CancelButton = cancel;
-            _filter.TextChanged += (s, e) => Fill();
-            _list.DoubleClick += (s, e) => { if (Selected != null) { DialogResult = DialogResult.OK; Close(); } };
-            Controls.Add(_list); Controls.Add(_filter); Controls.Add(lbl); Controls.Add(bar);
+
+            _grid = new DataGridView { Dock = DockStyle.Fill, AutoGenerateColumns = false, AllowUserToAddRows = false, AllowUserToDeleteRows = false, ReadOnly = true, MultiSelect = false, SelectionMode = DataGridViewSelectionMode.FullRowSelect, RowHeadersVisible = false };
+            Theme.StyleGrid(_grid);
+            Action<string, string, int, string, DataGridViewContentAlignment> col = (prop, head, w, fmt, al) =>
+            {
+                var c = new DataGridViewTextBoxColumn { Name = prop, DataPropertyName = prop, HeaderText = head, Width = w, SortMode = DataGridViewColumnSortMode.Programmatic };
+                if (fmt != null) c.DefaultCellStyle.Format = fmt;
+                c.DefaultCellStyle.Alignment = al;
+                c.HeaderCell.Style.Alignment = al;
+                _grid.Columns.Add(c);
+            };
+            col("Name", "Name", 270, null, DataGridViewContentAlignment.MiddleLeft);
+            col("Created", "Created", 112, "yyyy-MM-dd HH:mm", DataGridViewContentAlignment.MiddleLeft);
+            col("Changed", "Last changed", 112, "yyyy-MM-dd HH:mm", DataGridViewContentAlignment.MiddleLeft);
+            col("Size", "Size on disk", 84, null, DataGridViewContentAlignment.MiddleRight);
+            col("GridSize", "Grid size", 62, null, DataGridViewContentAlignment.MiddleLeft);
+            col("Grids", "Grids", 50, null, DataGridViewContentAlignment.MiddleRight);
+            col("Blocks", "Blocks", 62, null, DataGridViewContentAlignment.MiddleRight);
+            col("Scripts", "Scripts", 300, null, DataGridViewContentAlignment.MiddleLeft);
+            _grid.Columns["Scripts"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            _grid.CellFormatting += (s, e) =>
+            {
+                if (_grid.Columns[e.ColumnIndex].Name == "Size" && e.Value is long) { e.Value = BlueprintIndex.FormatBytes((long)e.Value); e.FormattingApplied = true; }
+            };
+            _grid.ColumnHeaderMouseClick += (s, e) =>
+            {
+                var n = _grid.Columns[e.ColumnIndex].Name;
+                if (n == _sortCol) _sortAsc = !_sortAsc; else { _sortCol = n; _sortAsc = (n == "Name" || n == "GridSize" || n == "Scripts"); }
+                Fill();
+            };
+            _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0 && Selected != null) { DialogResult = DialogResult.OK; Close(); } };
+
+            EventHandler changed = (s, e) => Fill();
+            _name.TextChanged += changed; _hasPb.CheckedChanged += changed; _hasTagged.CheckedChanged += changed;
+            foreach (var d in new[] { _cFrom, _cTo, _mFrom, _mTo }) d.ValueChanged += changed;
+            foreach (var n in new[] { _sMin, _sMax }) n.ValueChanged += changed;
+            reset.Click += (s, e) =>
+            {
+                _name.Text = ""; _hasPb.Checked = _hasTagged.Checked = false;
+                foreach (var d in new[] { _cFrom, _cTo, _mFrom, _mTo }) d.Checked = false;
+                _sMin.Value = 0; _sMax.Value = 0; Fill();
+            };
+            _refresh.Click += (s, e) => { _index.RefreshAsync(); UpdateStatus(); };
+
+            Controls.Add(_grid); Controls.Add(row2); Controls.Add(row1); Controls.Add(_status); Controls.Add(bar);
+            _grid.BringToFront();
+
+            // the cache is shown instantly; the refresh runs in the background and updates the grid as blueprints are re-read
+            _onUpdated = () => { if (!_closed && IsHandleCreated) try { BeginInvoke((Action)(() => { if (!_closed) Fill(); })); } catch { } };
+            _onDone = st => { if (!_closed && IsHandleCreated) try { BeginInvoke((Action)(() => { if (!_closed) { Fill(); UpdateStatus(); } })); } catch { } };
+            _index.Updated += _onUpdated; _index.Done += _onDone;
+            FormClosed += (s, e) => { _closed = true; _index.Updated -= _onUpdated; _index.Done -= _onDone; };
+            Shown += (s, e) => { _name.Focus(); if (!_index.IsRefreshing) _index.RefreshAsync(); Fill(); };
             Fill();
+        }
+
+        void UpdateStatus()
+        {
+            var total = _index.Entries.Count;
+            var t = "Showing " + _shown.Count + " of " + total + " blueprints.";
+            if (_index.IsRefreshing) t += "  Updating the index in the background…";
+            else if (_index.LastStats != null) t += "  Index: " + _index.LastStats;
+            _status.Text = t;
+            _refresh.Enabled = !_index.IsRefreshing;
         }
 
         void Fill()
         {
-            _list.BeginUpdate();
-            _list.Items.Clear();
-            foreach (var n in _names.Where(n => n.IndexOf(_filter.Text, StringComparison.OrdinalIgnoreCase) >= 0)) _list.Items.Add(n);
-            _list.EndUpdate();
-            if (_list.Items.Count > 0) _list.SelectedIndex = 0;
+            var prev = Current(); var keep = prev != null ? prev.Name : _keep;
+            DateTime? cf = _cFrom.Checked ? (DateTime?)_cFrom.Value.Date : null, ct = _cTo.Checked ? (DateTime?)_cTo.Value.Date.AddDays(1) : null;
+            DateTime? mf = _mFrom.Checked ? (DateTime?)_mFrom.Value.Date : null, mt = _mTo.Checked ? (DateTime?)_mTo.Value.Date.AddDays(1) : null;
+            long smin = (long)(_sMin.Value * 1048576m), smax = _sMax.Value > 0 ? (long)(_sMax.Value * 1048576m) : long.MaxValue;
+            var q = _name.Text.Trim();
+            var rows = new List<Row>();
+            foreach (var e in _index.Entries)
+            {
+                if (q.Length > 0 && e.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                if (cf.HasValue && e.Created < cf.Value) continue;
+                if (ct.HasValue && e.Created >= ct.Value) continue;
+                if (mf.HasValue && e.Changed < mf.Value) continue;
+                if (mt.HasValue && e.Changed >= mt.Value) continue;
+                if (e.FolderBytes < smin || e.FolderBytes > smax) continue;
+                if (_hasPb.Checked && !e.HasPb) continue;
+                int t, u;
+                var sc = e.ScriptsText(_projects, out t, out u);
+                if (_hasTagged.Checked && t == 0) continue;
+                rows.Add(new Row { E = e, Scripts = sc, HasTagged = t > 0 });
+            }
+            Comparison<Row> cmp;
+            switch (_sortCol)
+            {
+                case "Created": cmp = (a, b) => a.E.CreatedTicks.CompareTo(b.E.CreatedTicks); break;
+                case "Changed": cmp = (a, b) => a.E.SbcTicks.CompareTo(b.E.SbcTicks); break;
+                case "Size": cmp = (a, b) => a.E.FolderBytes.CompareTo(b.E.FolderBytes); break;
+                case "GridSize": cmp = (a, b) => string.Compare(a.GridSize, b.GridSize, StringComparison.OrdinalIgnoreCase); break;
+                case "Grids": cmp = (a, b) => a.Grids.CompareTo(b.Grids); break;
+                case "Blocks": cmp = (a, b) => a.Blocks.CompareTo(b.Blocks); break;
+                case "Scripts": cmp = (a, b) => string.Compare(a.Scripts, b.Scripts, StringComparison.OrdinalIgnoreCase); break;
+                default: cmp = (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); break;
+            }
+            // stable sort, then name as the tie-breaker
+            rows = rows.OrderBy(r => r, Comparer<Row>.Create((a, b) => { int c = cmp(a, b); if (!_sortAsc) c = -c; return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); })).ToList();
+            _shown = rows;
+            _grid.DataSource = null;
+            _grid.DataSource = rows;
+            foreach (DataGridViewColumn c in _grid.Columns) c.HeaderCell.SortGlyphDirection = c.Name == _sortCol ? (_sortAsc ? SortOrder.Ascending : SortOrder.Descending) : SortOrder.None;
+            if (keep != null)
+            {
+                var i = rows.FindIndex(r => string.Equals(r.Name, keep, StringComparison.OrdinalIgnoreCase));
+                if (i >= 0) { _grid.CurrentCell = _grid.Rows[i].Cells[0]; _grid.FirstDisplayedScrollingRowIndex = Math.Max(0, i - 3); }
+            }
+            _keep = keep;
+            UpdateStatus();
+        }
+    }
+
+    /// <summary>Creates a setest.json for a folder that has none, pre-filled from the csproj name and the detected deploy folder.</summary>
+    class NewProjectForm : Form
+    {
+        readonly TextBox _code, _name, _tag, _deploy, _sections;
+        readonly CheckBox _own;
+        readonly Label _hint;
+        readonly AppSettings _s;
+        bool _tagEdited;
+        public Manifest Result;
+
+        public NewProjectForm(string folder, AppSettings s)
+        {
+            _s = s;
+            bool found;
+            var g = Manifest.Guess(folder, s, out found);
+            Theme.Dialog(this);
+            Text = "New SETest project"; ClientSize = new System.Drawing.Size(560, 470);
+            var tip = new ToolTip();
+            int y = 12;
+            Func<string, string, TextBox> row = (label, val) =>
+            {
+                Controls.Add(new Label { Text = label, Left = 14, Top = y + 4, Width = 130, ForeColor = Theme.Dim });
+                var t = new TextBox { Left = 150, Top = y, Width = 390, Text = val, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
+                Controls.Add(t); y += 32; return t;
+            };
+            Controls.Add(new Label { Text = "No setest.json in " + folder + ". Fill this in and SETest writes it there (it does not commit anything).", Left = 14, Top = y, Width = 530, Height = 34, ForeColor = Theme.Txt });
+            y += 40;
+            _name = row("Name", g.Name);
+            _code = row("Code (TEST-<code>-*)", g.Code);
+            _tag = row("PB tag", g.PbTag);
+            _deploy = row("Deploy folder", g.Deploy);
+            _hint = new Label { Left = 150, Top = y - 6, Width = 390, Height = 20, ForeColor = Theme.Dim, Font = new System.Drawing.Font("Segoe UI", 8f) };
+            Controls.Add(_hint); y += 22;
+            Controls.Add(new Label { Text = "Custom Data sections\nthe script owns\n(one per line, * allowed)", Left = 14, Top = y + 2, Width = 130, Height = 54, ForeColor = Theme.Dim });
+            _sections = new TextBox { Left = 150, Top = y, Width = 390, Height = 130, Multiline = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, AcceptsReturn = true };
+            Controls.Add(_sections); y += 138;
+            _own = new CheckBox { Text = "The script's PB Custom Data is entirely its own (not INI)", Left = 150, Top = y, Width = 390, ForeColor = Theme.Txt };
+            tip.SetToolTip(_own, "Clearing then empties the target programmable block's Custom Data completely. Leave off if the script keeps INI sections.");
+            Controls.Add(_own); y += 30;
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
+            var ok = Theme.Button("Create and open", true);
+            var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            bar.Controls.Add(cancel); bar.Controls.Add(ok);
+            Controls.Add(bar);
+            CancelButton = cancel;
+            _tag.TextChanged += (o, e) => { if (_tag.Focused) _tagEdited = true; };
+            _code.TextChanged += (o, e) => { if (!_tagEdited) _tag.Text = "[" + _code.Text.Trim().ToUpperInvariant() + "]"; };
+            _deploy.TextChanged += (o, e) => UpdateHint();
+            ok.Click += (o, e) =>
+            {
+                var m = new Manifest
+                {
+                    Code = _code.Text.Trim().ToUpperInvariant(), Name = _name.Text.Trim(), PbTag = _tag.Text.Trim(), Deploy = _deploy.Text.Trim(),
+                    OwnsWholePbCustomData = _own.Checked,
+                    CustomData = _sections.Text.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList(),
+                };
+                var err = m.Validate();
+                if (err == null && _s.Find(m.Code) != null) err = "code " + m.Code + " is already used by " + _s.Find(m.Code).Folder;
+                if (err != null) { MessageBox.Show(this, err, "Check the fields", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                Result = m; DialogResult = DialogResult.OK;
+            };
+            UpdateHint();
+        }
+
+        void UpdateHint()
+        {
+            var d = _deploy.Text.Trim();
+            if (d.Length == 0) { _hint.Text = ""; return; }
+            string path = Path.IsPathRooted(d) ? (d.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ? d : Path.Combine(d, "script.cs")) : Path.Combine(AppSettings.Expand(_s.IngameScriptsDir), d, "script.cs");
+            bool ok = File.Exists(path);
+            _hint.Text = ok ? "✓ found " + path : "not deployed yet: " + path;
+            _hint.ForeColor = ok ? Theme.Ok : Theme.Warn;
         }
     }
 
@@ -107,22 +330,22 @@ namespace SETest
         readonly IWin32Window _owner;
         public GuiDecider(IWin32Window owner) { _owner = owner; }
 
-        public PbBlock PickUntagged(BlueprintFile bp, string code)
+        public PbBlock PickUntagged(BlueprintFile bp, string tag)
         {
-            using (var f = new PickerForm("Pick a programmable block for [" + code + "] in " + bp.Name,
-                "No block in " + bp.Name + " is tagged [" + code + "]. Pick one: it gets ' [" + code + "]' added to its name and is found automatically from then on.",
+            using (var f = new PickerForm("Pick a programmable block for " + tag + " in " + bp.Name,
+                "No block in " + bp.Name + " is tagged " + tag + ". Pick one: it gets ' " + tag + "' added to its name and is found automatically from then on.",
                 bp.Pbs, "Tag and push"))
                 return f.ShowDialog(_owner) == DialogResult.OK ? f.Selected : null;
         }
 
-        public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string code, List<PbBlock> tagged)
+        public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged)
         {
-            using (var f = new AllOrOneForm(bp.Name, code, tagged.Count))
+            using (var f = new AllOrOneForm(bp.Name, tag, tagged.Count))
             {
                 if (f.ShowDialog(_owner) != DialogResult.OK) return null;
                 if (f.All) return tagged;
             }
-            using (var p = new PickerForm("Choose one [" + code + "] block in " + bp.Name, "Push only to the selected block.", tagged, "Push"))
+            using (var p = new PickerForm("Choose one " + tag + " block in " + bp.Name, "Push only to the selected block.", tagged, "Push"))
                 return p.ShowDialog(_owner) == DialogResult.OK && p.Selected != null ? new List<PbBlock> { p.Selected } : null;
         }
 

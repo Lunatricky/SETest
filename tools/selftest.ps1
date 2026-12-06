@@ -1,12 +1,14 @@
 ﻿<#
-  SETest self-test. Never touches a real blueprint:
-   - Sandbox: copies SETest.exe to %TEMP%\setest-selftest with its own settings.json, blueprints, backups and deploy folder.
-   - Real-folder check: copies one small real blueprint to Blueprints\local\TEST-FS-SetestSelftest, pushes to the copy, verifies, then deletes the copy and its backups.
+  SETest self-test. Never touches a real blueprint or a real setest.json:
+   - Sandbox: copies SETest.exe to %TEMP%\setest-selftest with its own settings.json, project manifests, blueprints, backups and deploy folder.
+   - Real-folder check: copies one small real blueprint to Blueprints\local\TEST-FS-SetestSelftest, pushes to the copy with the real settings and
+     real FS manifest, verifies, then deletes the copy and its backups.
   Usage: powershell -ExecutionPolicy Bypass -File tools\selftest.ps1 [-Exe ...\SETest.exe] [-Source "Bushy nuke trigger script"] [-KeepRealCopy]
 #>
 param(
   [string]$Exe = "$env:USERPROFILE\Tools\SETest\SETest.exe",
   [string]$Source = "Bushy nuke trigger script",
+  [string]$CdSource = "(Millitary) Drive Controller Module Krab Driveyards",
   [switch]$KeepRealCopy
 )
 $ErrorActionPreference = 'Stop'
@@ -18,35 +20,54 @@ function Check($name, [bool]$cond, $detail = '') {
 function Norm([string]$s) { if ($s.Length -gt 0 -and $s[0] -eq [char]0xFEFF) { $s = $s.Substring(1) }; $s.Replace("`r`n", "`n").Replace("`r", "`n") }
 function Hash($f) { (Get-FileHash $f -Algorithm SHA256).Hash }
 function Run([string]$exe, [string[]]$a) { $ErrorActionPreference = 'Continue'; $o = & $exe @a 2>&1 | ForEach-Object { "$_" } | Out-String; @{ Code = $LASTEXITCODE; Out = $o } }
+$XSI = 'http://www.w3.org/2001/XMLSchema-instance'
+function NsDoc($sbc) {
+  $d = New-Object Xml.XmlDocument; $d.PreserveWhitespace = $true; $d.Load($sbc)
+  $ns = New-Object Xml.XmlNamespaceManager $d.NameTable; $ns.AddNamespace('xsi', $XSI)
+  ,@($d, $ns)
+}
 function Pbs($sbc) {
   [xml]$x = [IO.File]::ReadAllText($sbc)
-  $ns = New-Object Xml.XmlNamespaceManager $x.NameTable; $ns.AddNamespace('xsi', 'http://www.w3.org/2001/XMLSchema-instance')
+  $ns = New-Object Xml.XmlNamespaceManager $x.NameTable; $ns.AddNamespace('xsi', $XSI)
   ,@($x.SelectNodes("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $ns))
 }
-function CdValue($pb) { $v = $pb.SelectSingleNode(".//item[Key='74de02b3-27f9-4960-b1c4-27351f2b06d1']/Value"); if ($v) { $v.InnerText } else { $null } }
+$CdKey = '74de02b3-27f9-4960-b1c4-27351f2b06d1'
+function CdValues($sbc) {   # Custom Data text of every PB, in file order
+  $r = @(); foreach ($pb in (Pbs $sbc)) { $v = $pb.SelectSingleNode(".//item[Key='$CdKey']/Value"); $r += , $(if ($v) { [string]$v.InnerText } else { $null }) }
+  , $r
+}
+function SaveNoNl($doc, $path) {   # keeps LF inside text (XmlDocument.Save would turn it into CRLF)
+  $ws = New-Object Xml.XmlWriterSettings; $ws.Encoding = New-Object Text.UTF8Encoding $false; $ws.NewLineHandling = 'None'; $ws.Indent = $false
+  $w = [Xml.XmlWriter]::Create($path, $ws); $doc.Save($w); $w.Close()
+}
+function WriteJson($obj, $path) { ($obj | ConvertTo-Json -Depth 6) | Set-Content $path -Encoding UTF8 }
 
 $realBp = "$env:APPDATA\SpaceEngineers\Blueprints\local"
 $fsDeploy = "$env:APPDATA\SpaceEngineers\IngameScripts\local\Flight Systems\script.cs"
 $fsRepo = "$env:USERPROFILE\source\repos\FlightSystems"
+$csRepo = "$env:USERPROFILE\source\repos\Combat Systems"
 if (-not (Test-Path $Exe)) { throw "SETest.exe not found: $Exe" }
-if (-not (Test-Path "$realBp\$Source\bp.sbc")) { throw "source blueprint not found: $Source" }
+foreach ($b in $Source, $CdSource) { if (-not (Test-Path "$realBp\$b\bp.sbc")) { throw "source blueprint not found: $b" } }
 
 # ---------------- sandbox ----------------
 $sb = Join-Path $env:TEMP 'setest-selftest'
 if (Test-Path $sb) { Remove-Item $sb -Recurse -Force }
-New-Item -ItemType Directory "$sb\app", "$sb\bp", "$sb\backup", "$sb\scripts\Flight Systems", "$sb\scripts\Combat Systems" | Out-Null
+New-Item -ItemType Directory "$sb\app", "$sb\bp", "$sb\backup", "$sb\scripts\Flight Systems", "$sb\scripts\Combat Systems", "$sb\owner", "$sb\proj\FS", "$sb\proj\CS", "$sb\proj\OW", "$sb\proj\Missing", "$sb\proj\NoManifest" | Out-Null
 Copy-Item (Join-Path (Split-Path $Exe) '*') "$sb\app" -Exclude settings.json, setest.log
 Copy-Item $fsDeploy "$sb\scripts\Flight Systems\script.cs"
 Set-Content "$sb\scripts\Combat Systems\script.cs" "// fake CS script`r`nvoid Main(){}" -Encoding UTF8
+Set-Content "$sb\owner\script.cs" "// fake OW script`r`nvoid Main(){}" -Encoding UTF8
+Set-Content "$sb\proj\NoManifest\Zed.csproj" "<Project/>" -Encoding UTF8
+Remove-Item "$sb\proj\Missing" -Recurse -Force   # listed in settings but gone
+WriteJson ([ordered]@{ code = 'FS'; name = 'Flight Systems'; pbTag = '[FS]'; deploy = 'Flight Systems'; repo = $fsRepo; customData = @('Flight Systems', 'Toggles', 'Params', 'FS_*'); ownsWholePbCustomData = $false }) "$sb\proj\FS\setest.json"
+WriteJson ([ordered]@{ code = 'CS'; name = 'Combat Systems'; pbTag = '[CS]'; deploy = 'Combat Systems'; repo = $csRepo; customData = @('Combat*'); ownsWholePbCustomData = $false }) "$sb\proj\CS\setest.json"
+WriteJson ([ordered]@{ code = 'OW'; name = 'Owner'; pbTag = '[OW]'; deploy = "$sb\owner\script.cs"; repo = $fsRepo; customData = @(); ownsWholePbCustomData = $true }) "$sb\proj\OW\setest.json"
 $settings = [ordered]@{
   BlueprintsDir = "$sb\bp"; BackupDir = "$sb\backup"; IngameScriptsDir = "$sb\scripts"; TestPrefix = 'TEST-'; StableMs = 800; MaxScriptChars = 100000
-  WatcherCustomData = 'none'; GitExe = 'git'
-  Scripts = @(
-    [ordered]@{ Code = 'FS'; Name = 'Flight Systems'; Repo = $fsRepo; Project = 'Flight Systems'; Deploy = "$sb\scripts\Flight Systems\script.cs" },
-    [ordered]@{ Code = 'CS'; Name = 'Combat Systems'; Repo = "$env:USERPROFILE\source\repos\Combat Systems"; Project = 'Combat Systems'; Deploy = "$sb\scripts\Combat Systems\script.cs" }
-  )
+  WatcherCustomData = 'none'; GitExe = 'git'; WatcherOnWithWindow = $true
+  ProjectFolders = @("$sb\proj\FS", "$sb\proj\CS", "$sb\proj\OW", "$sb\proj\Missing")
 }
-$settings | ConvertTo-Json -Depth 5 | Set-Content "$sb\app\settings.json" -Encoding UTF8
+WriteJson $settings "$sb\app\settings.json"
 $x = "$sb\app\SETest.exe"
 $name = 'TEST-FS-SetestSelftest'
 $dir = "$sb\bp\$name"; $sbc = "$dir\bp.sbc"
@@ -55,9 +76,36 @@ if (-not (Test-Path "$sbc`B5")) { Copy-Item $sbc "$sbc`B5" }
 Write-Host "Sandbox: $sb (source blueprint: $Source)"
 
 $sha = (git -C $fsRepo rev-parse --short HEAD).Trim(); $branch = (git -C $fsRepo rev-parse --abbrev-ref HEAD).Trim()
-$dirty = [bool](git -C $fsRepo status --porcelain)
+$dirty = [bool](git -C $fsRepo status --porcelain | Where-Object { $_ -notmatch '^\?\? .*setest\.json"?$' })
 $stamp = "// FS $sha $branch" + $(if ($dirty) { ' +dirty' } else { '' })
 $expected = $stamp + "`n" + (Norm ([IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")))
+
+# ---- projects / manifests ----
+$r = Run $x @('project', 'list')
+Check "project list -> exit 0, shows FS, CS, OW" ($r.Code -eq 0 -and $r.Out -match '(?m)^FS ' -and $r.Out -match '(?m)^CS ' -and $r.Out -match '(?m)^OW ') $r.Out
+Check "project list shows the sections each script owns" ($r.Out -match '\[Flight Systems\], \[Toggles\], \[Params\], \[FS_\*\]' -and $r.Out -match 'owns the whole PB Custom Data')
+Check "project list reports the missing folder, not a crash" ($r.Out -match '\(not loaded\).*Missing')
+$r = Run $x @('project', 'add', "$sb\proj\NoManifest")
+Check "project add without setest.json -> exit 1 with a --create hint" ($r.Code -eq 1 -and $r.Out -match '--create')
+$r = Run $x @('project', 'add', "$sb\proj\NoManifest", '--create', '--code', 'ZZ', '--name', 'Zed', '--deploy', 'Zed', '--sections', 'Zed*;Other')
+Check "project add --create -> exit 0" ($r.Code -eq 0) $r.Out
+$zm = Get-Content "$sb\proj\NoManifest\setest.json" -Raw | ConvertFrom-Json
+Check "created setest.json has code, pbTag, deploy and sections" ($zm.code -eq 'ZZ' -and $zm.pbTag -eq '[ZZ]' -and $zm.deploy -eq 'Zed' -and ($zm.customData -join '|') -eq 'Zed*|Other')
+Check "created project is in settings.json" ((Get-Content "$sb\app\settings.json" -Raw) -match 'NoManifest')
+$r = Run $x @('project', 'add', "$sb\proj\NoManifest")
+Check "adding the same project again does not duplicate it" (([regex]::Matches((Get-Content "$sb\app\settings.json" -Raw), 'NoManifest')).Count -eq 1)
+$dup = "$sb\proj\Dup"; New-Item -ItemType Directory $dup | Out-Null
+WriteJson ([ordered]@{ code = 'FS'; name = 'Other FS'; deploy = 'x'; customData = @() }) "$dup\setest.json"
+$r = Run $x @('project', 'add', $dup)
+Check "project add with a code already in use -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'already used')
+$r = Run $x @('project', 'remove', 'ZZ')
+Check "project remove -> exit 0" ($r.Code -eq 0)
+Check "project remove deleted no files" (Test-Path "$sb\proj\NoManifest\setest.json")
+Check "removed project is gone from settings.json" (-not ((Get-Content "$sb\app\settings.json" -Raw) -match 'NoManifest'))
+$r = Run $x @('project', 'remove', 'OW'); $r2 = Run $x @('project', 'add', "$sb\proj\OW")
+Check "remove then re-add OW keeps its manifest" ($r.Code -eq 0 -and $r2.Code -eq 0 -and (Test-Path "$sb\proj\OW\setest.json"))
+$r = Run $x @('push', 'ZZ')
+Check "push for a closed project -> exit 1 naming the open ones" ($r.Code -eq 1 -and $r.Out -match 'Unknown script code')
 
 # 0. read-only roundtrip of the untouched copy
 $r = Run $x @('roundtrip', '--blueprint', $name)
@@ -70,7 +118,7 @@ Check "untagged blueprint -> exit 2 (needs --pick)" ($r.Code -eq 2) "exit $($r.C
 Check "untagged blueprint -> file unchanged" ((Hash $sbc) -eq $h0)
 Check "untagged blueprint -> block list printed" ($r.Out -match '#0')
 
-# 2. pick + clear custom data on targets
+# 2. pick (tag comes from the manifest)
 $r = Run $x @('push', 'FS', '--pick', '#0', '--clear-customdata')
 Check "push --pick #0 -> exit 0" ($r.Code -eq 0) $r.Out
 $parsedOk = $true; try { [xml]$null = [IO.File]::ReadAllText($sbc) } catch { $parsedOk = $false }
@@ -114,12 +162,11 @@ Check "escaping stress: raw file has &lt; and &amp;" (([IO.File]::ReadAllText($s
 
 # 6. several tagged blocks: needs --all
 $dir2 = "$sb\bp\TEST-FS-SetestSelftest2"; Copy-Item $dir $dir2 -Recurse
-$d2 = New-Object Xml.XmlDocument; $d2.PreserveWhitespace = $true; $d2.Load("$dir2\bp.sbc")
-$ns = New-Object Xml.XmlNamespaceManager $d2.NameTable; $ns.AddNamespace('xsi', 'http://www.w3.org/2001/XMLSchema-instance')
-$p1 = $d2.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $ns)
+$nd = NsDoc "$dir2\bp.sbc"; $d2 = $nd[0]; $ns2 = $nd[1]
+$p1 = $d2.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $ns2)
 $p2 = $p1.CloneNode($true); $p2.SelectSingleNode('EntityId').InnerText = '111111111111111111'; $p2.SelectSingleNode('CustomName').InnerText = 'Second PB [FS]'
 $p1.ParentNode.InsertAfter($p2, $p1) | Out-Null
-$d2.Save("$dir2\bp.sbc")
+SaveNoNl $d2 "$dir2\bp.sbc"
 $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-SetestSelftest2')
 Check "two tagged blocks -> exit 2 without --all" ($r.Code -eq 2) "exit $($r.Code)"
 $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-SetestSelftest2', '--all')
@@ -127,16 +174,72 @@ Check "two tagged blocks --all -> exit 0" ($r.Code -eq 0) $r.Out
 $both = Pbs "$dir2\bp.sbc"
 Check "--all updated both blocks" ((Norm $both[0].Program) -eq $expected -and (Norm $both[1].Program) -eq $expected)
 
-# 7. custom data clearing (all blocks) on a blueprint that has custom data
-$cdSrc = Get-ChildItem $realBp -Directory | Select-Object -First 300 | ForEach-Object { "$($_.FullName)\bp.sbc" } |
-  Where-Object { (Test-Path $_) -and (Get-Item $_).Length -lt 400KB -and (Select-String -Path $_ -Pattern '74de02b3' -Quiet) -and (Select-String -Path $_ -Pattern 'MyObjectBuilder_MyProgrammableBlock' -SimpleMatch -Quiet) } | Select-Object -First 1
-if ($cdSrc) {
-  $dir3 = "$sb\bp\TEST-FS-SetestSelftest3"; Copy-Item (Split-Path $cdSrc) $dir3 -Recurse
-  $before = ([regex]::Matches([IO.File]::ReadAllText("$dir3\bp.sbc"), '<Key>74de02b3-27f9-4960-b1c4-27351f2b06d1</Key>\s*<Value>[^<]')).Count
-  $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-SetestSelftest3', '--pick', '#0', '--force', '--clear-customdata', 'all')
-  $after = ([regex]::Matches([IO.File]::ReadAllText("$dir3\bp.sbc"), '<Key>74de02b3-27f9-4960-b1c4-27351f2b06d1</Key>\s*<Value>[^<]')).Count
-  Check "--clear-customdata all: $before block(s) with Custom Data -> $after (copy of '$(Split-Path (Split-Path $cdSrc) -Leaf)')" ($r.Code -eq 0 -and $before -gt 0 -and $after -eq 0) $r.Out
-} else { Write-Host "SKIP  custom data clear test (no small blueprint with custom data found)" }
+# 7. Custom Data: only the pushed script's own sections go
+$cdBase = "$sb\cdbase"; Copy-Item "$realBp\$CdSource" $cdBase -Recurse
+$t1 = "# preamble note`n[Flight Systems]`nLcd1=1`n`n[Combat Aim]`nGain=2.5`nMode=Auto`n`n[Toggles]`nFlight Systems=True`n`n[Other Script]`nKey=Val`n"
+$t2 = "[FS_home]`n[Params]`nMax Speed=100`n`n[Combat Aim]`nGain=9`n"
+$t3 = "[Flight Systems]`nA=1`n`n[Params]`nB=2`n"
+function MakeCd($bpName, $text1, $text2) {
+  $d = "$sb\bp\$bpName"; Copy-Item $cdBase $d -Recurse
+  $nd = NsDoc "$d\bp.sbc"; $doc = $nd[0]; $ns = $nd[1]
+  $pb1 = $doc.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $ns)
+  $pb2 = $pb1.CloneNode($true); $pb2.SelectSingleNode('EntityId').InnerText = '222222222222222222'
+  $cn = $pb2.SelectSingleNode('CustomName'); if ($cn) { $cn.InnerText = 'Other PB' }
+  $pb1.ParentNode.InsertAfter($pb2, $pb1) | Out-Null
+  $i = 0
+  foreach ($pb in @($pb1, $pb2)) { $v = $pb.SelectSingleNode(".//item[Key='$CdKey']/Value"); $v.InnerText = @($text1, $text2)[$i]; $i++ }
+  SaveNoNl $doc "$d\bp.sbc"
+  "$d\bp.sbc"
+}
+function RawHas($file, $text) { ([IO.File]::ReadAllText($file)).Contains("<Value>" + $text + "</Value>") }
+
+$f = MakeCd 'TEST-FS-CdA' $t1 $t2
+Check "custom data test blueprint has both entries as written" ((CdValues $f)[0] -ceq $t1 -and (CdValues $f)[1] -ceq $t2) 
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-CdA', '--pick', '#0', '--clear-customdata')
+Check "FS --clear-customdata -> exit 0" ($r.Code -eq 0) $r.Out
+$exp1 = "# preamble note`n[Combat Aim]`nGain=2.5`nMode=Auto`n`n[Other Script]`nKey=Val`n"
+$exp2 = "[Combat Aim]`nGain=9`n"
+$cv = CdValues $f
+Check "FS sections removed from the target PB, preamble + CS + other sections kept exactly" ($cv[0] -ceq $exp1) "got: $($cv[0])"
+Check "FS sections removed from a non-target PB too, CS section kept exactly" ($cv[1] -ceq $exp2) "got: $($cv[1])"
+Check "raw file holds the kept text byte for byte" ((RawHas $f $exp1) -and (RawHas $f $exp2))
+Check "non-target PB program untouched" ((Pbs $f)[1].Program -notlike '// FS*')
+
+$f = MakeCd 'TEST-FS-CdB' $t1 $t2
+$r = Run $x @('push', 'CS', '--blueprint', 'TEST-FS-CdB', '--pick', '#0', '--clear-customdata')
+$cv = CdValues $f
+$expCs1 = "# preamble note`n[Flight Systems]`nLcd1=1`n`n[Toggles]`nFlight Systems=True`n`n[Other Script]`nKey=Val`n"
+Check "CS --clear-customdata removes the Combat section and leaves the FS sections byte for byte" ($r.Code -eq 0 -and $cv[0] -ceq $expCs1 -and (RawHas $f $expCs1)) "exit $($r.Code) got: $($cv[0])"
+Check "CS clear: other PB loses only its Combat section" ($cv[1] -ceq "[FS_home]`n[Params]`nMax Speed=100`n`n")
+
+$f = MakeCd 'TEST-FS-CdC' $t3 $t3
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-CdC', '--pick', '#0', '--clear-customdata')
+$cv = CdValues $f
+Check "nothing left after removing the script's sections -> the entry is emptied" ($r.Code -eq 0 -and $cv[0] -ceq '' -and $cv[1] -ceq '')
+
+$f = MakeCd 'TEST-FS-CdD' $t1 $t2
+$r = Run $x @('push', 'OW', '--blueprint', 'TEST-FS-CdD', '--pick', '#0', '--clear-customdata')
+$cv = CdValues $f
+Check "ownsWholePbCustomData empties the target PB" ($r.Code -eq 0 -and $cv[0] -ceq '') $r.Out
+Check "ownsWholePbCustomData leaves the other PB byte for byte" ($cv[1] -ceq $t2 -and (RawHas $f $t2))
+
+$f = MakeCd 'TEST-FS-CdE' $t1 $t2; $hE = Hash $f
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-CdE', '--pick', '#0', '--clear-customdata', 'all')
+Check "old '--clear-customdata all' is refused (exit 1), file unchanged" ($r.Code -eq 1 -and $r.Out -match 'wipe-all-customdata' -and (Hash $f) -eq $hE) $r.Out
+
+$f = MakeCd 'TEST-FS-CdF' $t1 $t2
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-CdF', '--pick', '#0', '--wipe-all-customdata')
+$cv = CdValues $f
+Check "--wipe-all-customdata empties every block" ($r.Code -eq 0 -and $cv[0] -ceq '' -and $cv[1] -ceq '') $r.Out
+Check "--wipe-all-customdata logs a warning per block" ($r.Out -match 'wiped all Custom Data')
+
+$f = MakeCd 'TEST-FS-CdG' $t1 $t2
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-CdG', '--pick', '#0')
+$cv = CdValues $f
+Check "no clear flag keeps all Custom Data untouched" ($r.Code -eq 0 -and $cv[0] -ceq $t1 -and $cv[1] -ceq $t2 -and (RawHas $f $t1))
+
+$r = Run $x @('watch', '--wipe-all-customdata')
+Check "watch refuses --wipe-all-customdata" ($r.Code -eq 1)
 
 # 8. watcher: a new deploy is pushed automatically to the tagged blueprint and skips untagged ones
 $dir4 = "$sb\bp\TEST-FS-SetestSelftestUntagged"; Copy-Item "$realBp\$Source" $dir4 -Recurse
@@ -148,15 +251,106 @@ $newBody = (Norm ([IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")
 [IO.File]::WriteAllText("$sb\scripts\Flight Systems\script.cs", $newBody.Replace("`n", "`r`n"))
 $deadline = (Get-Date).AddSeconds(20); $ok = $false
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; if ((Norm (Pbs $sbc)[0].Program) -eq ($stamp + "`n" + $newBody)) { $ok = $true; break } }
+# also a full-path deploy outside the scripts folder (OW)
+[IO.File]::WriteAllText("$sb\owner\script.cs", "// fake OW script 2`r`nvoid Main(){}")
 # let the watcher finish the whole batch (it also visits the untagged blueprint) before stopping it
 $deadline = (Get-Date).AddSeconds(15)
 while ((Get-Date) -lt $deadline -and -not (("" + (Get-Content "$sb\watch.err" -Raw -ErrorAction SilentlyContinue)) -match 'SelftestUntagged: SKIPPED')) { Start-Sleep -Milliseconds 300 }
+Start-Sleep -Seconds 3
 Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue
 Check "watcher pushed the new deploy to the tagged blueprint" $ok
 Check "watcher left the untagged blueprint alone" ((Hash "$dir4\bp.sbc") -eq $h4)
 $wout = "" + (Get-Content "$sb\watch.err" -Raw) + (Get-Content $wlog -Raw)
 Check "watcher logged the skip" ($wout -match 'SelftestUntagged: SKIPPED')
 Check "watcher logged the deploy" ($wout -match 'MDK deploy detected')
+Check "watcher saw the full-path (outside the scripts folder) deploy of OW" ($wout -match 'TEST-OW-')
+
+# 9. settings.json from stage 1 (script map inside) migrates to the project list
+$app2 = "$sb\app2"; New-Item -ItemType Directory $app2 | Out-Null
+Copy-Item (Join-Path (Split-Path $x) '*') $app2 -Exclude settings.json, setest.log
+Set-Content "$app2\settings.json" '{ "TestPrefix": "TEST-", "StableMs": 1500, "Scripts": [ { "Code": "FS", "Name": "Flight Systems", "Repo": "x", "Project": "x", "Deploy": "y" } ] }' -Encoding UTF8
+$r = Run "$app2\SETest.exe" @('project', 'list')
+$mj = Get-Content "$app2\settings.json" -Raw
+Check "old settings.json migrates: ProjectFolders added, script map dropped" ($mj -match 'ProjectFolders' -and $mj -notmatch '"Scripts"' -and $r.Out -match '(?m)^FS ')
+Remove-Item $app2 -Recurse -Force
+
+# 10. blueprint index cache (bpindex.json): keyed by path + mtime + size; only changed blueprints are re-parsed
+$app3 = "$sb\app3"; New-Item -ItemType Directory $app3, "$sb\bp3" | Out-Null
+Copy-Item (Join-Path (Split-Path $x) '*') $app3 -Exclude settings.json, setest.log
+$s3 = [ordered]@{}; foreach ($pr in (Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json).PSObject.Properties) { $s3[$pr.Name] = $pr.Value }
+$s3.BlueprintsDir = "$sb\bp3"; $s3.ProjectFolders = @("$sb\proj\FS")
+WriteJson $s3 "$app3\settings.json"
+$x3 = "$app3\SETest.exe"; $bi = "$app3\bpindex.json"
+Copy-Item "$realBp\$Source" "$sb\bp3\Alpha one" -Recurse
+Copy-Item "$realBp\$CdSource" "$sb\bp3\Beta two" -Recurse
+Copy-Item "$realBp\$Source" "$sb\bp3\Gamma gz" -Recurse
+$gzSrc = "$sb\bp3\Gamma gz\bp.sbc"; $raw = [IO.File]::ReadAllBytes($gzSrc)
+$fs = [IO.File]::Create($gzSrc); $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Compress); $gz.Write($raw, 0, $raw.Length); $gz.Close(); $fs.Close()
+Remove-Item "$sb\bp3\Gamma gz\bp.sbcB5" -ErrorAction SilentlyContinue
+(Get-Item "$sb\bp3\Beta two\bp.sbc").LastWriteTime = [datetime]'2020-01-01 12:00'
+(Get-Item "$sb\bp3\Gamma gz\bp.sbc").LastWriteTime = [datetime]'2020-06-01 12:00'
+(Get-Item "$sb\bp3\Alpha one\bp.sbc").LastWriteTime = [datetime]'2021-03-01 12:00'
+function IdxStats($o) { $m = [regex]::Match($o, '(\d+) blueprints: (\d+) from cache, (\d+) re-parsed, (\d+) gone'); @{ Total = [int]$m.Groups[1].Value; Cache = [int]$m.Groups[2].Value; Parsed = [int]$m.Groups[3].Value; Gone = [int]$m.Groups[4].Value; Ok = $m.Success } }
+function IdxEntry($n) { (Get-Content $bi -Raw | ConvertFrom-Json).Entries | Where-Object { $_.Name -eq $n } }
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: first run parses all 3 and writes bpindex.json next to the exe" ($r.Code -eq 0 -and $st.Ok -and $st.Total -eq 3 -and $st.Parsed -eq 3 -and $st.Cache -eq 0 -and (Test-Path $bi)) $r.Out
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: second run re-parses nothing (all from cache)" ($st.Ok -and $st.Cache -eq 3 -and $st.Parsed -eq 0) $r.Out
+$d = NsDoc "$sb\bp3\Alpha one\bp.sbc"
+$nGrids = $d[0].SelectNodes('//CubeGrid').Count; $nBlocks = $d[0].SelectNodes('//CubeBlocks/*').Count
+$nPbs = $d[0].SelectNodes("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $d[1]).Count
+$sizes = @($d[0].SelectNodes('//GridSizeEnum') | ForEach-Object { $_.InnerText } | Sort-Object -Unique)
+$expSize = if ($sizes.Count -gt 1) { 'Mixed' } else { [string]$sizes[0] }
+$ea = IdxEntry 'Alpha one'
+Check "index: grids, blocks, PB count and grid size match the XML" ($ea.Grids -eq $nGrids -and $ea.Blocks -eq $nBlocks -and @($ea.Pbs).Count -eq $nPbs -and $ea.GridSize -eq $expSize) "idx: $($ea.Grids)/$($ea.Blocks)/$(@($ea.Pbs).Count)/$($ea.GridSize) xml: $nGrids/$nBlocks/$nPbs/$expSize"
+$eg = IdxEntry 'Gamma gz'
+Check "index: a gzip-compressed bp.sbc parses to the same counts" ($eg.Grids -eq $nGrids -and $eg.Blocks -eq $nBlocks -and @($eg.Pbs).Count -eq $nPbs -and -not $eg.Error)
+Check "index: size on disk covers the whole folder" ($ea.FolderBytes -eq (Get-ChildItem "$sb\bp3\Alpha one" -Recurse -File | Measure-Object Length -Sum).Sum)
+$r = Run $x3 @('push', 'FS', '--blueprint', 'Alpha one', '--pick', '#0'); $pushOk = ($r.Code -eq 0)
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: after a push only that blueprint is re-parsed (mtime/size changed)" ($pushOk -and $st.Ok -and $st.Parsed -eq 1 -and $st.Cache -eq 2) $r.Out
+$ea = IdxEntry 'Alpha one'
+$tg = @($ea.Pbs | Where-Object { $_.Name -like '*`[FS`]*' })
+Check "index: the pushed PB shows its stamp code and sha" ($tg.Count -ge 1 -and $tg[0].Code -eq 'FS' -and $tg[0].Sha -eq $sha) ($ea.Pbs | ConvertTo-Json -Compress)
+$r = Run $x3 @('list', '--tagged', '--no-refresh')
+Check "list --tagged: only the blueprint with an [FS] PB, with 'FS <sha>' in Scripts" ($r.Out -match 'Alpha one' -and $r.Out -notmatch 'Beta two' -and $r.Out -match "FS $sha" -and $r.Out -match '1 of 3') $r.Out
+$r = Run $x3 @('list', '--name', 'BETA', '--no-refresh')
+Check "list --name is a case-insensitive substring filter" ($r.Out -match 'Beta two' -and $r.Out -notmatch 'Alpha one' -and $r.Out -match '1 of 3') $r.Out
+$r = Run $x3 @('list', '--since', '1d', '--no-refresh')
+Check "list --since 1d keeps only the blueprint changed in the last day" ($r.Out -match 'Alpha one' -and $r.Out -notmatch 'Beta two' -and $r.Out -notmatch 'Gamma' -and $r.Out -match '1 of 3') $r.Out
+$r = Run $x3 @('list', '--since', '2020-03-01', '--sort', 'name', '--no-refresh')
+Check "list --since DATE --sort name: Alpha, Gamma (Beta is older)" ($r.Out -match '2 of 3' -and $r.Out.IndexOf('Alpha one') -ge 0 -and $r.Out.IndexOf('Alpha one') -lt $r.Out.IndexOf('Gamma gz') -and $r.Out -notmatch 'Beta two') $r.Out
+$r = Run $x3 @('list', '--sort', 'changed', '--no-refresh'); $o = $r.Out
+Check "list --sort changed: newest first" ($o.IndexOf('Alpha one') -lt $o.IndexOf('Gamma gz') -and $o.IndexOf('Gamma gz') -lt $o.IndexOf('Beta two')) $o
+$r = Run $x3 @('list', '--sort', 'changed', '--reverse', '--no-refresh'); $o = $r.Out
+Check "list --reverse flips the order" ($o.IndexOf('Beta two') -lt $o.IndexOf('Gamma gz') -and $o.IndexOf('Gamma gz') -lt $o.IndexOf('Alpha one')) $o
+$r = Run $x3 @('list', '--sort', 'bogus', '--no-refresh'); $r2 = Run $x3 @('list', '--since', 'garbage', '--no-refresh')
+Check "list rejects a bad --sort and a bad --since (exit 1)" ($r.Code -eq 1 -and $r2.Code -eq 1)
+Copy-Item "$sb\bp3\Beta two" "$sb\bp3\Delta new" -Recurse
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: a new blueprint folder is parsed, the rest come from cache" ($st.Total -eq 4 -and $st.Parsed -eq 1 -and $st.Cache -eq 3) $r.Out
+Remove-Item "$sb\bp3\Gamma gz" -Recurse -Force
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: a deleted blueprint folder is dropped from the cache" ($st.Total -eq 3 -and $st.Gone -eq 1 -and $st.Parsed -eq 0 -and -not ((Get-Content $bi -Raw) -match 'Gamma gz')) $r.Out
+$bf = Get-Item "$sb\bp3\Beta two\bp.sbc"; $keepTime = $bf.LastWriteTime
+[IO.File]::AppendAllText($bf.FullName, "`r`n"); $bf.LastWriteTime = $keepTime
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: same mtime but different size -> re-parsed (size is part of the key)" ($st.Parsed -eq 1 -and $st.Cache -eq 2) $r.Out
+$bf.LastWriteTime = [datetime]'2020-02-02 02:02'
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+Check "index: same size but different mtime -> re-parsed (mtime is part of the key)" ($st.Parsed -eq 1 -and $st.Cache -eq 2) $r.Out
+Set-Content $bi 'this is { not json' -Encoding UTF8
+$r = Run $x3 @('index'); $st = IdxStats $r.Out
+$okJson = $true; try { $null = Get-Content $bi -Raw | ConvertFrom-Json } catch { $okJson = $false }
+Check "index: a corrupt bpindex.json is ignored and rebuilt (no crash)" ($r.Code -eq 0 -and $st.Parsed -eq 3 -and $okJson) $r.Out
+Set-Content "$sb\bp3\Delta new\bp.sbc" '<not valid xml' -Encoding UTF8
+$r = Run $x3 @('index'); $st = IdxStats $r.Out; $r2 = Run $x3 @('list', '--no-refresh')
+Check "index: one unreadable blueprint is reported, the others still index" ($r.Code -eq 0 -and $st.Total -eq 3 -and $r.Out -match '1 unreadable' -and $r2.Out -match 'Delta new\s.*ERROR' -and $r2.Out -match 'Alpha one') ($r.Out + $r2.Out)
+$r = Run $x3 @('index', '--rebuild'); $st = IdxStats $r.Out
+Check "index --rebuild discards the cache and parses everything" ($st.Parsed -eq 3 -and $st.Cache -eq 0) $r.Out
+$big = $x3; $sw = [Diagnostics.Stopwatch]::StartNew(); $null = Run $x3 @('list', '--no-refresh'); $sw.Stop()
+Check "list --no-refresh answers from the cache without parsing (under 3 s including process start)" ($sw.Elapsed.TotalSeconds -lt 3) ([string]$sw.Elapsed.TotalSeconds)
+Remove-Item $app3 -Recurse -Force
 
 # ---------------- real blueprint folder (copy only) ----------------
 $realName = 'TEST-FS-SetestSelftest'
@@ -164,8 +358,8 @@ $realDir = "$realBp\$realName"
 if (Test-Path $realDir) { throw "$realDir already exists; not touching it" }
 Copy-Item "$realBp\$Source" $realDir -Recurse
 $srcHash = Hash "$realBp\$Source\bp.sbc"
-$r = Run $Exe @('push', 'FS', '--blueprint', $realName, '--pick', '#0')
-Check "real folder: push to the copy -> exit 0" ($r.Code -eq 0) $r.Out
+$r = Run $Exe @('push', 'FS', '--blueprint', $realName, '--pick', '#0', '--clear-customdata')
+Check "real folder: push to the copy (real settings + real FS manifest) -> exit 0" ($r.Code -eq 0) $r.Out
 $pb = (Pbs "$realDir\bp.sbc")[0]
 $expReal = $stamp + "`n" + (Norm ([IO.File]::ReadAllText($fsDeploy)))
 Check "real folder: Program round-trips exactly" ((Norm $pb.Program) -eq $expReal)

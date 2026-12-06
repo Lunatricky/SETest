@@ -22,8 +22,14 @@ Write-Host "msbuild: $msb"
 if ($LASTEXITCODE -ne 0) { throw "build failed ($LASTEXITCODE)" }
 
 $out = Join-Path $root "src\SETest\bin\$Config"
-$running = Get-Process SETest -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) }
-if ($running) { throw "SETest is running from $Dest (pid $($running.Id -join ', ')). Close it / stop the watcher, then publish again." }
+$running = @(Get-Process SETest -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) })
+foreach ($p in $running) {
+  Write-Host "SETest is running from $Dest (pid $($p.Id)); asking it to close..."
+  [void]$p.CloseMainWindow()          # window mode: closes normally and stops its watcher
+  [void]$p.WaitForExit(8000)
+}
+$still = @(Get-Process SETest -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($Dest, [StringComparison]::OrdinalIgnoreCase) })
+if ($still) { throw "SETest is still running from $Dest (pid $($still.Id -join ', ')). Close it (or Ctrl+C a 'setest watch' console), then publish again." }
 New-Item -ItemType Directory -Force -Path $Dest | Out-Null
 Get-ChildItem $out -File | Where-Object { $_.Name -notin @('settings.json', 'setest.log') } | ForEach-Object { Copy-Item $_.FullName -Destination $Dest -Force }
 Write-Host "Published to $Dest"

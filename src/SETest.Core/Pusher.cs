@@ -6,7 +6,8 @@ using System.Text;
 
 namespace SETest.Core
 {
-    public enum CustomDataMode { None, Targets, All }
+    /// <summary>None: keep. Manifest: remove only the sections the script owns (setest.json). WipeAll: empty every block's Custom Data.</summary>
+    public enum CustomDataMode { None, Manifest, WipeAll }
     public enum PushStatus { Pushed, Skipped, NeedsDecision, Failed, DryRun }
 
     public class PushOptions
@@ -35,7 +36,7 @@ namespace SETest.Core
 
     public class PreparedScript
     {
-        public ScriptDef Def;
+        public Project Def;
         public string SourcePath;
         /// <summary>Stamp line + script, newlines normalised to \n (what the game reads back).</summary>
         public string Text;
@@ -48,18 +49,18 @@ namespace SETest.Core
     /// <summary>How push asks the user. The window shows dialogs, the CLI uses flags, the watcher never asks.</summary>
     public interface IPushDecider
     {
-        /// <summary>No block carries [CODE]. Return the block to tag, or null to skip.</summary>
-        PbBlock PickUntagged(BlueprintFile bp, string code);
-        /// <summary>Several blocks carry [CODE]. Return the ones to push to, or null to skip.</summary>
-        List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string code, List<PbBlock> tagged);
+        /// <summary>No block carries the tag (e.g. "[FS]"). Return the block to tag, or null to skip.</summary>
+        PbBlock PickUntagged(BlueprintFile bp, string tag);
+        /// <summary>Several blocks carry the tag. Return the ones to push to, or null to skip.</summary>
+        List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged);
         /// <summary>The block holds a script stamped with another code. Return true to overwrite.</summary>
         bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code);
     }
 
     public class UnattendedDecider : IPushDecider
     {
-        public PbBlock PickUntagged(BlueprintFile bp, string code) { return null; }
-        public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string code, List<PbBlock> tagged) { return tagged; }
+        public PbBlock PickUntagged(BlueprintFile bp, string tag) { return null; }
+        public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged) { return tagged; }
         public bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code) { return false; }
     }
 
@@ -106,7 +107,7 @@ namespace SETest.Core
         public PreparedScript Prepare(string code, string scriptPath = null)
         {
             var def = S.Find(code);
-            if (def == null) throw new ArgumentException("Unknown script code '" + code + "'. Known: " + string.Join(", ", S.Scripts.Select(x => x.Code)));
+            if (def == null) throw new ArgumentException("Unknown script code '" + code + "'. Open projects: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + ". Add one with: setest project add <folder>");
             var path = scriptPath ?? def.DeployPath;
             if (!File.Exists(path)) throw new FileNotFoundException("No script for " + def.Code + " at " + path + ". Deploy it from Visual Studio first (MDK).");
             var body = StripStamp(Normalize(File.ReadAllText(path)));
@@ -142,21 +143,22 @@ namespace SETest.Core
                     var bp = BlueprintFile.Load(dir);
                     if (bp.Pbs.Count == 0) { r.Status = PushStatus.Failed; r.Message = "no programmable blocks in this blueprint"; return Done(r, o); }
 
-                    var tagged = bp.Pbs.Where(p => p.HasTag(code)).ToList();
+                    var tag = ps.Def.PbTag;
+                    var tagged = bp.Pbs.Where(p => p.HasTag(tag)).ToList();
                     List<PbBlock> targets;
                     PbBlock toTag = null;
                     if (tagged.Count == 0)
                     {
-                        var pick = d.PickUntagged(bp, code);
-                        if (pick == null) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged [" + code + "]" + (o.Unattended ? " (open SETest or use --pick to choose one)" : "; pick one"); return Done(r, o); }
+                        var pick = d.PickUntagged(bp, tag);
+                        if (pick == null) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged " + tag + (o.Unattended ? " (open SETest or use --pick to choose one)" : "; pick one"); return Done(r, o); }
                         toTag = pick;
                         targets = new List<PbBlock> { pick };
                     }
                     else if (tagged.Count == 1) targets = tagged;
                     else
                     {
-                        targets = d.ChooseAmongTagged(bp, code, tagged);
-                        if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = tagged.Count + " blocks are tagged [" + code + "]; choose all (--all) or one (--pick)"; return Done(r, o); }
+                        targets = d.ChooseAmongTagged(bp, tag, tagged);
+                        if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = tagged.Count + " blocks are tagged " + tag + "; choose all (--all) or one (--pick)"; return Done(r, o); }
                     }
 
                     foreach (var t in targets)
@@ -170,7 +172,7 @@ namespace SETest.Core
                         }
                     }
 
-                    r.Blocks = targets.Select(t => t.DisplayName + (toTag == t ? " [" + code + "]" : "")).ToList();
+                    r.Blocks = targets.Select(t => t.DisplayName + (toTag == t ? " " + tag : "")).ToList();
                     if (o.DryRun) { r.Status = PushStatus.DryRun; r.Message = "would push to " + string.Join(", ", r.Blocks); return Done(r, o); }
 
                     backup = Backup(bp);
@@ -179,15 +181,12 @@ namespace SETest.Core
                     if (toTag != null)
                     {
                         var old = toTag.DisplayName;
-                        var nn = toTag.AppendTag(code);
+                        var nn = toTag.AppendTag(tag);
                         Log.Info(r.Blueprint + ": renamed '" + old + "' to '" + nn + "'");
                     }
                     foreach (var t in targets) t.SetProgram(ps.Text);
 
-                    if (o.CustomData == CustomDataMode.Targets)
-                        r.CustomDataCleared = targets.Count(t => BlueprintFile.ClearCustomData(t.El));
-                    else if (o.CustomData == CustomDataMode.All)
-                        r.CustomDataCleared = bp.AllBlocks().ToList().Count(BlueprintFile.ClearCustomData);
+                    string cdNote = ClearCustomData(bp, targets, ps.Def, o.CustomData, r);
 
                     written = true;
                     bp.Save();
@@ -200,14 +199,13 @@ namespace SETest.Core
                     {
                         var c = chk.Pbs[t.Index];
                         if (c.Program != ps.Text) throw new InvalidDataException("verify failed: script read back from '" + c.DisplayName + "' differs from what was written");
-                        if (!c.HasTag(code)) throw new InvalidDataException("verify failed: '" + c.DisplayName + "' has no [" + code + "] tag after push");
+                        if (!c.HasTag(tag)) throw new InvalidDataException("verify failed: '" + c.DisplayName + "' has no " + tag + " tag after push");
                     }
                     if (File.Exists(bp.B5Path)) throw new IOException("verify failed: bp.sbcB5 still exists");
 
                     r.Status = PushStatus.Pushed;
                     r.Blocks = targets.Select(t => chk.Pbs[t.Index].DisplayName).ToList();
-                    var cd = o.CustomData == CustomDataMode.None ? "Custom Data kept" : "Custom Data cleared on " + r.CustomDataCleared + " block(s)" + (o.CustomData == CustomDataMode.All ? " (all blocks)" : "");
-                    r.Message = "pushed " + ps.Stamp.Substring(3) + " to " + string.Join(", ", r.Blocks) + " (backup ok, " + cd + ", " + (hadB5 ? "bp.sbcB5 deleted" : "no bp.sbcB5") + ")";
+                    r.Message = "pushed " + ps.Stamp.Substring(3) + " to " + string.Join(", ", r.Blocks) + " (backup ok, " + cdNote + ", " + (hadB5 ? "bp.sbcB5 deleted" : "no bp.sbcB5") + ")";
                     return Done(r, o);
                 }
             }
@@ -228,6 +226,41 @@ namespace SETest.Core
                 }
                 return Done(r, o);
             }
+        }
+
+        /// <summary>
+        /// Manifest mode removes only the INI sections the script's setest.json lists, from every block, and empties the whole
+        /// Custom Data of the target block when the manifest says the script owns it entirely. Other scripts' sections are left byte for byte.
+        /// </summary>
+        string ClearCustomData(BlueprintFile bp, List<PbBlock> targets, Project def, CustomDataMode mode, PushResult r)
+        {
+            if (mode == CustomDataMode.None) return "Custom Data kept";
+            int blocks = 0, sections = 0;
+            if (mode == CustomDataMode.WipeAll)
+            {
+                foreach (var b in bp.AllBlocks().ToList())
+                    if (BlueprintFile.ClearCustomData(b)) { blocks++; Log.Warn(bp.Name + ": wiped all Custom Data of '" + BlueprintFile.BlockLabel(b) + "'"); }
+                r.CustomDataCleared = blocks;
+                return "ALL Custom Data wiped on " + blocks + " block(s)";
+            }
+            bool whole = def.OwnsWholePb, any = whole || def.Sections.Count > 0;
+            if (!any) Log.Warn(def.Code + ": setest.json lists no Custom Data sections and does not own the whole PB data, so nothing was cleared");
+            foreach (var b in bp.AllBlocks().ToList())
+            {
+                var label = BlueprintFile.BlockLabel(b);
+                if (whole && targets.Any(t => t.El == b))
+                {
+                    if (BlueprintFile.ClearCustomData(b)) { blocks++; Log.Info(bp.Name + ": '" + label + "': emptied its Custom Data (" + def.Code + " owns the whole PB data)"); }
+                }
+                if (def.Sections.Count > 0)
+                {
+                    var removed = BlueprintFile.RemoveCustomDataSections(b, def.Sections);
+                    if (removed.Count > 0) { blocks++; sections += removed.Count; Log.Info(bp.Name + ": '" + label + "': removed " + string.Join(", ", removed.Select(x => "[" + x + "]"))); }
+                }
+            }
+            r.CustomDataCleared = blocks;
+            if (!any) return "no " + def.Code + " Custom Data to clear";
+            return def.Code + " Custom Data cleared on " + blocks + " block(s)" + (sections > 0 ? " (" + sections + " section(s))" : "");
         }
 
         static PushResult Done(PushResult r, PushOptions o)

@@ -12,11 +12,12 @@ namespace SETest.Core
     {
         readonly AppSettings S;
         readonly Pusher P;
-        FileSystemWatcher _w;
+        readonly List<FileSystemWatcher> _ws = new List<FileSystemWatcher>();
         readonly Dictionary<string, Timer> _timers = new Dictionary<string, Timer>(StringComparer.OrdinalIgnoreCase);
         readonly Dictionary<string, string> _lastHash = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        /// <summary>None or Manifest. The watcher never wipes everything unattended.</summary>
         public CustomDataMode CustomData = CustomDataMode.None;
-        public bool Running { get { return _w != null; } }
+        public bool Running { get { return _ws.Count > 0; } }
         /// <summary>Raised after an automatic push (code, results).</summary>
         public event Action<string, List<PushResult>> Pushed;
 
@@ -24,40 +25,53 @@ namespace SETest.Core
 
         public void Start()
         {
-            if (_w != null) return;
+            if (_ws.Count > 0) return;
             var root = AppSettings.Expand(S.IngameScriptsDir);
             if (!Directory.Exists(root)) throw new DirectoryNotFoundException("Deploy folder not found: " + root);
-            _w = new FileSystemWatcher(root, "script.cs")
+            AddWatcher(root, "script.cs", true);
+            // projects whose manifest deploys somewhere outside the usual folder
+            foreach (var p in S.Projects)
             {
-                IncludeSubdirectories = true,
+                var dir = Path.GetDirectoryName(p.DeployPath);
+                if (dir == null || !Directory.Exists(dir)) continue;
+                if (Path.GetFullPath(dir).StartsWith(Path.GetFullPath(root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) continue;
+                AddWatcher(dir, Path.GetFileName(p.DeployPath), false);
+            }
+            Log.Info("Watcher on: " + root + " (" + (S.Projects.Count == 0 ? "no projects open" : string.Join(", ", S.Projects.Select(x => x.Code))) + "; Custom Data: " + CustomData.ToString().ToLowerInvariant() + ")");
+        }
+
+        void AddWatcher(string dir, string filter, bool sub)
+        {
+            var w = new FileSystemWatcher(dir, filter)
+            {
+                IncludeSubdirectories = sub,
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.CreationTime,
                 InternalBufferSize = 64 * 1024,
             };
-            _w.Changed += OnEvent;
-            _w.Created += OnEvent;
-            _w.Renamed += (s, e) => OnEvent(s, e);
-            _w.Error += (s, e) => Log.Error("Watcher error: " + e.GetException().Message);
-            _w.EnableRaisingEvents = true;
-            Log.Info("Watcher on: " + root + " (" + string.Join(", ", S.Scripts.Select(x => x.Code)) + "; Custom Data: " + CustomData.ToString().ToLowerInvariant() + ")");
+            w.Changed += OnEvent;
+            w.Created += OnEvent;
+            w.Renamed += (s, e) => OnEvent(s, e);
+            w.Error += (s, e) => Log.Error("Watcher error: " + e.GetException().Message);
+            w.EnableRaisingEvents = true;
+            _ws.Add(w);
         }
 
         public void Stop()
         {
-            if (_w == null) return;
-            _w.EnableRaisingEvents = false;
-            _w.Dispose();
-            _w = null;
+            if (_ws.Count == 0) return;
+            foreach (var w in _ws) { w.EnableRaisingEvents = false; w.Dispose(); }
+            _ws.Clear();
             lock (_timers) { foreach (var t in _timers.Values) t.Dispose(); _timers.Clear(); }
             Log.Info("Watcher off");
         }
 
         public void Dispose() { Stop(); }
 
-        ScriptDef Map(string path)
+        Project Map(string path)
         {
             string full;
             try { full = Path.GetFullPath(path); } catch { return null; }
-            return S.Scripts.FirstOrDefault(x => !string.IsNullOrEmpty(x.Deploy) && string.Equals(Path.GetFullPath(x.DeployPath), full, StringComparison.OrdinalIgnoreCase));
+            return S.Projects.FirstOrDefault(x => string.Equals(Path.GetFullPath(x.DeployPath), full, StringComparison.OrdinalIgnoreCase));
         }
 
         void OnEvent(object sender, FileSystemEventArgs e)
@@ -66,7 +80,7 @@ namespace SETest.Core
             if (def == null) return;
             lock (_timers)
             {
-                if (_w == null) return;
+                if (_ws.Count == 0) return;
                 Timer t;
                 if (!_timers.TryGetValue(def.Code, out t))
                 {
@@ -77,12 +91,12 @@ namespace SETest.Core
             }
         }
 
-        void Reschedule(ScriptDef def)
+        void Reschedule(Project def)
         {
-            lock (_timers) { Timer t; if (_w != null && _timers.TryGetValue(def.Code, out t)) t.Change(Math.Max(200, S.StableMs), Timeout.Infinite); }
+            lock (_timers) { Timer t; if (_ws.Count > 0 && _timers.TryGetValue(def.Code, out t)) t.Change(Math.Max(200, S.StableMs), Timeout.Infinite); }
         }
 
-        void Fire(ScriptDef def)
+        void Fire(Project def)
         {
             try
             {
@@ -108,7 +122,7 @@ namespace SETest.Core
                 _lastHash[def.Code] = hash;
 
                 Log.Info("MDK deploy detected: " + Path.GetFileName(Path.GetDirectoryName(path)) + "\\script.cs (" + bytes.Length.ToString("N0") + " bytes)");
-                var res = P.Push(new PushOptions { Code = def.Code, CustomData = CustomData, Unattended = true }, new UnattendedDecider());
+                var res = P.Push(new PushOptions { Code = def.Code, CustomData = CustomData == CustomDataMode.WipeAll ? CustomDataMode.Manifest : CustomData, Unattended = true }, new UnattendedDecider());
                 var h = Pushed;
                 if (h != null) h(def.Code, res);
             }

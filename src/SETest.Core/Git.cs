@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
 using System.Text;
 
 namespace SETest.Core
@@ -31,7 +32,9 @@ namespace SETest.Core
                 var b = o.Trim();
                 g.Branch = b == "HEAD" ? "detached" : b.Replace(' ', '_');
             }
-            if (Run(gitExe, repo, "status --porcelain", out o, out e) == 0) g.Dirty = o.Trim().Length > 0;
+            if (Run(gitExe, repo, "status --porcelain", out o, out e) == 0)
+                // an untracked setest.json (not committed yet) must not make every stamp "+dirty"
+                g.Dirty = o.Split('\n').Select(l => l.TrimEnd('\r')).Any(l => l.Trim().Length > 0 && !(l.StartsWith("??") && (l.EndsWith("setest.json") || l.EndsWith("setest.json\""))));
             return g;
         }
 

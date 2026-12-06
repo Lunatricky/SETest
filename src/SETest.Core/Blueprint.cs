@@ -59,14 +59,14 @@ namespace SETest.Core
             }
         }
 
-        public bool HasTag(string code) { return DisplayName.IndexOf("[" + code + "]", StringComparison.OrdinalIgnoreCase) >= 0; }
+        public bool HasTag(string tag) { return DisplayName.IndexOf(tag, StringComparison.OrdinalIgnoreCase) >= 0; }
 
         public string CustomData { get { return BlueprintFile.GetCustomData(El); } }
 
-        /// <summary>Appends " [CODE]" to the block name, creating CustomName if the block uses its default name.</summary>
-        public string AppendTag(string code)
+        /// <summary>Appends " TAG" (e.g. " [FS]") to the block name, creating CustomName if the block uses its default name.</summary>
+        public string AppendTag(string tag)
         {
-            var name = DisplayName + " [" + code + "]";
+            var name = DisplayName + " " + tag;
             var cn = Child("CustomName");
             if (cn != null) { cn.InnerText = name; return name; }
             cn = El.OwnerDocument.CreateElement("CustomName", El.NamespaceURI);
@@ -250,7 +250,7 @@ namespace SETest.Core
             if (ws != null) parent.InsertBefore(doc.CreateWhitespace(ws.Value), anchor);
         }
 
-        static IEnumerable<XmlElement> CustomDataValues(XmlElement block)
+        public static IEnumerable<XmlElement> CustomDataValues(XmlElement block)
         {
             // Current format: ComponentContainer/Components/ComponentData[TypeId=MyModStorageComponent]/Component/Storage/dictionary/item[Key=74de02b3...]/Value
             foreach (XmlNode n in block.SelectNodes(".//*[local-name()='item']"))
@@ -271,6 +271,42 @@ namespace SETest.Core
             var sb = new StringBuilder();
             foreach (var v in CustomDataValues(block)) sb.Append(v.InnerText);
             return sb.ToString();
+        }
+
+        public static string BlockLabel(XmlElement block)
+        {
+            var cn = ChildEl(block, "CustomName");
+            if (cn != null && cn.InnerText.Length > 0) return cn.InnerText;
+            var st = ChildEl(block, "SubtypeName");
+            return st != null ? st.InnerText : block.LocalName;
+        }
+
+        /// <summary>Replaces the text of one Custom Data entry (empty text leaves an empty element).</summary>
+        public static void SetCustomDataText(XmlElement value, string text)
+        {
+            while (value.HasChildNodes) value.RemoveChild(value.FirstChild);
+            if (text.Length == 0) value.IsEmpty = true; else value.InnerText = text;
+        }
+
+        /// <summary>
+        /// Removes only the INI sections matching patterns from the block's Custom Data; everything else stays byte for byte.
+        /// Returns the removed section names (empty if nothing matched).
+        /// </summary>
+        public static List<string> RemoveCustomDataSections(XmlElement block, IEnumerable<string> patterns)
+        {
+            var all = new List<string>();
+            var pl = patterns.ToList();
+            foreach (var v in CustomDataValues(block).ToList())
+            {
+                var text = v.InnerText;
+                if (text.Length == 0) continue;
+                var removed = new List<string>();
+                var next = IniSections.Remove(text, pl, removed);
+                if (removed.Count == 0) continue;
+                SetCustomDataText(v, next);
+                all.AddRange(removed);
+            }
+            return all;
         }
 
         /// <summary>Empties the block's Custom Data. Returns true if there was something to clear.</summary>
