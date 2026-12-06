@@ -98,8 +98,10 @@ namespace SETest.Core
                 return s;
             }
             var ser = new DataContractJsonSerializer(typeof(AppSettings));
-            using (var fs = File.OpenRead(path))
-                s = (AppSettings)ser.ReadObject(fs);
+            // File.ReadAllText drops a BOM (Notepad adds one); the JSON reader would choke on it.
+            var json = File.ReadAllText(path);
+            using (var ms = new MemoryStream(new UTF8Encoding(false).GetBytes(json)))
+                s = (AppSettings)ser.ReadObject(ms);
             if (s.Scripts == null || s.Scripts.Count == 0) s.Scripts = DefaultScripts();
             return s;
         }
