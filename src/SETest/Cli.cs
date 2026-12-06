@@ -21,7 +21,7 @@ namespace SETest
                                    table of ALL blueprints (from the cached index): created, changed, size, grid size, grids, blocks, scripts
   setest index [--rebuild]         refresh the blueprint index (bpindex.json); only changed blueprints are re-parsed
   setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
-                     [--pick NAME|#INDEX] [--force] [--script FILE] [--dry-run]
+                     [--pick NAME|#INDEX[,...]] [--force] [--script FILE] [--dry-run]
                                    put the deployed script into TEST-<code>-* blueprints (or NAME)
   setest watch [--clear-customdata]
                                    push automatically after every MDK deploy (Ctrl+C to stop)
@@ -37,7 +37,8 @@ namespace SETest
 Codes come from each project's setest.json.
 --clear-customdata      remove only the Custom Data sections the script's setest.json lists (other scripts' data stays)
 --wipe-all-customdata   DANGEROUS: empty the Custom Data of EVERY block in the blueprint
---pick   choose the block when none carries the tag (it gets ' <tag>' appended to its name), or one of several tagged
+--pick   choose the block(s) when none carries the tag (each gets ' <tag>' appended to its name), or some of several tagged.
+         Repeat the flag or pass a comma list: --pick #0,#2   --pick #0 --pick #2
 --all    push to every block carrying the tag when there is more than one
 --force  overwrite a block whose script carries another code's stamp
 Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched.";
@@ -63,7 +64,11 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                 if (ValueFlags.Contains(t))
                 {
                     if (i + 1 >= list.Count) throw new ArgumentException(t + " needs a value");
-                    a.Flags[t] = list[++i];
+                    var v = list[++i];
+                    string prev;
+                    if (t.Equals("--pick", StringComparison.OrdinalIgnoreCase) && a.Flags.TryGetValue(t, out prev) && !string.IsNullOrEmpty(prev))
+                        a.Flags[t] = prev + "," + v;
+                    else a.Flags[t] = v;
                 }
                 else if (t.Equals("--clear-customdata", StringComparison.OrdinalIgnoreCase))
                 {
@@ -315,26 +320,57 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
         {
             public string Pick; public bool All; public bool Force;
 
-            PbBlock Match(BlueprintFile bp, IList<PbBlock> from)
+            static IEnumerable<string> Tokens(string raw)
             {
-                if (Pick == null) return null;
+                if (string.IsNullOrEmpty(raw)) yield break;
+                foreach (var p in raw.Split(','))
+                {
+                    var s = p.Trim();
+                    if (s.Length > 0) yield return s;
+                }
+            }
+
+            PbBlock MatchOne(string token, BlueprintFile bp, IList<PbBlock> from)
+            {
                 int idx;
-                if (Pick.StartsWith("#") && int.TryParse(Pick.Substring(1), out idx)) return from.FirstOrDefault(b => b.Index == idx);
-                var exact = from.Where(b => string.Equals(b.DisplayName, Pick, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (token.StartsWith("#") && int.TryParse(token.Substring(1), out idx))
+                {
+                    var b = from.FirstOrDefault(x => x.Index == idx);
+                    if (b == null) Console.Error.WriteLine("  --pick " + token + " is not in " + bp.Name + ".");
+                    return b;
+                }
+                var exact = from.Where(b => string.Equals(b.DisplayName, token, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (exact.Count == 1) return exact[0];
-                var part = from.Where(b => b.DisplayName.IndexOf(Pick, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+                var part = from.Where(b => b.DisplayName.IndexOf(token, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
                 if (part.Count == 1) return part[0];
-                if (exact.Count + part.Count > 1) Console.Error.WriteLine("  --pick \"" + Pick + "\" matches several blocks in " + bp.Name + "; use --pick #<index>.");
+                if (exact.Count + part.Count > 1) Console.Error.WriteLine("  --pick \"" + token + "\" matches several blocks in " + bp.Name + "; use --pick #<index>.");
+                else Console.Error.WriteLine("  --pick \"" + token + "\" matches no block in " + bp.Name + ".");
                 return null;
             }
 
-            public PbBlock PickUntagged(BlueprintFile bp, string tag)
+            List<PbBlock> Match(BlueprintFile bp, IList<PbBlock> from)
+            {
+                var list = new List<PbBlock>();
+                var seen = new HashSet<int>();
+                bool any = false, ok = true;
+                foreach (var t in Tokens(Pick))
+                {
+                    any = true;
+                    var b = MatchOne(t, bp, from);
+                    if (b == null) { ok = false; continue; }
+                    if (seen.Add(b.Index)) list.Add(b);
+                }
+                if (!ok) return null;
+                return any && list.Count > 0 ? list : null;
+            }
+
+            public List<PbBlock> PickUntagged(BlueprintFile bp, string tag)
             {
                 var m = Match(bp, bp.Pbs);
                 if (m != null) return m;
                 Console.WriteLine("  No block tagged " + tag + " in " + bp.Name + ". Programmable blocks:");
                 PrintBlocks(bp, bp.Pbs, tag);
-                Console.WriteLine("  Re-run with --pick \"<name>\" or --pick #<index>; the block gets ' " + tag + "' added to its name.");
+                Console.WriteLine("  Re-run with --pick \"<name>\" or --pick #<index> (comma list or repeated --pick); each block gets ' " + tag + "' added to its name.");
                 return null;
             }
 
@@ -342,17 +378,24 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
             {
                 if (All) return tagged;
                 var m = Match(bp, tagged);
-                if (m != null) return new List<PbBlock> { m };
+                if (m != null) return m;
                 Console.WriteLine("  " + tagged.Count + " blocks are tagged " + tag + " in " + bp.Name + ":");
                 PrintBlocks(bp, tagged, tag);
-                Console.WriteLine("  Re-run with --all, or --pick to choose one.");
+                Console.WriteLine("  Re-run with --all, or --pick #0,#2 to choose some.");
                 return null;
             }
 
-            public bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code)
+            public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code)
             {
-                if (Force) { Log.Warn(bp.Name + ": overwriting " + otherCode + " script in '" + pb.DisplayName + "' (--force)"); return true; }
-                Console.WriteLine("  '" + pb.DisplayName + "' in " + bp.Name + " holds a " + otherCode + " script: " + pb.StampText + ". Re-run with --force to overwrite it.");
+                if (Force)
+                {
+                    foreach (var pb in others)
+                        Log.Warn(bp.Name + ": overwriting " + pb.StampCode + " script in '" + pb.DisplayName + "' (--force)");
+                    return true;
+                }
+                foreach (var pb in others)
+                    Console.WriteLine("  '" + pb.DisplayName + "' in " + bp.Name + " holds a " + pb.StampCode + " script: " + pb.StampText + ".");
+                Console.WriteLine("  Re-run with --force to overwrite " + (others.Count == 1 ? "it" : "them") + ".");
                 return false;
             }
         }

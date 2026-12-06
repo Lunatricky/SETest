@@ -70,7 +70,7 @@ setest list [--name TEXT] [--since 2026-12-01|7d|12h|2w] [--sort name|created|ch
                                                     table of every blueprint from the index (see "Blueprint index")
 setest index [--rebuild]                            refresh bpindex.json; only changed blueprints are re-parsed
 setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
-                   [--pick NAME|#INDEX] [--force] [--script FILE] [--dry-run]
+                   [--pick NAME|#INDEX[,...]] [--force] [--script FILE] [--dry-run]
 setest watch [--clear-customdata]
 setest project list
 setest project add <folder> [--create [--code X] [--name N] [--pb-tag T] [--deploy D] [--sections "A;B;C"] [--owns-pb-data]]
@@ -85,9 +85,9 @@ Exit codes: `0` ok, `1` error, `2` needs a decision (`--pick`, `--all` or `--for
 
 - Push targets blueprints named `TEST-<code>-<setup>` (for example `TEST-FS-Dock`). `--blueprint`, or **Other blueprint…** in the window, picks any blueprint.
 - In a blueprint, the programmable block whose name contains the project's `pbTag` (for example `PB [FS]`) gets the script.
-- If no block has the tag, the window shows a picker with each block's name, grid and current script stamp. The chosen block gets ` <pbTag>` added to its name and is found automatically from then on. The CLI lists the blocks and exits with code 2 unless `--pick` is given.
-- If the chosen block already holds another script's stamp (`// CS ...`), you're asked to confirm (`--force` on the CLI).
-- If several blocks carry the tag, you're asked whether to push to all of them or one (`--all` on the CLI).
+- If no block has the tag, the window shows a picker with each block's name, grid and current script stamp. Shift-click a range, Ctrl-click to add or remove, Ctrl+A for all. Each chosen block gets ` <pbTag>` added to its name (once) and is found automatically from then on. The CLI lists the blocks and exits with code 2 unless `--pick` is given (`--pick #0,#2` or `--pick #0 --pick #2`).
+- If any chosen block already holds another script's stamp (`// CS ...`), you're asked once, with every such block listed (`--force` on the CLI).
+- If several blocks carry the tag, you're asked whether to push to all of them or to choose some (`--all` or `--pick` on the CLI).
 
 ### Blueprint index and the "Other blueprint…" picker
 

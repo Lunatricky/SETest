@@ -49,19 +49,19 @@ namespace SETest.Core
     /// <summary>How push asks the user. The window shows dialogs, the CLI uses flags, the watcher never asks.</summary>
     public interface IPushDecider
     {
-        /// <summary>No block carries the tag (e.g. "[FS]"). Return the block to tag, or null to skip.</summary>
-        PbBlock PickUntagged(BlueprintFile bp, string tag);
+        /// <summary>No block carries the tag (e.g. "[FS]"). Return the blocks to tag and push to, or null to skip.</summary>
+        List<PbBlock> PickUntagged(BlueprintFile bp, string tag);
         /// <summary>Several blocks carry the tag. Return the ones to push to, or null to skip.</summary>
         List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged);
-        /// <summary>The block holds a script stamped with another code. Return true to overwrite.</summary>
-        bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code);
+        /// <summary>Some of the chosen blocks hold a script stamped with another code. Return true to overwrite all of them.</summary>
+        bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code);
     }
 
     public class UnattendedDecider : IPushDecider
     {
-        public PbBlock PickUntagged(BlueprintFile bp, string tag) { return null; }
+        public List<PbBlock> PickUntagged(BlueprintFile bp, string tag) { return null; }
         public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged) { return tagged; }
-        public bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code) { return false; }
+        public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code) { return false; }
     }
 
     public class Pusher
@@ -146,43 +146,43 @@ namespace SETest.Core
                     var tag = ps.Def.PbTag;
                     var tagged = bp.Pbs.Where(p => p.HasTag(tag)).ToList();
                     List<PbBlock> targets;
-                    PbBlock toTag = null;
                     if (tagged.Count == 0)
                     {
-                        var pick = d.PickUntagged(bp, tag);
-                        if (pick == null) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged " + tag + (o.Unattended ? " (open SETest or use --pick to choose one)" : "; pick one"); return Done(r, o); }
-                        toTag = pick;
-                        targets = new List<PbBlock> { pick };
+                        targets = d.PickUntagged(bp, tag);
+                        if (targets == null || targets.Count == 0) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged " + tag + (o.Unattended ? " (open SETest or use --pick to choose one or more)" : "; pick one or more"); return Done(r, o); }
                     }
                     else if (tagged.Count == 1) targets = tagged;
                     else
                     {
                         targets = d.ChooseAmongTagged(bp, tag, tagged);
-                        if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = tagged.Count + " blocks are tagged " + tag + "; choose all (--all) or one (--pick)"; return Done(r, o); }
+                        if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = tagged.Count + " blocks are tagged " + tag + "; choose all (--all) or some (--pick #0,#2)"; return Done(r, o); }
                     }
+                    // unique, file order
+                    targets = targets.GroupBy(t => t.Index).Select(g => g.First()).OrderBy(t => t.Index).ToList();
 
-                    foreach (var t in targets)
+                    var want = code.ToUpperInvariant();
+                    var conflicts = targets.Where(t => t.StampCode != null && t.StampCode != want).ToList();
+                    if (conflicts.Count > 0 && !d.ConfirmOverwrite(bp, conflicts, code))
                     {
-                        var oc = t.StampCode;
-                        if (oc != null && oc != code.ToUpperInvariant() && !d.ConfirmOverwrite(bp, t, oc, code))
-                        {
-                            r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision;
-                            r.Message = "'" + t.DisplayName + "' holds a " + oc + " script (" + t.StampText + "); confirm to overwrite (--force)";
-                            return Done(r, o);
-                        }
+                        r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision;
+                        r.Message = conflicts.Count == 1
+                            ? "'" + conflicts[0].DisplayName + "' holds a " + conflicts[0].StampCode + " script (" + conflicts[0].StampText + "); confirm to overwrite (--force)"
+                            : conflicts.Count + " blocks hold another script (" + string.Join("; ", conflicts.Select(t => "'" + t.DisplayName + "' " + t.StampText)) + "); confirm to overwrite (--force)";
+                        return Done(r, o);
                     }
 
-                    r.Blocks = targets.Select(t => t.DisplayName + (toTag == t ? " " + tag : "")).ToList();
+                    var willTag = targets.Where(t => !t.HasTag(tag)).ToList();
+                    r.Blocks = targets.Select(t => t.DisplayName + (t.HasTag(tag) ? "" : " " + tag)).ToList();
                     if (o.DryRun) { r.Status = PushStatus.DryRun; r.Message = "would push to " + string.Join(", ", r.Blocks); return Done(r, o); }
 
                     backup = Backup(bp);
                     r.BackupDir = backup;
 
-                    if (toTag != null)
+                    foreach (var t in willTag)
                     {
-                        var old = toTag.DisplayName;
-                        var nn = toTag.AppendTag(tag);
-                        Log.Info(r.Blueprint + ": renamed '" + old + "' to '" + nn + "'");
+                        var oldName = t.DisplayName;
+                        var nn = t.AppendTag(tag);
+                        Log.Info(r.Blueprint + ": renamed '" + oldName + "' to '" + nn + "'");
                     }
                     foreach (var t in targets) t.SetProgram(ps.Text);
 

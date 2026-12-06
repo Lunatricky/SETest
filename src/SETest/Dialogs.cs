@@ -7,22 +7,34 @@ using SETest.Core;
 
 namespace SETest
 {
-    /// <summary>Lists programmable blocks (name, grid, current script stamp) and returns the chosen one.</summary>
+    /// <summary>Lists programmable blocks (name, grid, current script stamp) and returns the chosen ones.
+    /// Extended multi-select: Shift for a range, Ctrl to toggle, Ctrl+A for all.</summary>
     class PickerForm : Form
     {
         readonly ListView _list;
         readonly List<PbBlock> _blocks;
-        public PbBlock Selected { get { return _list.SelectedIndices.Count == 1 ? _blocks[_list.SelectedIndices[0]] : null; } }
+        readonly Button _ok;
+        readonly string _okBase;
+        public List<PbBlock> Selected
+        {
+            get
+            {
+                var list = new List<PbBlock>();
+                foreach (int i in _list.SelectedIndices) list.Add(_blocks[i]);
+                return list;
+            }
+        }
 
         public PickerForm(string title, string info, IEnumerable<PbBlock> blocks, string okText)
         {
             _blocks = blocks.ToList();
+            _okBase = okText;
             Theme.Dialog(this);
-            Text = title; ClientSize = new System.Drawing.Size(820, 380);
-            var lbl = new Label { Text = info, Dock = DockStyle.Top, Height = 46, Padding = new Padding(12, 10, 12, 0), ForeColor = Theme.Txt };
+            Text = title; ClientSize = new System.Drawing.Size(820, 400);
+            var lbl = new Label { Text = info, Dock = DockStyle.Top, Height = 62, Padding = new Padding(12, 10, 12, 0), ForeColor = Theme.Txt };
             _list = new ListView
             {
-                View = View.Details, FullRowSelect = true, MultiSelect = false, HideSelection = false, Dock = DockStyle.Fill,
+                View = View.Details, FullRowSelect = true, MultiSelect = true, HideSelection = false, Dock = DockStyle.Fill,
                 BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable,
             };
             _list.Columns.Add("Block", 250); _list.Columns.Add("Grid", 200); _list.Columns.Add("Script in it now (first line stamp)", 340);
@@ -34,12 +46,29 @@ namespace SETest
             }
             if (_list.Items.Count > 0) _list.Items[0].Selected = true;
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
-            var ok = Theme.Button(okText, true); ok.DialogResult = DialogResult.OK;
+            _ok = Theme.Button(okText, true); _ok.DialogResult = DialogResult.OK;
             var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
-            bar.Controls.Add(cancel); bar.Controls.Add(ok);
-            AcceptButton = ok; CancelButton = cancel;
-            _list.DoubleClick += (s, e) => { if (Selected != null) { DialogResult = DialogResult.OK; Close(); } };
+            bar.Controls.Add(cancel); bar.Controls.Add(_ok);
+            AcceptButton = _ok; CancelButton = cancel;
+            _list.SelectedIndexChanged += (s, e) => UpdateOk();
+            _list.KeyDown += (s, e) =>
+            {
+                if (!(e.Control && e.KeyCode == Keys.A)) return;
+                e.Handled = true; e.SuppressKeyPress = true;
+                _list.BeginUpdate();
+                foreach (ListViewItem it in _list.Items) it.Selected = true;
+                _list.EndUpdate();
+            };
+            _list.DoubleClick += (s, e) => { if (Selected.Count > 0) { DialogResult = DialogResult.OK; Close(); } };
             Controls.Add(_list); Controls.Add(lbl); Controls.Add(bar);
+            UpdateOk();
+        }
+
+        void UpdateOk()
+        {
+            int n = _list.SelectedIndices.Count;
+            _ok.Enabled = n > 0;
+            _ok.Text = n > 1 ? _okBase + " (" + n + ")" : _okBase;
         }
     }
 
@@ -51,10 +80,10 @@ namespace SETest
         {
             Theme.Dialog(this);
             Text = "Several " + tag + " blocks"; ClientSize = new System.Drawing.Size(460, 130);
-            var lbl = new Label { Text = n + " programmable blocks in " + bpName + " are tagged " + tag + ".\nPush to all of them, or choose one?", Dock = DockStyle.Top, Height = 64, Padding = new Padding(14, 14, 14, 0) };
+            var lbl = new Label { Text = n + " programmable blocks in " + bpName + " are tagged " + tag + ".\nPush to all of them, or choose which ones?", Dock = DockStyle.Top, Height = 64, Padding = new Padding(14, 14, 14, 0) };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 50, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var all = Theme.Button("Push to all " + n, true);
-            var one = Theme.Button("Choose one…");
+            var one = Theme.Button("Choose…");
             var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
             all.Click += (s, e) => { All = true; DialogResult = DialogResult.OK; };
             one.Click += (s, e) => { All = false; DialogResult = DialogResult.OK; };
@@ -330,12 +359,12 @@ namespace SETest
         readonly IWin32Window _owner;
         public GuiDecider(IWin32Window owner) { _owner = owner; }
 
-        public PbBlock PickUntagged(BlueprintFile bp, string tag)
+        public List<PbBlock> PickUntagged(BlueprintFile bp, string tag)
         {
-            using (var f = new PickerForm("Pick a programmable block for " + tag + " in " + bp.Name,
-                "No block in " + bp.Name + " is tagged " + tag + ". Pick one: it gets ' " + tag + "' added to its name and is found automatically from then on.",
+            using (var f = new PickerForm("Pick programmable blocks for " + tag + " in " + bp.Name,
+                "No block in " + bp.Name + " is tagged " + tag + ". Pick one or more: each gets ' " + tag + "' added to its name and is found automatically from then on.\nShift-click a range, Ctrl-click to add or remove, Ctrl+A for all.",
                 bp.Pbs, "Tag and push"))
-                return f.ShowDialog(_owner) == DialogResult.OK ? f.Selected : null;
+                return f.ShowDialog(_owner) == DialogResult.OK && f.Selected.Count > 0 ? f.Selected : null;
         }
 
         public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged)
@@ -345,15 +374,24 @@ namespace SETest
                 if (f.ShowDialog(_owner) != DialogResult.OK) return null;
                 if (f.All) return tagged;
             }
-            using (var p = new PickerForm("Choose one " + tag + " block in " + bp.Name, "Push only to the selected block.", tagged, "Push"))
-                return p.ShowDialog(_owner) == DialogResult.OK && p.Selected != null ? new List<PbBlock> { p.Selected } : null;
+            using (var p = new PickerForm("Choose " + tag + " blocks in " + bp.Name,
+                "Push to the selected blocks. Shift-click a range, Ctrl-click to add or remove, Ctrl+A for all.",
+                tagged, "Push"))
+                return p.ShowDialog(_owner) == DialogResult.OK && p.Selected.Count > 0 ? p.Selected : null;
         }
 
-        public bool ConfirmOverwrite(BlueprintFile bp, PbBlock pb, string otherCode, string code)
+        public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code)
         {
-            return MessageBox.Show(_owner,
-                "'" + pb.DisplayName + "' in " + bp.Name + " holds a " + otherCode + " script:\n\n    " + pb.StampText + "\n\nOverwrite it with " + code + "?",
-                "Overwrite another script?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            string body;
+            if (others.Count == 1)
+                body = "'" + others[0].DisplayName + "' in " + bp.Name + " holds a " + others[0].StampCode + " script:\n\n    " + others[0].StampText + "\n\nOverwrite it with " + code + "?";
+            else
+                body = others.Count + " programmable blocks in " + bp.Name + " hold another script:\n\n"
+                    + string.Join("\n", others.Select(p => "    " + p.DisplayName + "  —  " + p.StampText))
+                    + "\n\nOverwrite all of them with " + code + "?";
+            return MessageBox.Show(_owner, body,
+                others.Count == 1 ? "Overwrite another script?" : "Overwrite other scripts?",
+                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
         }
     }
 }

@@ -174,6 +174,87 @@ Check "two tagged blocks --all -> exit 0" ($r.Code -eq 0) $r.Out
 $both = Pbs "$dir2\bp.sbc"
 Check "--all updated both blocks" ((Norm $both[0].Program) -eq $expected -and (Norm $both[1].Program) -eq $expected)
 
+# 6b. pick several untagged blocks: comma list, repeated --pick, one overwrite confirm, tag once
+function ClonePb($doc, $ns, $after, $entityId, $name) {
+  $n = $after.CloneNode($true)
+  $n.SelectSingleNode('EntityId').InnerText = $entityId
+  $cn = $n.SelectSingleNode('CustomName')
+  if ($cn) { $cn.InnerText = $name } else {
+    $cn = $doc.CreateElement('CustomName', $after.NamespaceURI); $cn.InnerText = $name
+    $hud = $n.SelectSingleNode('ShowOnHUD'); $n.InsertBefore($cn, $hud) | Out-Null
+  }
+  $prog = $n.SelectSingleNode('Program'); if ($prog) { $prog.InnerText = '// leftover in ' + $name }
+  $after.ParentNode.InsertAfter($n, $after) | Out-Null
+  return $n
+}
+$dirM = "$sb\bp\TEST-FS-MultiPick"; Copy-Item "$realBp\$Source" $dirM -Recurse
+$nd = NsDoc "$dirM\bp.sbc"; $dm = $nd[0]; $nsm = $nd[1]
+$p0 = $dm.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nsm)
+$orig0 = [string]$p0.SelectSingleNode('Program').InnerText
+$p1n = ClonePb $dm $nsm $p0 '111111111111111101' 'Second PB'
+$p2n = ClonePb $dm $nsm $p1n '111111111111111102' 'Third PB'
+SaveNoNl $dm "$dirM\bp.sbc"
+$hM = Hash "$dirM\bp.sbc"
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiPick')
+Check "multi-pick: untagged with three PBs -> exit 2, lists #0 #1 #2" ($r.Code -eq 2 -and $r.Out -match '#0' -and $r.Out -match '#1' -and $r.Out -match '#2') $r.Out
+Check "multi-pick: refused pick leaves the file unchanged" ((Hash "$dirM\bp.sbc") -eq $hM)
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiPick', '--pick', '#0,#2')
+Check "multi-pick: --pick #0,#2 -> exit 0" ($r.Code -eq 0) $r.Out
+$mp = Pbs "$dirM\bp.sbc"
+Check "multi-pick: #0 and #2 received the script and [FS] tag" ((Norm $mp[0].Program) -eq $expected -and (Norm $mp[2].Program) -eq $expected -and $mp[0].CustomName -like '* `[FS`]' -and $mp[2].CustomName -like '* `[FS`]')
+Check "multi-pick: #1 (not picked) is unchanged" ((Norm $mp[1].Program) -eq (Norm '// leftover in Second PB') -and $mp[1].CustomName -notlike '* `[FS`]')
+Check "multi-pick: tag appended once on each chosen block" (([regex]::Matches($mp[0].CustomName, '\[FS\]')).Count -eq 1 -and ([regex]::Matches($mp[2].CustomName, '\[FS\]')).Count -eq 1)
+# already-tagged #0 and #2: --pick #0,#2 should update both without --all (subset of tagged)
+Start-Sleep -Milliseconds 1100
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiPick', '--pick', '#0,#2')
+Check "multi-pick: second --pick #0,#2 on already-tagged blocks -> exit 0, no --all needed" ($r.Code -eq 0) $r.Out
+$mp = Pbs "$dirM\bp.sbc"
+Check "multi-pick: already-tagged names are not double-tagged" (([regex]::Matches($mp[0].CustomName, '\[FS\]')).Count -eq 1 -and ([regex]::Matches($mp[2].CustomName, '\[FS\]')).Count -eq 1)
+
+$dirR = "$sb\bp\TEST-FS-MultiRepeat"; Copy-Item "$dirM" $dirR -Recurse
+# rebuild a fresh untagged trio for repeated --pick and for a bad index
+$dirN = "$sb\bp\TEST-FS-MultiFresh"; Copy-Item "$realBp\$Source" $dirN -Recurse
+$nd = NsDoc "$dirN\bp.sbc"; $dn = $nd[0]; $nsn = $nd[1]
+$q0 = $dn.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nsn)
+$q1 = ClonePb $dn $nsn $q0 '111111111111111201' 'Second PB'
+$q2 = ClonePb $dn $nsn $q1 '111111111111111202' 'Third PB'
+SaveNoNl $dn "$dirN\bp.sbc"
+$hN = Hash "$dirN\bp.sbc"
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiFresh', '--pick', '#0', '--pick', '#1')
+Check "multi-pick: repeated --pick #0 --pick #1 -> exit 0" ($r.Code -eq 0) $r.Out
+$np = Pbs "$dirN\bp.sbc"
+Check "multi-pick: repeated flags tagged #0 and #1, left #2 alone" ((Norm $np[0].Program) -eq $expected -and (Norm $np[1].Program) -eq $expected -and $np[0].CustomName -like '* `[FS`]' -and $np[1].CustomName -like '* `[FS`]' -and $np[2].CustomName -notlike '* `[FS`]' -and (Norm $np[2].Program) -eq (Norm '// leftover in Third PB'))
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiFresh', '--pick', '#99')
+Check "multi-pick: --pick #99 on a tagged-and-untagged mix is not among the tagged set -> exit 2" ($r.Code -eq 2) $r.Out
+# actually #0 and #1 are now tagged, so this goes to ChooseAmongTagged and #99 isn't in the tagged list.
+# For a truly unknown index on an untagged blueprint, use a new copy:
+$dirB = "$sb\bp\TEST-FS-MultiBad"; Copy-Item "$realBp\$Source" $dirB -Recurse
+$nd = NsDoc "$dirB\bp.sbc"; $db = $nd[0]; $nsb = $nd[1]
+$b0 = $db.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nsb)
+ClonePb $db $nsb $b0 '111111111111111301' 'Second PB' | Out-Null
+SaveNoNl $db "$dirB\bp.sbc"
+$hB = Hash "$dirB\bp.sbc"
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiBad', '--pick', '#0,#99')
+Check "multi-pick: --pick #0,#99 -> exit 2, file unchanged" ($r.Code -eq 2 -and (Hash "$dirB\bp.sbc") -eq $hB) $r.Out
+
+# two blocks already holding CS: one confirm (lists both), --force overwrites both
+$dirO = "$sb\bp\TEST-FS-MultiOver"; Copy-Item "$realBp\$Source" $dirO -Recurse
+$nd = NsDoc "$dirO\bp.sbc"; $do = $nd[0]; $nso = $nd[1]
+$o0 = $do.SelectSingleNode("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nso)
+ClonePb $do $nso $o0 '111111111111111401' 'Other PB' | Out-Null
+SaveNoNl $do "$dirO\bp.sbc"
+$r = Run $x @('push', 'CS', '--blueprint', 'TEST-FS-MultiOver', '--pick', '#0,#1')
+Check "multi-pick: seed CS into two untagged PBs -> exit 0" ($r.Code -eq 0) $r.Out
+$hO = Hash "$dirO\bp.sbc"
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiOver', '--pick', '#0,#1')
+Check "multi-pick: FS into two CS-stamped blocks without --force -> exit 2" ($r.Code -eq 2) $r.Out
+Check "multi-pick: one message lists both CS blocks" (($r.Out -split 'holds a CS script').Count -eq 3 -and $r.Out -match 'Re-run with --force') $r.Out
+Check "multi-pick: refused overwrite of two blocks leaves the file unchanged" ((Hash "$dirO\bp.sbc") -eq $hO)
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-MultiOver', '--pick', '#0,#1', '--force')
+Check "multi-pick: --force overwrites both CS blocks with FS" ($r.Code -eq 0) $r.Out
+$op = Pbs "$dirO\bp.sbc"
+Check "multi-pick: both blocks now have the FS script and [FS] tag (once)" ((Norm $op[0].Program) -eq $expected -and (Norm $op[1].Program) -eq $expected -and ([regex]::Matches($op[0].CustomName, '\[FS\]')).Count -eq 1 -and ([regex]::Matches($op[1].CustomName, '\[FS\]')).Count -eq 1)
+
 # 7. Custom Data: only the pushed script's own sections go
 $cdBase = "$sb\cdbase"; Copy-Item "$realBp\$CdSource" $cdBase -Recurse
 $t1 = "# preamble note`n[Flight Systems]`nLcd1=1`n`n[Combat Aim]`nGain=2.5`nMode=Auto`n`n[Toggles]`nFlight Systems=True`n`n[Other Script]`nKey=Val`n"

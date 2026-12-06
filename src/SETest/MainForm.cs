@@ -298,7 +298,7 @@ namespace SETest
             _lblStamp.Text = gs == null ? "stamp …" : "stamp " + gs.Stamp(d.Code);
             _lblTree.Text = gs == null ? "" : !gs.Ok ? gs.Error : gs.Dirty ? "uncommitted changes" : "clean tree";
             _lblTree.ForeColor = gs == null || !gs.Ok ? Theme.Bad : gs.Dirty ? Theme.Warn : Theme.Ok;
-            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.\nA blueprint with no " + d.PbTag + " block shows a picker on first push; the chosen block is tagged.";
+            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.\nA blueprint with no " + d.PbTag + " block shows a picker on first push; each chosen block is tagged. Shift/Ctrl select several.";
 
             _grid.Rows.Clear();
             var dirs = P.TestBlueprintDirs(d.Code);
