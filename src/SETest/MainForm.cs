@@ -311,15 +311,14 @@ namespace SETest
             }
             foreach (var dir in dirs)
             {
-                BlueprintFile bp;
-                try { bp = BlueprintFile.Load(dir); }
-                catch (Exception ex)
+                BlueprintInfo bp = BlueprintFile.ReadInfo(dir);
+                if (bp.Error != null)
                 {
-                    int i = _grid.Rows.Add(Path.GetFileName(dir), "unreadable", "", ex.Message, "", "", "");
+                    int i = _grid.Rows.Add(Path.GetFileName(dir), "unreadable", "", bp.Error, "", "", "");
                     _grid.Rows[i].DefaultCellStyle.ForeColor = Theme.Bad;
                     continue;
                 }
-                var time = File.GetLastWriteTime(bp.SbcPath);
+                var time = File.GetLastWriteTime(Path.Combine(dir, "bp.sbc"));
                 var timeText = time.Date == DateTime.Today ? time.ToString("HH:mm") : time.ToString("dd MMM HH:mm");
                 var tagged = bp.Pbs.Where(b => b.HasTag(d.PbTag)).ToList();
                 if (tagged.Count == 0)
@@ -336,10 +335,11 @@ namespace SETest
                     else if (b.StampCode != d.Code.ToUpperInvariant()) { state = b.StampText + "  ⚠ other script"; c = Theme.Bad; }
                     else if (gs != null && gs.Ok && b.StampSha == gs.Sha) { state = b.StampSha + " ✓ current" + (b.StampText.EndsWith("+dirty") ? " (+dirty)" : ""); c = Theme.Ok; }
                     else { state = b.StampSha + " ⚠ behind"; c = Theme.Warn; }
-                    var secs = IniSections.SectionNames(b.CustomData);
+                    var secs = IniSections.SectionNames(b.CustomData ?? "");
                     int mine = secs.Count(x => d.Owns(x)), other = secs.Count - mine;
-                    var cdText = b.CustomData.Length == 0 ? "empty" : secs.Count == 0 ? b.CustomData.Length.ToString("N0") + " chars (no INI)" : mine + " yours, " + other + " other";
-                    int i = _grid.Rows.Add(bp.Name, b.DisplayName, b.Grid, state, cdText, timeText, "Push");
+                    var cdLen = (b.CustomData ?? "").Length;
+                    var cdText = cdLen == 0 ? "empty" : secs.Count == 0 ? cdLen.ToString("N0") + " chars (no INI)" : mine + " yours, " + other + " other";
+                    int i = _grid.Rows.Add(bp.Name, b.Name, b.Grid, state, cdText, timeText, "Push");
                     _grid.Rows[i].Tag = dir;
                     _grid.Rows[i].Cells["script"].Style.ForeColor = c;
                 }
@@ -463,23 +463,21 @@ namespace SETest
         void OfferTagAndPush(string dir, Project proj)
         {
             if (proj == null) return;
-            BlueprintFile bp;
-            try { bp = BlueprintFile.Load(dir); }
-            catch (Exception ex) { MessageBox.Show(this, "The copy was created (" + dir + ") but could not be opened:\n" + ex.Message, "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            var bp = BlueprintFile.ReadInfo(dir);
+            if (bp.Error != null) { MessageBox.Show(this, "The copy was created (" + dir + ") but could not be opened:\n" + bp.Error, "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
             if (bp.Pbs.Count == 0)
             {
                 MessageBox.Show(this, "Created " + bp.Name + ".\nThis blueprint has no programmable blocks, so there is nothing to tag or push.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            List<PbBlock> picked;
+            List<int> indices;
             using (var f = new PickerForm("Tag and push " + proj.PbTag + " in " + bp.Name,
                 "A test copy was created as " + bp.Name + ". Pick the programmable blocks that should run " + proj.Code + ": each gets ' " + proj.PbTag + "' added to its name, then the script is pushed.\nShift-click a range, Ctrl-click to add or remove, Ctrl+A for all. Skip leaves the copy as it is.",
                 bp.Pbs, "Tag and push", "Skip"))
             {
                 if (f.ShowDialog(this) != DialogResult.OK || f.Selected.Count == 0) { Log.Info(bp.Name + ": copy ready, push skipped"); return; }
-                picked = f.Selected;
+                indices = f.Selected.Select(b => b.Index).ToList();
             }
-            var indices = picked.Select(b => b.Index).ToList();
             Cursor = Cursors.WaitCursor;
             try
             {

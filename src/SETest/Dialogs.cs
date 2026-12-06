@@ -13,20 +13,20 @@ namespace SETest
     class PickerForm : Form
     {
         readonly ListView _list;
-        readonly List<PbBlock> _blocks;
+        readonly List<PbInfo> _blocks;
         readonly Button _ok;
         readonly string _okBase;
-        public List<PbBlock> Selected
+        public List<PbInfo> Selected
         {
             get
             {
-                var list = new List<PbBlock>();
+                var list = new List<PbInfo>();
                 foreach (int i in _list.SelectedIndices) list.Add(_blocks[i]);
                 return list;
             }
         }
 
-        public PickerForm(string title, string info, IEnumerable<PbBlock> blocks, string okText, string cancelText = "Cancel")
+        public PickerForm(string title, string info, IEnumerable<PbInfo> blocks, string okText, string cancelText = "Cancel")
         {
             _blocks = blocks.ToList();
             _okBase = okText;
@@ -41,7 +41,7 @@ namespace SETest
             _list.Columns.Add("Block", 250); _list.Columns.Add("Grid", 200); _list.Columns.Add("Script in it now (first line stamp)", 340);
             foreach (var b in _blocks)
             {
-                var it = new ListViewItem(new[] { b.DisplayName + (b.HasCustomName ? "" : "  (default name)"), b.Grid, b.ScriptSummary });
+                var it = new ListViewItem(new[] { b.Name + (b.HasCustomName ? "" : "  (default name)"), b.Grid, b.ScriptSummary });
                 if (b.StampCode != null) it.ForeColor = Theme.Warn;
                 _list.Items.Add(it);
             }
@@ -476,8 +476,11 @@ namespace SETest
         {
             using (var f = new PickerForm("Pick programmable blocks for " + tag + " in " + bp.Name,
                 "No block in " + bp.Name + " is tagged " + tag + ". Pick one or more: each gets ' " + tag + "' added to its name and is found automatically from then on.\nShift-click a range, Ctrl-click to add or remove, Ctrl+A for all.",
-                bp.Pbs, "Tag and push"))
-                return f.ShowDialog(_owner) == DialogResult.OK && f.Selected.Count > 0 ? f.Selected : null;
+                bp.Pbs.Select(PbInfo.From), "Tag and push"))
+            {
+                if (f.ShowDialog(_owner) != DialogResult.OK || f.Selected.Count == 0) return null;
+                return f.Selected.Select(p => bp.Pbs[p.Index]).ToList();
+            }
         }
 
         public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged)
@@ -489,8 +492,12 @@ namespace SETest
             }
             using (var p = new PickerForm("Choose " + tag + " blocks in " + bp.Name,
                 "Push to the selected blocks. Shift-click a range, Ctrl-click to add or remove, Ctrl+A for all.",
-                tagged, "Push"))
-                return p.ShowDialog(_owner) == DialogResult.OK && p.Selected.Count > 0 ? p.Selected : null;
+                tagged.Select(PbInfo.From), "Push"))
+            {
+                if (p.ShowDialog(_owner) != DialogResult.OK || p.Selected.Count == 0) return null;
+                var want = new HashSet<int>(p.Selected.Select(x => x.Index));
+                return tagged.Where(b => want.Contains(b.Index)).ToList();
+            }
         }
 
         public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code)

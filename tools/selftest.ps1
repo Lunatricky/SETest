@@ -126,6 +126,8 @@ Check "bp.sbc parses as XML" $parsedOk
 $pb = (Pbs $sbc)[0]
 Check "Program round-trips exactly (stamp + deploy script)" ((Norm $pb.Program) -eq $expected) "len $((Norm $pb.Program).Length) vs $($expected.Length)"
 Check "tag appended to CustomName" ($pb.CustomName -like '* `[FS`]') "name '$($pb.CustomName)'"
+$r = Run $x @('list', '--blueprint', $name)
+Check "list after push uses the light reader and shows the stamp" ($r.Code -eq 0 -and $r.Out -match [regex]::Escape($sha) -and $r.Out -match '\[FS\]') $r.Out
 Check "CustomName placed before ShowOnHUD" ($pb.SelectSingleNode('CustomName/following-sibling::*[1]').Name -eq 'ShowOnHUD')
 $bk = Get-ChildItem "$sb\backup\$name" -Directory | Select-Object -First 1
 Check "backup folder exists" ($null -ne $bk)

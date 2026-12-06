@@ -142,7 +142,10 @@ namespace SETest.Core
             {
                 lock (PushLock)
                 {
-                    var bp = BlueprintFile.Load(dir);
+                    BlueprintFile bp = null, chk = null;
+                    try
+                    {
+                    bp = BlueprintFile.Load(dir);
                     if (bp.Pbs.Count == 0) { r.Status = PushStatus.Failed; r.Message = "no programmable blocks in this blueprint"; return Done(r, o); }
 
                     var tag = ps.Def.PbTag;
@@ -203,21 +206,32 @@ namespace SETest.Core
                     bp.Save();
                     bool hadB5 = File.Exists(bp.B5Path);
                     if (hadB5) File.Delete(bp.B5Path);
+                    var verifyAt = targets.Select(t => t.Index).ToList();
+                    var b5Path = bp.B5Path;
+                    bp.Release();
+                    bp = null;
 
-                    // verify by reading the file back
-                    var chk = BlueprintFile.Load(dir);
-                    foreach (var t in targets)
+                    // verify by reading the file back (writer already released so two DOMs are never alive together)
+                    chk = BlueprintFile.Load(dir);
+                    foreach (var i in verifyAt)
                     {
-                        var c = chk.Pbs[t.Index];
+                        var c = chk.Pbs[i];
                         if (c.Program != ps.Text) throw new InvalidDataException("verify failed: script read back from '" + c.DisplayName + "' differs from what was written");
                         if (!c.HasTag(tag)) throw new InvalidDataException("verify failed: '" + c.DisplayName + "' has no " + tag + " tag after push");
                     }
-                    if (File.Exists(bp.B5Path)) throw new IOException("verify failed: bp.sbcB5 still exists");
+                    if (File.Exists(b5Path)) throw new IOException("verify failed: bp.sbcB5 still exists");
 
                     r.Status = PushStatus.Pushed;
                     r.Blocks = targets.Select(t => chk.Pbs[t.Index].DisplayName).ToList();
                     r.Message = "pushed " + ps.Stamp.Substring(3) + " to " + string.Join(", ", r.Blocks) + " (backup ok, " + cdNote + ", " + (hadB5 ? "bp.sbcB5 deleted" : "no bp.sbcB5") + ")";
                     return Done(r, o);
+                    }
+                    finally
+                    {
+                        if (bp != null) bp.Release();
+                        if (chk != null) chk.Release();
+                        Mem.Release();
+                    }
                 }
             }
             catch (Exception ex)
@@ -300,6 +314,8 @@ namespace SETest.Core
         public static bool RoundTrip(string dir, out string message)
         {
             var bp = BlueprintFile.Load(dir);
+            try
+            {
             var a = bp.XmlBytes;
             var b = bp.Serialize();
             int n = Math.Min(a.Length, b.Length), i = 0;
@@ -308,6 +324,8 @@ namespace SETest.Core
             int from = Math.Max(0, i - 40);
             message = "differs at byte " + i + " (file " + a.Length + ", rewrite " + b.Length + "): file '" + Snip(a, from, i + 40) + "' vs rewrite '" + Snip(b, from, i + 40) + "'";
             return false;
+            }
+            finally { bp.Release(); Mem.Release(); }
         }
 
         static string Snip(byte[] x, int from, int to)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
+using System.Text;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -115,6 +117,132 @@ namespace SETest.Core
             }
             diff = null; return true;
         }
+
+        /// <summary>
+        /// Rewrites the ShipBlueprint Id Subtype in bp.sbc without loading the file as an XmlDocument.
+        /// The identity lives in the first few kilobytes, so a 127 MB ship is patched in the header
+        /// and the rest of the file is copied as-is. Gzip files are decompressed, patched, and re-compressed.
+        /// DisplayName is not touched (it is the author in local blueprints).
+        /// </summary>
+        public static void RewriteSubtype(string sbcPath, string subtype)
+        {
+            if (string.IsNullOrEmpty(subtype)) throw new ArgumentException("subtype");
+            var bytes = File.ReadAllBytes(sbcPath);
+            bool gzip = bytes.Length > 2 && bytes[0] == 0x1F && bytes[1] == 0x8B;
+            byte[] xml = gzip ? Gunzip(bytes) : bytes;
+            byte[] patched;
+            if (!PatchIdSubtype(xml, subtype, out patched))
+                throw new InvalidDataException("Could not find ShipBlueprint Id Subtype in " + sbcPath);
+            var outBytes = gzip ? Gzip(patched) : patched;
+            var tmp = sbcPath + ".setest-tmp";
+            File.WriteAllBytes(tmp, outBytes);
+            File.Copy(tmp, sbcPath, true);
+            File.Delete(tmp);
+        }
+
+        public static string PeekSubtype(string sbcPath)
+        {
+            using (var fs = File.OpenRead(sbcPath))
+            {
+                var b0 = fs.ReadByte(); var b1 = fs.ReadByte(); fs.Position = 0;
+                Stream src = fs;
+                if (b0 == 0x1F && b1 == 0x8B) src = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress);
+                var rs = new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false, IgnoreWhitespace = true };
+                using (var r = System.Xml.XmlReader.Create(src, rs))
+                {
+                    while (r.Read())
+                    {
+                        if (r.NodeType != System.Xml.XmlNodeType.Element) continue;
+                        if (r.LocalName == "Id")
+                        {
+                            var type = r.GetAttribute("Type") ?? "";
+                            var sub = r.GetAttribute("Subtype");
+                            if (type.Contains("ShipBlueprint") && sub != null) return sub;
+                            if (r.IsEmptyElement) continue;
+                        }
+                        if (r.LocalName == "CubeGrids") break;
+                    }
+                }
+            }
+            return null;
+        }
+
+        public static string PeekDisplayName(string sbcPath)
+        {
+            using (var fs = File.OpenRead(sbcPath))
+            {
+                var b0 = fs.ReadByte(); var b1 = fs.ReadByte(); fs.Position = 0;
+                Stream src = fs;
+                if (b0 == 0x1F && b1 == 0x8B) src = new System.IO.Compression.GZipStream(fs, System.IO.Compression.CompressionMode.Decompress);
+                var rs = new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false, IgnoreWhitespace = true };
+                using (var r = System.Xml.XmlReader.Create(src, rs))
+                {
+                    while (r.Read())
+                    {
+                        if (r.NodeType == System.Xml.XmlNodeType.Element && r.LocalName == "DisplayName")
+                            return r.ReadElementContentAsString();
+                        if (r.NodeType == System.Xml.XmlNodeType.Element && r.LocalName == "CubeGrids") break;
+                    }
+                }
+            }
+            return null;
+        }
+
+        static bool PatchIdSubtype(byte[] xml, string subtype, out byte[] patched)
+        {
+            patched = null;
+            int n = Math.Min(xml.Length, 16384);
+            var type = Encoding.UTF8.GetBytes("Type=\"MyObjectBuilder_ShipBlueprintDefinition\"");
+            int t = IndexOf(xml, n, type, 0);
+            if (t < 0) return false;
+            int lt = t, gt = t;
+            while (lt > 0 && xml[lt] != (byte)'<') lt--;
+            while (gt < n && xml[gt] != (byte)'>') gt++;
+            if (gt >= n) return false;
+            var sub = Encoding.UTF8.GetBytes("Subtype=\"");
+            int s = IndexOf(xml, gt + 1, sub, lt);
+            if (s < 0 || s > gt) return false;
+            int val = s + sub.Length, end = val;
+            while (end < gt && xml[end] != (byte)'"') end++;
+            if (end >= gt) return false;
+            var neu = Encoding.UTF8.GetBytes(subtype);
+            var next = new byte[xml.Length - (end - val) + neu.Length];
+            Buffer.BlockCopy(xml, 0, next, 0, val);
+            Buffer.BlockCopy(neu, 0, next, val, neu.Length);
+            Buffer.BlockCopy(xml, end, next, val + neu.Length, xml.Length - end);
+            patched = next;
+            return true;
+        }
+
+        static int IndexOf(byte[] hay, int hayLen, byte[] needle, int from)
+        {
+            int last = hayLen - needle.Length;
+            for (int i = from; i <= last; i++)
+            {
+                int k = 0;
+                for (; k < needle.Length && hay[i + k] == needle[k]; k++) { }
+                if (k == needle.Length) return i;
+            }
+            return -1;
+        }
+
+        static byte[] Gunzip(byte[] gz)
+        {
+            using (var ms = new MemoryStream(gz))
+            using (var z = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionMode.Decompress))
+            using (var outMs = new MemoryStream()) { z.CopyTo(outMs); return outMs.ToArray(); }
+        }
+
+        static byte[] Gzip(byte[] raw)
+        {
+            using (var ms = new MemoryStream())
+            {
+                using (var z = new System.IO.Compression.GZipStream(ms, System.IO.Compression.CompressionLevel.Optimal, true)) z.Write(raw, 0, raw.Length);
+                return ms.ToArray();
+            }
+        }
+
+    
     }
 
     public partial class Pusher
@@ -139,11 +267,11 @@ namespace SETest.Core
             try
             {
                 CopyFolder(src, tmp, skipB5: true);
-                if (!File.Exists(Path.Combine(tmp, "bp.sbc"))) throw new IOException("Copy produced no bp.sbc");
-                var bp = BlueprintFile.Load(tmp);
-                BlueprintCopy.SetShipBlueprintSubtype(bp, destName);
-                bp.Save();
-                if (File.Exists(bp.B5Path)) File.Delete(bp.B5Path);
+                var tmpSbc = Path.Combine(tmp, "bp.sbc");
+                if (!File.Exists(tmpSbc)) throw new IOException("Copy produced no bp.sbc");
+                BlueprintCopy.RewriteSubtype(tmpSbc, destName);
+                var b5 = tmpSbc + "B5";
+                if (File.Exists(b5)) File.Delete(b5);
 
                 string hdiff;
                 var mid = BlueprintCopy.HashTree(src);
@@ -159,13 +287,16 @@ namespace SETest.Core
                 var after = BlueprintCopy.HashTree(src);
                 if (!BlueprintCopy.SameHashes(before, after, out hdiff)) throw new IOException("Source blueprint was modified: " + hdiff);
 
-                var chk = BlueprintFile.Load(dest);
-                var got = BlueprintCopy.ReadShipBlueprintSubtype(chk);
+                var destSbc = Path.Combine(dest, "bp.sbc");
+                var got = BlueprintCopy.PeekSubtype(destSbc);
                 if (got != destName) throw new InvalidDataException("verify failed: ShipBlueprint Subtype is '" + got + "', expected '" + destName + "'");
                 if (File.Exists(Path.Combine(dest, "bp.sbcB5"))) throw new IOException("verify failed: bp.sbcB5 was copied");
+                var raw = File.ReadAllBytes(destSbc);
+                bool gzip = raw.Length > 2 && raw[0] == 0x1F && raw[1] == 0x8B;
 
-                var r = new CopyResult { SourceDir = src, DestDir = dest, DestName = destName, BackupDir = backup, Overwrote = backup != null, Gzip = chk.Gzip, Subtype = got };
+                var r = new CopyResult { SourceDir = src, DestDir = dest, DestName = destName, BackupDir = backup, Overwrote = backup != null, Gzip = gzip, Subtype = got };
                 Log.Info(r.ToString() + "  source hash ok (" + before.Count + " files unchanged)");
+                Mem.Release();
                 return r;
             }
             catch

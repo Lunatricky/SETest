@@ -90,7 +90,7 @@ namespace SETest.Core
     }
 
     /// <summary>bp.sbc loaded with whitespace preserved so a save keeps the file as close to byte-identical as possible.</summary>
-    public class BlueprintFile
+    public partial class BlueprintFile
     {
         public const string XsiNs = "http://www.w3.org/2001/XMLSchema-instance";
         /// <summary>Key of the custom data entry in MyModStorageComponent (how SE stores Custom Data).</summary>

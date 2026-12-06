@@ -205,10 +205,10 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             }
         }
 
-        static void PrintBlocks(BlueprintFile bp, IEnumerable<PbBlock> blocks, string tag)
+        static void PrintBlocks(IEnumerable<PbInfo> blocks, string tag)
         {
             foreach (var pb in blocks)
-                Console.WriteLine(string.Format("    #{0,-3} {1,-40} grid: {2,-28} script: {3}{4}", pb.Index, "\"" + pb.DisplayName + "\"", pb.Grid, pb.ScriptSummary,
+                Console.WriteLine(string.Format("    #{0,-3} {1,-40} grid: {2,-28} script: {3}{4}", pb.Index, "\"" + pb.Name + "\"", pb.Grid, pb.ScriptSummary,
                     tag != null && pb.HasTag(tag) ? "   <- tagged" : ""));
         }
 
@@ -311,9 +311,10 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 try
                 {
-                    var bp = BlueprintFile.Load(d);
-                    Console.WriteLine(bp.Name + "  (" + bp.GridCount + " grid(s), " + bp.Pbs.Count + " programmable block(s)" + (File.Exists(bp.B5Path) ? ", has bp.sbcB5" : "") + ")");
-                    PrintBlocks(bp, bp.Pbs, ltag);
+                    var bp = BlueprintFile.ReadInfo(d);
+                    if (bp.Error != null) throw new System.Exception(bp.Error);
+                    Console.WriteLine(bp.Name + "  (" + bp.Grids + " grid(s), " + bp.Pbs.Count + " programmable block(s)" + (File.Exists(Path.Combine(d, "bp.sbcB5")) ? ", has bp.sbcB5" : "") + ")");
+                    PrintBlocks(bp.Pbs, ltag);
                 }
                 catch (Exception ex) { Console.WriteLine(Path.GetFileName(d) + "  ERROR " + ex.Message); }
             }
@@ -373,7 +374,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 var m = Match(bp, bp.Pbs);
                 if (m != null) return m;
                 Console.WriteLine("  No block tagged " + tag + " in " + bp.Name + ". Programmable blocks:");
-                PrintBlocks(bp, bp.Pbs, tag);
+                PrintBlocks(bp.Pbs.Select(PbInfo.From), tag);
                 Console.WriteLine("  Re-run with --pick \"<name>\" or --pick #<index> (comma list or repeated --pick); each block gets ' " + tag + "' added to its name.");
                 return null;
             }
@@ -384,7 +385,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 var m = Match(bp, tagged);
                 if (m != null) return m;
                 Console.WriteLine("  " + tagged.Count + " blocks are tagged " + tag + " in " + bp.Name + ":");
-                PrintBlocks(bp, tagged, tag);
+                PrintBlocks(tagged.Select(PbInfo.From), tag);
                 Console.WriteLine("  Re-run with --all, or --pick #0,#2 to choose some.");
                 return null;
             }
