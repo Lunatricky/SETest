@@ -1,0 +1,8 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+setest.log
+settings.json
+*.setest-tmp
