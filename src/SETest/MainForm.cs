@@ -440,15 +440,59 @@ namespace SETest
         {
             var d = Current;
             if (d == null) return;
-            using (var f = new BlueprintChooser(_index, S.Projects))
+            using (var f = new BlueprintChooser(_index, S.Projects, P, d.Code, S.TestPrefix))
             {
-                if (f.ShowDialog(this) != DialogResult.OK || f.Selected == null) return;
+                var dr = f.ShowDialog(this);
+                if (dr == DialogResult.Yes && f.CopiedDir != null)
+                {
+                    OfferTagAndPush(f.CopiedDir, f.CopiedProject ?? d);
+                    if (_index != null) _index.RefreshAsync();
+                    RefreshAll();
+                    return;
+                }
+                if (dr != DialogResult.OK || f.Selected == null) return;
                 var name = f.Selected;
                 if (!name.StartsWith(S.TestPrefix, StringComparison.OrdinalIgnoreCase) &&
                     MessageBox.Show(this, "\"" + name + "\" is not a " + S.TestPrefix + " blueprint.\nPush " + d.Code + " into it anyway? A backup is made first.", "Push to a regular blueprint?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
                 PushInteractive(Path.Combine(P.BlueprintsDir, name));
             }
+        }
+
+        /// <summary>After a TEST- copy is made, let Daniel pick the programmable blocks to tag and push into, or skip.</summary>
+        void OfferTagAndPush(string dir, Project proj)
+        {
+            if (proj == null) return;
+            BlueprintFile bp;
+            try { bp = BlueprintFile.Load(dir); }
+            catch (Exception ex) { MessageBox.Show(this, "The copy was created (" + dir + ") but could not be opened:\n" + ex.Message, "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+            if (bp.Pbs.Count == 0)
+            {
+                MessageBox.Show(this, "Created " + bp.Name + ".\nThis blueprint has no programmable blocks, so there is nothing to tag or push.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            List<PbBlock> picked;
+            using (var f = new PickerForm("Tag and push " + proj.PbTag + " in " + bp.Name,
+                "A test copy was created as " + bp.Name + ". Pick the programmable blocks that should run " + proj.Code + ": each gets ' " + proj.PbTag + "' added to its name, then the script is pushed.\nShift-click a range, Ctrl-click to add or remove, Ctrl+A for all. Skip leaves the copy as it is.",
+                bp.Pbs, "Tag and push", "Skip"))
+            {
+                if (f.ShowDialog(this) != DialogResult.OK || f.Selected.Count == 0) { Log.Info(bp.Name + ": copy ready, push skipped"); return; }
+                picked = f.Selected;
+            }
+            var indices = picked.Select(b => b.Index).ToList();
+            Cursor = Cursors.WaitCursor;
+            try
+            {
+                var res = P.Push(new PushOptions { Code = proj.Code, Blueprint = dir, CustomData = CdMode, PickIndices = indices }, new GuiDecider(this));
+                var failed = res.Where(r => r.Status == PushStatus.Failed).ToList();
+                if (failed.Count > 0) MessageBox.Show(this, string.Join("\n\n", failed.Select(r => r.Blueprint + ": " + r.Message)), "Push failed", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch (Exception ex)
+            {
+                Log.Error(ex.Message);
+                MessageBox.Show(this, ex.Message, "Push", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally { Cursor = Cursors.Default; }
         }
 
         void ToggleWatcher()

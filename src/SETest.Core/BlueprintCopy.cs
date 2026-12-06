@@ -1,0 +1,211 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using System.Xml;
+
+namespace SETest.Core
+{
+    public class CopyExistsException : Exception
+    {
+        public string DestDir;
+        public CopyExistsException(string dest) : base("Already exists: " + Path.GetFileName(dest) + ". Re-run with --force to replace it (a backup is made first).") { DestDir = dest; }
+    }
+
+    public class CopyResult
+    {
+        public string SourceDir, DestDir, DestName, BackupDir;
+        public bool Overwrote, Gzip;
+        public string Subtype;
+        public override string ToString()
+        {
+            return "copied " + Path.GetFileName(SourceDir) + " -> " + DestName
+                + (Overwrote ? " (replaced, backup " + BackupDir + ")" : "")
+                + (Gzip ? ", gzip bp.sbc" : "")
+                + ", identity Subtype=\"" + Subtype + "\"";
+        }
+    }
+
+    /// <summary>
+    /// Copies a local blueprint folder to TEST-&lt;code&gt;-&lt;setup&gt;, then rewrites the ShipBlueprint Id
+    /// Subtype so the game treats it as a new blueprint. The source folder is never written to.
+    /// </summary>
+    public static class BlueprintCopy
+    {
+        /// <summary>Letters, digits and dashes only; dashes separate parts (DockShip, Hangar-Bay-2).</summary>
+        public static readonly Regex SetupNameRx = new Regex(@"^[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$");
+
+        public static bool ValidSetupName(string setup) { return !string.IsNullOrEmpty(setup) && SetupNameRx.IsMatch(setup); }
+
+        public static string DestName(string prefix, string code, string setup)
+        {
+            return (prefix ?? "TEST-") + (code ?? "").Trim().ToUpperInvariant() + "-" + setup;
+        }
+
+        /// <summary>
+        /// In every real local blueprint we opened (1,206 of them) the ShipBlueprint identity is
+        /// <c>&lt;Id Type="MyObjectBuilder_ShipBlueprintDefinition" Subtype="..." /&gt;</c>.
+        /// DisplayName is the author (often with a private-use prefix, e.g. "Lunatricky"), never the
+        /// folder name (0 matches). This rewrites only the Id Subtype (or a SubtypeId child if one
+        /// appears). DisplayName is left alone. Gzip sources stay gzip on save.
+        /// </summary>
+        public static void SetShipBlueprintSubtype(BlueprintFile bp, string subtype)
+        {
+            if (bp == null || string.IsNullOrEmpty(subtype)) throw new ArgumentException("subtype");
+            var ship = bp.Doc.SelectSingleNode("//*[local-name()='ShipBlueprint']") as XmlElement;
+            if (ship == null) throw new InvalidDataException("bp.sbc has no ShipBlueprint element");
+            var id = BlueprintFile.ChildEl(ship, "Id");
+            if (id == null) throw new InvalidDataException("ShipBlueprint has no Id");
+            bool any = false;
+            if (id.HasAttribute("Subtype")) { id.SetAttribute("Subtype", subtype); any = true; }
+            var el = BlueprintFile.ChildEl(id, "SubtypeId");
+            if (el != null) { el.InnerText = subtype; any = true; }
+            if (!any) id.SetAttribute("Subtype", subtype);
+        }
+
+        public static string ReadShipBlueprintSubtype(BlueprintFile bp)
+        {
+            var id = bp.Doc.SelectSingleNode("//*[local-name()='ShipBlueprint']/*[local-name()='Id']") as XmlElement;
+            if (id == null) return null;
+            if (id.HasAttribute("Subtype")) return id.GetAttribute("Subtype");
+            var el = BlueprintFile.ChildEl(id, "SubtypeId");
+            return el == null ? null : el.InnerText;
+        }
+
+        public static string ReadShipBlueprintDisplayName(BlueprintFile bp)
+        {
+            var ship = bp.Doc.SelectSingleNode("//*[local-name()='ShipBlueprint']") as XmlElement;
+            if (ship == null) return null;
+            var dn = BlueprintFile.ChildEl(ship, "DisplayName");
+            return dn == null ? null : dn.InnerText;
+        }
+
+        public static Dictionary<string, string> HashTree(string dir)
+        {
+            var d = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            dir = dir.TrimEnd('\\', '/');
+            foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
+            {
+                var rel = f.Substring(dir.Length).TrimStart('\\', '/').Replace('/', '\\');
+                d[rel] = HashFile(f);
+            }
+            return d;
+        }
+
+        public static string HashFile(string path)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                var h = sha.ComputeHash(fs);
+                return BitConverter.ToString(h).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        public static bool SameHashes(Dictionary<string, string> a, Dictionary<string, string> b, out string diff)
+        {
+            foreach (var k in a.Keys.Union(b.Keys, StringComparer.OrdinalIgnoreCase))
+            {
+                string ha, hb;
+                if (!a.TryGetValue(k, out ha)) { diff = "source lost " + k; return false; }
+                if (!b.TryGetValue(k, out hb)) { diff = "source gained " + k; return false; }
+                if (!string.Equals(ha, hb, StringComparison.OrdinalIgnoreCase)) { diff = k + " changed (" + ha + " -> " + hb + ")"; return false; }
+            }
+            diff = null; return true;
+        }
+    }
+
+    public partial class Pusher
+    {
+        /// <summary>Copies a blueprint folder to TEST-&lt;code&gt;-&lt;setup&gt;. Never writes to the source. bp.sbcB5 is not copied.</summary>
+        public CopyResult CopyToTest(string sourceNameOrPath, string code, string setup, bool force)
+        {
+            var def = S.Find(code);
+            if (def == null) throw new ArgumentException("Unknown script code '" + code + "'. Open projects: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + ".");
+            setup = (setup ?? "").Trim();
+            if (!BlueprintCopy.ValidSetupName(setup)) throw new ArgumentException("Setup name must be letters, digits and dashes only (for example DockShip or Hangar-Bay-2).");
+            var src = ResolveBlueprintDir(sourceNameOrPath);
+            var destName = BlueprintCopy.DestName(S.TestPrefix, def.Code, setup);
+            var dest = Path.Combine(BlueprintsDir, destName);
+            if (string.Equals(src, dest, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Source and destination are the same folder (" + destName + ").");
+            if (Directory.Exists(dest) && File.Exists(Path.Combine(dest, "bp.sbc")) && !force) throw new CopyExistsException(dest);
+
+            var before = BlueprintCopy.HashTree(src);
+            var tmp = dest + ".setest-tmp";
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            string backup = null;
+            try
+            {
+                CopyFolder(src, tmp, skipB5: true);
+                if (!File.Exists(Path.Combine(tmp, "bp.sbc"))) throw new IOException("Copy produced no bp.sbc");
+                var bp = BlueprintFile.Load(tmp);
+                BlueprintCopy.SetShipBlueprintSubtype(bp, destName);
+                bp.Save();
+                if (File.Exists(bp.B5Path)) File.Delete(bp.B5Path);
+
+                string hdiff;
+                var mid = BlueprintCopy.HashTree(src);
+                if (!BlueprintCopy.SameHashes(before, mid, out hdiff)) throw new IOException("Source blueprint changed while copying: " + hdiff);
+
+                if (Directory.Exists(dest))
+                {
+                    backup = BackupFolder(dest);
+                    Directory.Delete(dest, true);
+                }
+                Directory.Move(tmp, dest);
+
+                var after = BlueprintCopy.HashTree(src);
+                if (!BlueprintCopy.SameHashes(before, after, out hdiff)) throw new IOException("Source blueprint was modified: " + hdiff);
+
+                var chk = BlueprintFile.Load(dest);
+                var got = BlueprintCopy.ReadShipBlueprintSubtype(chk);
+                if (got != destName) throw new InvalidDataException("verify failed: ShipBlueprint Subtype is '" + got + "', expected '" + destName + "'");
+                if (File.Exists(Path.Combine(dest, "bp.sbcB5"))) throw new IOException("verify failed: bp.sbcB5 was copied");
+
+                var r = new CopyResult { SourceDir = src, DestDir = dest, DestName = destName, BackupDir = backup, Overwrote = backup != null, Gzip = chk.Gzip, Subtype = got };
+                Log.Info(r.ToString() + "  source hash ok (" + before.Count + " files unchanged)");
+                return r;
+            }
+            catch
+            {
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+                throw;
+            }
+        }
+
+        /// <summary>Copies every file in a blueprint folder into the backup root (used when replacing a TEST- copy).</summary>
+        public string BackupFolder(string dir)
+        {
+            dir = dir.TrimEnd('\\', '/');
+            var name = Path.GetFileName(dir);
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            var dest = Path.Combine(BackupRoot, name, stamp);
+            for (int i = 2; Directory.Exists(dest); i++) dest = Path.Combine(BackupRoot, name, stamp + "-" + i);
+            CopyFolder(dir, dest, skipB5: false);
+            return dest;
+        }
+
+        static void CopyFolder(string src, string dest, bool skipB5)
+        {
+            src = src.TrimEnd('\\', '/');
+            dest = dest.TrimEnd('\\', '/');
+            Directory.CreateDirectory(dest);
+            foreach (var d in Directory.GetDirectories(src, "*", SearchOption.AllDirectories))
+            {
+                var rel = d.Substring(src.Length).TrimStart('\\', '/');
+                Directory.CreateDirectory(Path.Combine(dest, rel));
+            }
+            foreach (var f in Directory.GetFiles(src, "*", SearchOption.AllDirectories))
+            {
+                var rel = f.Substring(src.Length).TrimStart('\\', '/');
+                if (skipB5 && string.Equals(Path.GetFileName(f), "bp.sbcB5", StringComparison.OrdinalIgnoreCase)) continue;
+                var to = Path.Combine(dest, rel);
+                var parent = Path.GetDirectoryName(to);
+                if (!Directory.Exists(parent)) Directory.CreateDirectory(parent);
+                File.Copy(f, to, true);
+            }
+        }
+    }
+}

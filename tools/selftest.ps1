@@ -433,6 +433,94 @@ $big = $x3; $sw = [Diagnostics.Stopwatch]::StartNew(); $null = Run $x3 @('list',
 Check "list --no-refresh answers from the cache without parsing (under 3 s including process start)" ($sw.Elapsed.TotalSeconds -lt 3) ([string]$sw.Elapsed.TotalSeconds)
 Remove-Item $app3 -Recurse -Force
 
+# 11. Make test copy: folder copy, identity rewrite, gzip, source unchanged, --force backup
+function IsGzip($f) { $b = [IO.File]::ReadAllBytes($f); $b.Length -ge 2 -and $b[0] -eq 0x1F -and $b[1] -eq 0x8B }
+function GunzipText($f) {
+  $fs = [IO.File]::OpenRead($f); $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
+  $sr = New-Object IO.StreamReader($gz, [Text.Encoding]::UTF8); $t = $sr.ReadToEnd(); $sr.Close(); $t
+}
+function ShipHead($sbc) {
+  $txt = if (IsGzip $sbc) { GunzipText $sbc } else { [IO.File]::ReadAllText($sbc) }
+  $m = [regex]::Match($txt, '(?s)<ShipBlueprint\b.*?(?=<CubeGrids>)')
+  @{ Subtype = [regex]::Match($m.Value, 'Subtype="([^"]*)"').Groups[1].Value; DisplayName = [regex]::Match($m.Value, '<DisplayName>([^<]*)</DisplayName>').Groups[1].Value; Head = $m.Value }
+}
+function TreeHash($dir) {
+  $h = @{}; Get-ChildItem $dir -Recurse -File | ForEach-Object { $rel = $_.FullName.Substring($dir.Length).TrimStart('\'); $h[$rel] = (Get-FileHash $_.FullName -Algorithm SHA256).Hash }
+  $h
+}
+function SameTree($a, $b) {
+  $keys = @($a.Keys + $b.Keys | Select-Object -Unique)
+  foreach ($k in $keys) { if (-not $a.ContainsKey($k) -or -not $b.ContainsKey($k) -or $a[$k] -ne $b[$k]) { return $false } }
+  $true
+}
+
+# ValidSetupName via CLI rejection (and a few accepted copies later)
+foreach ($bad in @('Dock Ship','Dock_Ship','Dock.Ship','../x','Dock--Ship','-Dock','Dock-','Dock/Ship')) {
+  $r = Run $x @('copy', 'no-such', '--code', 'FS', '--setup', $bad)
+  Check "copy rejects setup '$bad'" ($r.Code -eq 1 -and $r.Out -match 'letters, digits and dashes') $r.Out
+}
+$r = Run $x @('copy')
+Check "copy without args -> exit 1 and a usage line" ($r.Code -eq 1 -and $r.Out -match 'Usage: setest copy')
+$r = Run $x @('copy', 'CrawlerSrc', '--setup', 'DockShip')
+Check "copy without --code -> exit 1" ($r.Code -eq 1)
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'DockShip')
+Check "copy of a missing source -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'not found')
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'NOPE', '--setup', 'DockShip')
+Check "copy of an unknown code -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'Unknown script code')
+
+# Plain source with thumb.png + bp.sbcB5 (Crawler)
+$srcPlain = "$sb\bp\CrawlerSrc"
+Copy-Item "$realBp\Crawler" $srcPlain -Recurse
+Check "copy test: Crawler source has thumb.png and bp.sbcB5" ((Test-Path "$srcPlain\thumb.png") -and (Test-Path "$srcPlain\bp.sbcB5"))
+$hPlain = TreeHash $srcPlain
+$head0 = ShipHead "$srcPlain\bp.sbc"
+Check "copy test: Crawler DisplayName is the author, not the folder name" ($head0.DisplayName -ne 'CrawlerSrc' -and $head0.DisplayName -match 'Lunatricky') $head0.DisplayName
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'CopyPlain')
+Check "copy plain -> exit 0, names TEST-FS-CopyPlain" ($r.Code -eq 0 -and $r.Out -match 'TEST-FS-CopyPlain') $r.Out
+$dstP = "$sb\bp\TEST-FS-CopyPlain"
+Check "copy plain: dest folder exists with thumb.png" ((Test-Path "$dstP\bp.sbc") -and (Test-Path "$dstP\thumb.png"))
+Check "copy plain: bp.sbcB5 was not copied" (-not (Test-Path "$dstP\bp.sbcB5"))
+Check "copy plain: source tree is byte-identical (hash)" (SameTree $hPlain (TreeHash $srcPlain))
+$headP = ShipHead "$dstP\bp.sbc"
+Check "copy plain: ShipBlueprint Subtype rewritten to TEST-FS-CopyPlain" ($headP.Subtype -eq 'TEST-FS-CopyPlain') $headP.Subtype
+Check "copy plain: DisplayName (author) is unchanged" ($headP.DisplayName -eq $head0.DisplayName) $headP.DisplayName
+Check "copy plain: dest is not gzip" (-not (IsGzip "$dstP\bp.sbc"))
+
+# already exists without --force
+$hDst = Hash "$dstP\bp.sbc"
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'CopyPlain')
+Check "copy existing without --force -> exit 2, dest and source unchanged" ($r.Code -eq 2 -and $r.Out -match 'Already exists' -and (Hash "$dstP\bp.sbc") -eq $hDst -and (SameTree $hPlain (TreeHash $srcPlain))) $r.Out
+
+# --force replaces, backs up the existing copy, source still unchanged
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'CopyPlain', '--force')
+Check "copy --force existing -> exit 0" ($r.Code -eq 0) $r.Out
+$bk = Get-ChildItem "$sb\backup\TEST-FS-CopyPlain" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+Check "copy --force: backup of the existing copy exists (with its rewritten Subtype)" ($null -ne $bk -and (Test-Path "$($bk.FullName)\bp.sbc") -and ((ShipHead "$($bk.FullName)\bp.sbc").Subtype -eq 'TEST-FS-CopyPlain'))
+Check "copy --force: source still byte-identical" (SameTree $hPlain (TreeHash $srcPlain))
+Check "copy --force: dest still has no bp.sbcB5 and still has thumb.png" ((-not (Test-Path "$dstP\bp.sbcB5")) -and (Test-Path "$dstP\thumb.png"))
+
+# Gzip source (Crawler large grid — the only gzip blueprint in the real folder)
+$srcGz = "$sb\bp\GzipSrc"
+Copy-Item "$realBp\Crawler large grid" $srcGz -Recurse
+Check "copy test: gzip source bp.sbc really is gzip" (IsGzip "$srcGz\bp.sbc")
+$hGz = TreeHash $srcGz
+$headG0 = ShipHead "$srcGz\bp.sbc"
+$r = Run $x @('copy', 'GzipSrc', '--code', 'FS', '--setup', 'GzipCopy')
+Check "copy gzip -> exit 0" ($r.Code -eq 0) $r.Out
+$dstG = "$sb\bp\TEST-FS-GzipCopy"
+Check "copy gzip: dest bp.sbc is still gzip" (IsGzip "$dstG\bp.sbc")
+Check "copy gzip: source tree is byte-identical (hash, including the gzip bytes)" (SameTree $hGz (TreeHash $srcGz))
+$headG = ShipHead "$dstG\bp.sbc"
+Check "copy gzip: Subtype rewritten to TEST-FS-GzipCopy" ($headG.Subtype -eq 'TEST-FS-GzipCopy') $headG.Subtype
+Check "copy gzip: DisplayName (author) is unchanged" ($headG.DisplayName -eq $headG0.DisplayName) $headG.DisplayName
+Check "copy gzip: dest has no bp.sbcB5" (-not (Test-Path "$dstG\bp.sbcB5"))
+# accepted setup forms
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'CS', '--setup', 'Hangar-Bay-2')
+Check "copy accepts dashed setup Hangar-Bay-2 (TEST-CS-Hangar-Bay-2)" ($r.Code -eq 0 -and (Test-Path "$sb\bp\TEST-CS-Hangar-Bay-2\bp.sbc")) $r.Out
+# dest does not live in the real blueprints folder
+Check "copy test: no TEST-FS-CopyPlain / GzipCopy / Hangar-Bay-2 was written to the real blueprints folder" (
+  -not (Test-Path "$realBp\TEST-FS-CopyPlain") -and -not (Test-Path "$realBp\TEST-FS-GzipCopy") -and -not (Test-Path "$realBp\TEST-CS-Hangar-Bay-2") -and -not (Test-Path "$realBp\CrawlerSrc") -and -not (Test-Path "$realBp\GzipSrc"))
+
 # ---------------- real blueprint folder (copy only) ----------------
 $realName = 'TEST-FS-SetestSelftest'
 $realDir = "$realBp\$realName"

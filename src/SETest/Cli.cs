@@ -23,6 +23,8 @@ namespace SETest
   setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
                      [--pick NAME|#INDEX[,...]] [--force] [--script FILE] [--dry-run]
                                    put the deployed script into TEST-<code>-* blueprints (or NAME)
+  setest copy <source> --code FS --setup DockShip [--force]
+                                   copy a blueprint folder to TEST-<code>-<setup> (source is left unchanged)
   setest watch [--clear-customdata]
                                    push automatically after every MDK deploy (Ctrl+C to stop)
   setest project list              the open projects and what their setest.json says
@@ -40,8 +42,9 @@ Codes come from each project's setest.json.
 --pick   choose the block(s) when none carries the tag (each gets ' <tag>' appended to its name), or some of several tagged.
          Repeat the flag or pass a comma list: --pick #0,#2   --pick #0 --pick #2
 --all    push to every block carrying the tag when there is more than one
---force  overwrite a block whose script carries another code's stamp
-Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched.";
+--force  overwrite a block whose script carries another code's stamp; with copy, replace an existing TEST- copy (backed up first)
+--setup  the <setup> part of TEST-<code>-<setup> (letters, digits and dashes only)
+Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace an existing copy), 3 no blueprints matched.";
 
         class Args
         {
@@ -51,7 +54,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
             public string Get(string f) { string v; return Flags.TryGetValue(f, out v) ? v : null; }
         }
 
-        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code", "--name", "--pb-tag", "--deploy", "--sections", "--since", "--sort" };
+        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code", "--name", "--pb-tag", "--deploy", "--sections", "--since", "--sort", "--setup" };
 
         static Args Parse(IEnumerable<string> raw)
         {
@@ -110,6 +113,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                     case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
                     case "index": return IndexCmd(p, a);
                     case "push": return Push(p, a);
+                    case "copy": return CopyCmd(p, a);
                     case "watch": return Watch(s, p, a);
                     case "roundtrip": return RoundTrip(p, a);
                     default: Console.Error.WriteLine("Unknown command '" + argv[0] + "'.\n\n" + Usage); return 1;
@@ -397,6 +401,28 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force, 3 no blueprints matched
                     Console.WriteLine("  '" + pb.DisplayName + "' in " + bp.Name + " holds a " + pb.StampCode + " script: " + pb.StampText + ".");
                 Console.WriteLine("  Re-run with --force to overwrite " + (others.Count == 1 ? "it" : "them") + ".");
                 return false;
+            }
+        }
+
+        static int CopyCmd(Pusher p, Args a)
+        {
+            if (a.Pos.Count < 1 || a.Get("--code") == null || a.Get("--setup") == null)
+            { Console.Error.WriteLine("Usage: setest copy <source> --code FS --setup DockShip [--force]. See setest help."); return 1; }
+            try
+            {
+                var r = p.CopyToTest(a.Pos[0], a.Get("--code"), a.Get("--setup"), a.Has("--force"));
+                Console.WriteLine(r);
+                return 0;
+            }
+            catch (CopyExistsException ex)
+            {
+                Console.Error.WriteLine("  " + ex.Message);
+                return 2;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine(ex.Message);
+                return 1;
             }
         }
 

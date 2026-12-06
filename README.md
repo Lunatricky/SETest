@@ -71,6 +71,7 @@ setest list [--name TEXT] [--since 2026-12-01|7d|12h|2w] [--sort name|created|ch
 setest index [--rebuild]                            refresh bpindex.json; only changed blueprints are re-parsed
 setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
                    [--pick NAME|#INDEX[,...]] [--force] [--script FILE] [--dry-run]
+setest copy <source> --code FS --setup DockShip [--force]
 setest watch [--clear-customdata]
 setest project list
 setest project add <folder> [--create [--code X] [--name N] [--pb-tag T] [--deploy D] [--sections "A;B;C"] [--owns-pb-data]]
@@ -94,6 +95,8 @@ Exit codes: `0` ok, `1` error, `2` needs a decision (`--pick`, `--all` or `--for
 **Other blueprint…** opens a grid of every blueprint with the columns Name, Created (folder creation time), Last changed (write time of `bp.sbc`), Size on disk (whole folder), Grid size (Small / Large / Mixed), Grids, Blocks and Scripts (tagged programmable blocks with their stamp, such as `FS 45adcf1`, plus a count of untagged PBs; a block is tagged when its name contains the `pbTag` of an open project). Click a header to sort (click again to reverse). Filters: name (substring, case-insensitive), created and changed date ranges, size range in MB (0 = no upper limit), "Has PB" and "Has tagged PB". Double-click or Select to push into the chosen blueprint.
 
 Parsing 1,200+ blueprints takes a few seconds, so the results are cached in `bpindex.json` next to the exe (path + `bp.sbc` mtime + `bp.sbc` size is the key). The picker shows the cache instantly and refreshes in the background, re-parsing only blueprints whose `bp.sbc` changed; folder size and creation time are re-read each time because they are cheap. The window also refreshes the index when it opens. The cache is disposable: delete it, or run `setest index --rebuild`, and it is rebuilt. `setest list` uses the same index (`--no-refresh` skips the refresh and answers from the cache).
+
+**Make test copy** (button or right-click) copies a selected blueprint to `TEST-<code>-<setup>`. You choose the script (from the open projects) and a setup name (letters, digits and dashes only). The whole folder is copied, including `thumb.png`; `bp.sbcB5` is not. The copy's ShipBlueprint `Id Subtype` is rewritten to the new name so the game does not confuse it with the original. `DisplayName` is left alone: in local blueprints it is the author, not the blueprint name. The source folder is never written to (the copy is hashed against it). If the destination already exists you are asked to confirm; a backup of the existing copy is made first. After the copy, a block picker opens so you can tag and push right away, or Skip. CLI: `setest copy <source> --code FS --setup DockShip [--force]`.
 
 ### What a push does
 

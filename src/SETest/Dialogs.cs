@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Drawing;
 using System.Windows.Forms;
 using SETest.Core;
 
@@ -25,7 +26,7 @@ namespace SETest
             }
         }
 
-        public PickerForm(string title, string info, IEnumerable<PbBlock> blocks, string okText)
+        public PickerForm(string title, string info, IEnumerable<PbBlock> blocks, string okText, string cancelText = "Cancel")
         {
             _blocks = blocks.ToList();
             _okBase = okText;
@@ -47,7 +48,7 @@ namespace SETest
             if (_list.Items.Count > 0) _list.Items[0].Selected = true;
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             _ok = Theme.Button(okText, true); _ok.DialogResult = DialogResult.OK;
-            var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            var cancel = Theme.Button(string.IsNullOrEmpty(cancelText) ? "Cancel" : cancelText); cancel.DialogResult = DialogResult.Cancel;
             bar.Controls.Add(cancel); bar.Controls.Add(_ok);
             AcceptButton = _ok; CancelButton = cancel;
             _list.SelectedIndexChanged += (s, e) => UpdateOk();
@@ -112,6 +113,11 @@ namespace SETest
 
         readonly BlueprintIndex _index;
         readonly IList<Project> _projects;
+        readonly Pusher _pusher;
+        readonly string _preferredCode, _prefix;
+        /// <summary>Set after a successful Make test copy (destination folder). The owner then offers to tag and push.</summary>
+        public string CopiedDir { get; private set; }
+        public Project CopiedProject { get; private set; }
         readonly TextBox _name;
         readonly DateTimePicker _cFrom, _cTo, _mFrom, _mTo;
         readonly NumericUpDown _sMin, _sMax;
@@ -130,9 +136,9 @@ namespace SETest
 
         Row Current() { return _grid.CurrentRow == null ? null : _grid.CurrentRow.DataBoundItem as Row; }
 
-        public BlueprintChooser(BlueprintIndex index, IList<Project> projects)
+        public BlueprintChooser(BlueprintIndex index, IList<Project> projects, Pusher pusher = null, string preferredCode = null, string prefix = null)
         {
-            _index = index; _projects = projects;
+            _index = index; _projects = projects; _pusher = pusher; _preferredCode = preferredCode; _prefix = prefix ?? "TEST-";
             Theme.Dialog(this);
             Text = "Push to another blueprint"; ClientSize = new System.Drawing.Size(1180, 660); MinimumSize = new System.Drawing.Size(900, 400);
             var tip = new ToolTip();
@@ -149,7 +155,10 @@ namespace SETest
             _refresh = Theme.Button("Refresh index"); _refresh.Margin = new Padding(0, 2, 8, 0);
             tip.SetToolTip(_refresh, "Re-reads blueprints that changed since last time. Unchanged ones come from the cache (bpindex.json).");
             var row1 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0) };
-            row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, reset, _refresh });
+            var copyBtn = Theme.Button("Make test copy"); copyBtn.Margin = new Padding(8, 2, 8, 0);
+            tip.SetToolTip(copyBtn, "Copy the selected blueprint to TEST-<code>-<setup>. The original is not changed. You can then tag programmable blocks and push.");
+            copyBtn.Click += (s, e) => MakeTestCopy();
+            row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, reset, _refresh, copyBtn });
 
             _cFrom = dtp(); _cTo = dtp(); _mFrom = dtp(); _mTo = dtp(); _sMin = num(); _sMax = num();
             var row2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0) };
@@ -193,6 +202,15 @@ namespace SETest
                 Fill();
             };
             _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0 && Selected != null) { DialogResult = DialogResult.OK; Close(); } };
+            _grid.CellMouseDown += (s, e) =>
+            {
+                if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0)
+                    _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex];
+            };
+            var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Txt, ShowImageMargin = false };
+            menu.Items.Add("Make test copy…").Click += (s, e) => MakeTestCopy();
+            menu.Items.Add("Select / push").Click += (s, e) => { if (Selected != null) { DialogResult = DialogResult.OK; Close(); } };
+            _grid.ContextMenuStrip = menu;
 
             EventHandler changed = (s, e) => Fill();
             _name.TextChanged += changed; _hasPb.CheckedChanged += changed; _hasTagged.CheckedChanged += changed;
@@ -216,6 +234,39 @@ namespace SETest
             FormClosed += (s, e) => { _closed = true; _index.Updated -= _onUpdated; _index.Done -= _onDone; };
             Shown += (s, e) => { _name.Focus(); if (!_index.IsRefreshing) _index.RefreshAsync(); Fill(); };
             Fill();
+        }
+
+        void MakeTestCopy()
+        {
+            var src = Selected;
+            if (src == null) { MessageBox.Show(this, "Select a blueprint in the list first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (_pusher == null || _projects == null || _projects.Count == 0)
+            { MessageBox.Show(this, "Open a script project first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            using (var d = new CopyTestForm(_projects, _preferredCode, src, _prefix))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    CopyResult r;
+                    try { r = _pusher.CopyToTest(src, d.Code, d.Setup, false); }
+                    catch (CopyExistsException ex)
+                    {
+                        var name = Path.GetFileName(ex.DestDir);
+                        if (MessageBox.Show(this, "\"" + name + "\" already exists.\nReplace it? A backup of the existing copy is made first. The original blueprint is not changed.",
+                            "Replace existing test copy?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                            return;
+                        r = _pusher.CopyToTest(src, d.Code, d.Setup, true);
+                    }
+                    CopiedDir = r.DestDir;
+                    CopiedProject = _projects.FirstOrDefault(p => string.Equals(p.Code, d.Code, StringComparison.OrdinalIgnoreCase));
+                    DialogResult = DialogResult.Yes; // signals the owner: copy is done, offer tag-and-push
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, ex.Message, "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
         }
 
         void UpdateStatus()
@@ -350,6 +401,68 @@ namespace SETest
             bool ok = File.Exists(path);
             _hint.Text = ok ? "✓ found " + path : "not deployed yet: " + path;
             _hint.ForeColor = ok ? Theme.Ok : Theme.Warn;
+        }
+    }
+
+
+    /// <summary>Asks for the script code and the setup name; the copy is named TEST-&lt;code&gt;-&lt;setup&gt;.</summary>
+    class CopyTestForm : Form
+    {
+        readonly ComboBox _code;
+        readonly TextBox _setup;
+        readonly Label _preview, _hint;
+        readonly Button _ok;
+        readonly string _prefix;
+        public string Code { get { return _code.SelectedItem is Project p ? p.Code : null; } }
+        public string Setup { get { return _setup.Text.Trim(); } }
+
+        public CopyTestForm(IList<Project> projects, string preferredCode, string sourceName, string prefix)
+        {
+            _prefix = prefix ?? "TEST-";
+            Theme.Dialog(this);
+            Text = "Make test copy"; ClientSize = new System.Drawing.Size(520, 250);
+            var tip = new Label
+            {
+                Text = "Copy of \"" + sourceName + "\". The original is not changed. The game will see the copy under the new name.",
+                Left = 14, Top = 12, Width = 490, Height = 36, ForeColor = Theme.Dim,
+            };
+            Controls.Add(tip);
+            Controls.Add(new Label { Text = "Script", Left = 14, Top = 58, Width = 80, ForeColor = Theme.Dim });
+            _code = new ComboBox { Left = 100, Top = 54, Width = 400, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, FormattingEnabled = true };
+            foreach (var p in projects) _code.Items.Add(p);
+            _code.DisplayMember = "Code"; // fallback; we format below
+            _code.Format += (s, e) => { var p = e.ListItem as Project; if (p != null) e.Value = p.Code + "  ·  " + p.Name; };
+            int pref = 0;
+            for (int i = 0; i < _code.Items.Count; i++)
+                if (string.Equals(((Project)_code.Items[i]).Code, preferredCode, StringComparison.OrdinalIgnoreCase)) pref = i;
+            if (_code.Items.Count > 0) _code.SelectedIndex = pref;
+            Controls.Add(_code);
+            Controls.Add(new Label { Text = "Setup name", Left = 14, Top = 96, Width = 80, ForeColor = Theme.Dim });
+            _setup = new TextBox { Left = 100, Top = 92, Width = 400, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
+            Controls.Add(_setup);
+            _preview = new Label { Left = 100, Top = 126, Width = 400, Height = 20, ForeColor = Theme.Txt };
+            _hint = new Label { Left = 100, Top = 148, Width = 400, Height = 20, ForeColor = Theme.Dim, Text = "Letters, digits and dashes only, for example DockShip or Hangar-Bay-2." };
+            Controls.Add(_preview); Controls.Add(_hint);
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
+            _ok = Theme.Button("Copy", true); _ok.DialogResult = DialogResult.OK;
+            var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            bar.Controls.Add(cancel); bar.Controls.Add(_ok);
+            AcceptButton = _ok; CancelButton = cancel;
+            Controls.Add(bar);
+            EventHandler ev = (s, e) => UpdatePreview();
+            _code.SelectedIndexChanged += ev; _setup.TextChanged += ev;
+            Shown += (s, e) => _setup.Focus();
+            UpdatePreview();
+        }
+
+        void UpdatePreview()
+        {
+            var ok = _code.SelectedItem != null && BlueprintCopy.ValidSetupName(Setup);
+            _ok.Enabled = ok;
+            _preview.Text = _code.SelectedItem == null ? "" : "Will create  " + BlueprintCopy.DestName(_prefix, Code, string.IsNullOrEmpty(Setup) ? "…" : Setup);
+            if (Setup.Length == 0) { _hint.Text = "Letters, digits and dashes only, for example DockShip or Hangar-Bay-2."; _hint.ForeColor = Theme.Dim; }
+            else if (!ok) { _hint.Text = "Use only letters, digits and dashes (no spaces, underscores or dots)."; _hint.ForeColor = Theme.Bad; }
+            else { _hint.Text = "OK."; _hint.ForeColor = Theme.Ok; }
         }
     }
 

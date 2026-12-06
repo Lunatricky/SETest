@@ -21,6 +21,8 @@ namespace SETest.Core
         public bool DryRun;
         /// <summary>Watcher mode: never asks; untagged blueprints are skipped.</summary>
         public bool Unattended;
+        /// <summary>If set, push (and tag if needed) exactly these programmable-block indices, skipping the picker.</summary>
+        public List<int> PickIndices;
     }
 
     public class PushResult
@@ -64,7 +66,7 @@ namespace SETest.Core
         public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code) { return false; }
     }
 
-    public class Pusher
+    public partial class Pusher
     {
         static readonly object PushLock = new object();
         public readonly AppSettings S;
@@ -146,7 +148,16 @@ namespace SETest.Core
                     var tag = ps.Def.PbTag;
                     var tagged = bp.Pbs.Where(p => p.HasTag(tag)).ToList();
                     List<PbBlock> targets;
-                    if (tagged.Count == 0)
+                    if (o.PickIndices != null)
+                    {
+                        targets = o.PickIndices.Distinct().OrderBy(i => i).Select(i =>
+                        {
+                            if (i < 0 || i >= bp.Pbs.Count) throw new ArgumentException("No programmable block #" + i + " in " + bp.Name);
+                            return bp.Pbs[i];
+                        }).ToList();
+                        if (targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = "no programmable blocks were chosen"; return Done(r, o); }
+                    }
+                    else if (tagged.Count == 0)
                     {
                         targets = d.PickUntagged(bp, tag);
                         if (targets == null || targets.Count == 0) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged " + tag + (o.Unattended ? " (open SETest or use --pick to choose one or more)" : "; pick one or more"); return Done(r, o); }
