@@ -54,7 +54,7 @@ Edit `settings.json` to change any of these.
 
 ### Test blueprints and tags
 
-- Push targets blueprints named `TEST-<code>-*` (for example `TEST-FS-Dock`). `--blueprint` or **Push to another blueprint…** picks any blueprint.
+- Push targets blueprints named `TEST-<code>-*` (for example `TEST-FS-Dock`). `--blueprint`, or **Other blueprint…** in the window, picks any blueprint.
 - In a blueprint, the programmable block whose name contains `[<code>]` (for example `PB [FS]`) gets the script.
 - If no block has the tag, the window shows a picker with each block's name, grid and current script stamp. The chosen block gets ` [<code>]` added to its name and is found automatically from then on. The CLI lists the blocks and exits with code 2 unless `--pick` is given.
 - If the chosen block already holds another script's stamp (`// CS ...`), you're asked to confirm (`--force` on the CLI).

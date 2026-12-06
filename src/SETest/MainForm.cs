@@ -52,7 +52,7 @@ namespace SETest
                 try { BeginInvoke((Action)(() => AppendLog(lvl, line))); } catch { }
             };
             Log.Line += _logHandler;
-            Load += (o, e) => { AppendLog("INFO", "settings: " + Program.SettingsPath + "   log: " + Log.FilePath); RefreshAll(); };
+            Load += (o, e) => { Log.Info("SETest window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath); RefreshAll(); };
             FormClosing += (o, e) => { Log.Line -= _logHandler; if (_watcher != null) _watcher.Stop(); };
         }
 
@@ -63,7 +63,7 @@ namespace SETest
             var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 44, BackColor = Theme.Panel, Padding = new Padding(12, 8, 12, 0), WrapContents = false };
             _watch = new CheckBox
             {
-                Appearance = Appearance.Button, FlatStyle = FlatStyle.Flat, AutoSize = true, Text = "●  Watcher off", ForeColor = Theme.Dim,
+                Appearance = Appearance.Button, FlatStyle = FlatStyle.Flat, AutoSize = false, Size = new Size(130, 28), TextAlign = ContentAlignment.MiddleCenter, Text = "●  Watcher off", ForeColor = Theme.Dim,
                 BackColor = Theme.Btn, Margin = new Padding(0, 0, 14, 0), Cursor = Cursors.Hand, Padding = new Padding(6, 1, 6, 1),
             };
             _watch.FlatAppearance.BorderColor = Theme.BtnLine;
@@ -195,17 +195,19 @@ namespace SETest
             _btnPushAll = Theme.Button("Push to all blueprints", true);
             _btnPushAll.Click += (o, e) => PushInteractive(null);
             _chkCd = new CheckBox { Text = "Clear Custom Data:", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(6, 6, 2, 0) };
-            _cmbCd = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, FlatStyle = FlatStyle.Flat, BackColor = Theme.Btn, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 14, 0) };
+            _cmbCd = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 130, FlatStyle = FlatStyle.Flat, BackColor = Theme.Btn, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 14, 0) };
             _cmbCd.Items.AddRange(new object[] { "target blocks only", "all blocks" });
             _cmbCd.SelectedIndex = 0;
             _cmbCd.SelectedIndexChanged += (o, e) => SyncWatcherCd();
             _chkCd.CheckedChanged += (o, e) => SyncWatcherCd();
-            var chkBackup = new CheckBox { Text = "Back up first", Checked = true, Enabled = false, AutoSize = true, Margin = new Padding(0, 6, 10, 0) };
-            var chkB5 = new CheckBox { Text = "Delete bp.sbcB5", Checked = true, Enabled = false, AutoSize = true, Margin = new Padding(0, 6, 14, 0) };
+            // always on, shown so it's clear what a push does
+            var chkBackup = Theme.Label("✓ Back up first", Theme.Dim);
+            var chkB5 = Theme.Label("✓ Delete bp.sbcB5", Theme.Dim);
             var tip = new ToolTip();
             tip.SetToolTip(chkBackup, "Always on: every push copies bp.sbc and bp.sbcB5 to the backup folder first.");
             tip.SetToolTip(chkB5, "Always on: the game rebuilds bp.sbcB5 from bp.sbc. A stale one would load the old script.");
-            _btnOther = Theme.Button("Push to another blueprint…");
+            _btnOther = Theme.Button("Other blueprint…");
+            tip.SetToolTip(_btnOther, "Push to any blueprint, not only TEST-<code>-* ones. A backup is made first.");
             _btnOther.Click += (o, e) => PushOther();
             _btnRefresh = Theme.Button("Refresh");
             _btnRefresh.Click += (o, e) => RefreshAll();
@@ -221,6 +223,8 @@ namespace SETest
             _grid.Columns.Add("cd", "Custom Data");
             _grid.Columns.Add("time", "Last saved");
             var btnCol = new DataGridViewButtonColumn { Name = "act", HeaderText = "", FlatStyle = FlatStyle.Flat };
+            btnCol.DefaultCellStyle.BackColor = Theme.Btn; btnCol.DefaultCellStyle.ForeColor = Theme.Txt;
+            btnCol.DefaultCellStyle.SelectionBackColor = Theme.Acc; btnCol.DefaultCellStyle.SelectionForeColor = Theme.Bg;
             _grid.Columns.Add(btnCol);
             _grid.Columns["bp"].FillWeight = 140; _grid.Columns["block"].FillWeight = 130; _grid.Columns["grid"].FillWeight = 100;
             _grid.Columns["script"].FillWeight = 170; _grid.Columns["cd"].FillWeight = 70; _grid.Columns["time"].FillWeight = 70; btnCol.FillWeight = 60;
@@ -288,7 +292,7 @@ namespace SETest
             var dirs = P.TestBlueprintDirs(d.Code);
             if (dirs.Count == 0)
             {
-                int i = _grid.Rows.Add("No " + S.TestPrefix + d.Code + "-* blueprints yet", "Save a ship in game as e.g. " + S.TestPrefix + d.Code + "-Dock", "", "", "", "", "");
+                int i = _grid.Rows.Add("(none yet)", "", "", "Save a test ship in game as " + S.TestPrefix + d.Code + "-<name>, or use Other blueprint…", "", "", "");
                 _grid.Rows[i].DefaultCellStyle.ForeColor = Theme.Dim;
                 _grid.Rows[i].Cells["act"] = new DataGridViewTextBoxCell();
                 return;
@@ -308,7 +312,7 @@ namespace SETest
                 var tagged = bp.Pbs.Where(b => b.HasTag(d.Code)).ToList();
                 if (tagged.Count == 0)
                 {
-                    int i = _grid.Rows.Add(bp.Name, "no [" + d.Code + "] block", bp.Pbs.Count + " PB(s)", "", "", timeText, "Pick && push");
+                    int i = _grid.Rows.Add(bp.Name, "no [" + d.Code + "] block", bp.Pbs.Count + " PB(s)", "", "", timeText, "Pick & push");
                     _grid.Rows[i].Tag = dir;
                     _grid.Rows[i].Cells["block"].Style.ForeColor = Theme.Warn;
                     continue;
@@ -338,7 +342,7 @@ namespace SETest
             if (d == null) return;
             if (dir == null && P.TestBlueprintDirs(d.Code).Count == 0)
             {
-                MessageBox.Show(this, "No blueprints named " + S.TestPrefix + d.Code + "-* in\n" + P.BlueprintsDir + "\n\nSave a test ship in game with a name like " + S.TestPrefix + d.Code + "-Dock, or use \"Push to another blueprint…\".", "Nothing to push to", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "No blueprints named " + S.TestPrefix + d.Code + "-* in\n" + P.BlueprintsDir + "\n\nSave a test ship in game with a name like " + S.TestPrefix + d.Code + "-Dock, or use \"Other blueprint…\".", "Nothing to push to", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             Cursor = Cursors.WaitCursor;
