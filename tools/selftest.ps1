@@ -98,8 +98,9 @@ Check "tag not doubled" (([regex]::Matches($pb.CustomName, '\[FS\]')).Count -eq 
 
 # 4. another code's stamp needs --force
 $h1 = Hash $sbc
-$r = Run $x @('push', 'CS', '--pick', '#0')
-Check "CS into FS-stamped block -> exit 2 without --force" ($r.Code -eq 2) "exit $($r.Code)"
+$r = Run $x @('push', 'CS', '--blueprint', $name, '--pick', '#0')
+Check "CS into FS-stamped block -> exit 2 without --force" ($r.Code -eq 2) "exit $($r.Code) $($r.Out)"
+Check "CS overwrite warning names the FS stamp" ($r.Out -match 'holds a FS script')
 Check "refused overwrite -> file unchanged" ((Hash $sbc) -eq $h1)
 
 # 5. XML escaping stress via --script
@@ -147,10 +148,15 @@ $newBody = (Norm ([IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")
 [IO.File]::WriteAllText("$sb\scripts\Flight Systems\script.cs", $newBody.Replace("`n", "`r`n"))
 $deadline = (Get-Date).AddSeconds(20); $ok = $false
 while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; if ((Norm (Pbs $sbc)[0].Program) -eq ($stamp + "`n" + $newBody)) { $ok = $true; break } }
+# let the watcher finish the whole batch (it also visits the untagged blueprint) before stopping it
+$deadline = (Get-Date).AddSeconds(15)
+while ((Get-Date) -lt $deadline -and -not (("" + (Get-Content "$sb\watch.err" -Raw -ErrorAction SilentlyContinue)) -match 'SelftestUntagged: SKIPPED')) { Start-Sleep -Milliseconds 300 }
 Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue
 Check "watcher pushed the new deploy to the tagged blueprint" $ok
 Check "watcher left the untagged blueprint alone" ((Hash "$dir4\bp.sbc") -eq $h4)
-Check "watcher logged the skip" ((Get-Content "$sb\watch.err" -Raw) -match 'SelftestUntagged: SKIPPED')
+$wout = "" + (Get-Content "$sb\watch.err" -Raw) + (Get-Content $wlog -Raw)
+Check "watcher logged the skip" ($wout -match 'SelftestUntagged: SKIPPED')
+Check "watcher logged the deploy" ($wout -match 'MDK deploy detected')
 
 # ---------------- real blueprint folder (copy only) ----------------
 $realName = 'TEST-FS-SetestSelftest'
