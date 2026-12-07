@@ -38,7 +38,7 @@ namespace SETest
                 View = View.Details, FullRowSelect = true, MultiSelect = true, HideSelection = false, Dock = DockStyle.Fill,
                 BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable,
             };
-            _list.Columns.Add("Block", 250); _list.Columns.Add("Grid", 200); _list.Columns.Add("Script in it now (first line stamp)", 340);
+            _list.Columns.Add("Block", 250); _list.Columns.Add("Grid / location (projections: Projector \"X\" > grid Y)", 300); _list.Columns.Add("Script in it now (first line stamp)", 340);
             foreach (var b in _blocks)
             {
                 var it = new ListViewItem(new[] { b.Name + (b.HasCustomName ? "" : "  (default name)"), b.Grid, b.ScriptSummary });
@@ -95,19 +95,37 @@ namespace SETest
     }
 
     /// <summary>Any blueprint: sortable, filterable grid over the cached index (see BlueprintIndex).</summary>
-    class BlueprintChooser : Form
+    partial class BlueprintChooser : Form
     {
         class Row
         {
             public BpEntry E;
-            public string Name { get { return E.Name; } }
-            public DateTime Created { get { return E.Created; } }
-            public DateTime Changed { get { return E.Changed; } }
-            public long Size { get { return E.FolderBytes; } }
-            public string GridSize { get { return E.GridSize; } }
-            public int Grids { get { return E.Grids; } }
-            public int Blocks { get { return E.Blocks; } }
+            /// <summary>Family header row (E is null).</summary>
+            public FamilyInfo Fam;
+            public string HeaderText;
+            public bool IsHeader { get { return E == null; } }
+            public string Star { get { return E == null ? "" : E.Canonical ? "★" : ""; } }
+            public string Name { get { return E == null ? HeaderText : E.Name; } }
+            public DateTime? Created { get { return E == null ? (DateTime?)null : E.Created; } }
+            public DateTime? Changed { get { return E == null ? (DateTime?)null : E.Changed; } }
+            public long? Size { get { return E == null ? (long?)(Fam != null ? Fam.Bytes : 0) : E.FolderBytes; } }
+            public string GridSize { get { return E == null ? "" : E.GridSize; } }
+            public int? Grids { get { return E == null ? (int?)null : E.Grids; } }
+            public int? Blocks { get { return E == null ? (int?)null : E.Blocks; } }
             public string Scripts { get; set; }
+            public string Notes
+            {
+                get
+                {
+                    if (E == null) return "";
+                    var parts = new List<string>();
+                    if (E.SidecarMissing) parts.Add("SIDECAR MISSING");
+                    if (E.Tags.Count > 0) parts.Add(string.Join(", ", E.Tags));
+                    if (!string.IsNullOrEmpty(E.Notes)) parts.Add(E.Notes.Replace("\r", " ").Replace("\n", " "));
+                    if (!string.IsNullOrEmpty(E.Source)) parts.Add("from " + E.Source);
+                    return string.Join(" · ", parts);
+                }
+            }
             public bool HasTagged;
         }
 
@@ -121,7 +139,8 @@ namespace SETest
         readonly TextBox _name;
         readonly DateTimePicker _cFrom, _cTo, _mFrom, _mTo;
         readonly NumericUpDown _sMin, _sMax;
-        readonly CheckBox _hasPb, _hasTagged;
+        readonly CheckBox _hasPb, _hasTagged, _families, _multiOnly, _onlyKept;
+        readonly FlowLayoutPanel _famBar;
         readonly Label _status;
         readonly DataGridView _grid;
         readonly Button _refresh;
@@ -132,11 +151,11 @@ namespace SETest
         readonly Action _onUpdated;
         readonly Action<IndexStats> _onDone;
         List<Row> _shown = new List<Row>();
-        public string Selected { get { var r = Current(); return r == null ? null : r.Name; } }
+        public string Selected { get { var r = Current(); return r == null || r.IsHeader ? null : r.Name; } }
 
         Row Current() { return _grid.CurrentRow == null ? null : _grid.CurrentRow.DataBoundItem as Row; }
 
-        public BlueprintChooser(BlueprintIndex index, IList<Project> projects, Pusher pusher = null, string preferredCode = null, string prefix = null)
+        public BlueprintChooser(BlueprintIndex index, IList<Project> projects, Pusher pusher = null, string preferredCode = null, string prefix = null, bool families = false)
         {
             _index = index; _projects = projects; _pusher = pusher; _preferredCode = preferredCode; _prefix = prefix ?? "TEST-";
             Theme.Dialog(this);
@@ -158,7 +177,29 @@ namespace SETest
             var copyBtn = Theme.Button("Make test copy"); copyBtn.Margin = new Padding(8, 2, 8, 0);
             tip.SetToolTip(copyBtn, "Copy the selected blueprint to TEST-<code>-<setup>. The original is not changed. You can then tag programmable blocks and push.");
             copyBtn.Click += (s, e) => MakeTestCopy();
-            row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, reset, _refresh, copyBtn });
+            _families = new CheckBox { Text = "Families", AutoSize = true, Margin = new Padding(0, 6, 12, 0), Checked = families };
+            tip.SetToolTip(_families, "Group versions of the same blueprint: by the family in setest-bp.json, else by name (Ship, Ship_2, Ship (3), Ship - Copy, Ship v2).");
+            row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, _families, reset, _refresh, copyBtn });
+
+            _famBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0), Visible = families };
+            _multiOnly = new CheckBox { Text = "2+ versions only", AutoSize = true, Margin = new Padding(0, 6, 12, 0), Checked = true };
+            _onlyKept = new CheckBox { Text = "Show only kept", AutoSize = true, Margin = new Padding(0, 6, 16, 0) };
+            tip.SetToolTip(_onlyKept, "Hide the versions Keep newest would delete (shows canonical, newest, and ones another sidecar names as its source).");
+            var bNewest = Theme.Button("Keep newest"); var bCanon = Theme.Button("Keep selected as canonical"); var bOlder = Theme.Button("Delete older…");
+            var bSide = Theme.Button("Edit sidecar…"); var bRestore = Theme.Button("Restore sidecar");
+            foreach (var b in new[] { bNewest, bCanon, bOlder, bSide, bRestore }) b.Margin = new Padding(0, 2, 8, 0);
+            tip.SetToolTip(bNewest, "Delete every version of the selected family except the newest and the canonical one. Asks first; each folder is zipped to the backup folder and kept for " + (pusher != null ? pusher.DeletedDays : 30) + " days.");
+            tip.SetToolTip(bCanon, "Mark the selected blueprint ★ canonical (written to its setest-bp.json; the others in the family lose the star). Then offers to delete the rest.");
+            tip.SetToolTip(bOlder, "Delete versions of the selected family last changed before a date. Asks first; zipped backup kept for a while.");
+            bNewest.Click += (s, e) => FamKeepNewest();
+            bCanon.Click += (s, e) => FamCanonical();
+            bOlder.Click += (s, e) => FamDeleteOlder();
+            bSide.Click += (s, e) => FamEditSidecar();
+            bRestore.Click += (s, e) => FamRestoreSidecar();
+            _famBar.Controls.AddRange(new Control[] { _multiOnly, _onlyKept, bNewest, bCanon, bOlder, bSide, bRestore });
+            _families.CheckedChanged += (s, e) => { _famBar.Visible = _families.Checked; Fill(); };
+            _multiOnly.CheckedChanged += (s, e) => Fill();
+            _onlyKept.CheckedChanged += (s, e) => Fill();
 
             _cFrom = dtp(); _cTo = dtp(); _mFrom = dtp(); _mTo = dtp(); _sMin = num(); _sMax = num();
             var row2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0) };
@@ -182,6 +223,7 @@ namespace SETest
                 c.HeaderCell.Style.Alignment = al;
                 _grid.Columns.Add(c);
             };
+            col("Star", "★", 26, null, DataGridViewContentAlignment.MiddleCenter);
             col("Name", "Name", 270, null, DataGridViewContentAlignment.MiddleLeft);
             col("Created", "Created", 112, "yyyy-MM-dd HH:mm", DataGridViewContentAlignment.MiddleLeft);
             col("Changed", "Last changed", 112, "yyyy-MM-dd HH:mm", DataGridViewContentAlignment.MiddleLeft);
@@ -189,8 +231,19 @@ namespace SETest
             col("GridSize", "Grid size", 62, null, DataGridViewContentAlignment.MiddleLeft);
             col("Grids", "Grids", 50, null, DataGridViewContentAlignment.MiddleRight);
             col("Blocks", "Blocks", 62, null, DataGridViewContentAlignment.MiddleRight);
-            col("Scripts", "Scripts", 300, null, DataGridViewContentAlignment.MiddleLeft);
+            col("Scripts", "Scripts", 260, null, DataGridViewContentAlignment.MiddleLeft);
+            col("Notes", "Notes", 200, null, DataGridViewContentAlignment.MiddleLeft);
             _grid.Columns["Scripts"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            _grid.Columns["Notes"].AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill;
+            _grid.Columns["Star"].DefaultCellStyle.ForeColor = Theme.Warn;
+            var headFont = new System.Drawing.Font("Segoe UI Semibold", 9f);
+            _grid.RowPrePaint += (s, e) =>
+            {
+                if (e.RowIndex < 0 || e.RowIndex >= _grid.Rows.Count) return;
+                var r = _grid.Rows[e.RowIndex].DataBoundItem as Row;
+                if (r != null && r.IsHeader) { _grid.Rows[e.RowIndex].DefaultCellStyle.BackColor = Theme.Panel; _grid.Rows[e.RowIndex].DefaultCellStyle.Font = headFont; _grid.Rows[e.RowIndex].DefaultCellStyle.ForeColor = Theme.Dim; }
+                else if (r != null && r.E.SidecarMissing) _grid.Rows[e.RowIndex].Cells["Notes"].Style.ForeColor = Theme.Bad;
+            };
             _grid.CellFormatting += (s, e) =>
             {
                 if (_grid.Columns[e.ColumnIndex].Name == "Size" && e.Value is long) { e.Value = BlueprintIndex.FormatBytes((long)e.Value); e.FormattingApplied = true; }
@@ -209,6 +262,8 @@ namespace SETest
             };
             var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Txt, ShowImageMargin = false };
             menu.Items.Add("Make test copy…").Click += (s, e) => MakeTestCopy();
+            menu.Items.Add("Edit sidecar…").Click += (s, e) => FamEditSidecar();
+            menu.Items.Add("Restore missing sidecar").Click += (s, e) => FamRestoreSidecar();
             menu.Items.Add("Select / push").Click += (s, e) => { if (Selected != null) { DialogResult = DialogResult.OK; Close(); } };
             _grid.ContextMenuStrip = menu;
 
@@ -224,7 +279,7 @@ namespace SETest
             };
             _refresh.Click += (s, e) => { _index.RefreshAsync(); UpdateStatus(); };
 
-            Controls.Add(_grid); Controls.Add(row2); Controls.Add(row1); Controls.Add(_status); Controls.Add(bar);
+            Controls.Add(_grid); Controls.Add(_famBar); Controls.Add(row2); Controls.Add(row1); Controls.Add(_status); Controls.Add(bar);
             _grid.BringToFront();
 
             // the cache is shown instantly; the refresh runs in the background and updates the grid as blueprints are re-read
@@ -242,7 +297,7 @@ namespace SETest
             if (src == null) { MessageBox.Show(this, "Select a blueprint in the list first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (_pusher == null || _projects == null || _projects.Count == 0)
             { MessageBox.Show(this, "Open a script project first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-            using (var d = new CopyTestForm(_projects, _preferredCode, src, _prefix))
+            using (var d = new CopyTestForm(_projects, _pusher.S.Groups, _preferredCode, src, _prefix))
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 try
@@ -272,7 +327,9 @@ namespace SETest
         void UpdateStatus()
         {
             var total = _index.Entries.Count;
-            var t = "Showing " + _shown.Count + " of " + total + " blueprints.";
+            var t = _families.Checked
+                ? total.ToString("N0") + " local blueprints · " + _shown.Count(r => r.IsHeader) + " families shown (" + _shown.Count(r => !r.IsHeader) + " blueprints)."
+                : "Showing " + _shown.Count + " of " + total + " blueprints.";
             if (_index.IsRefreshing) t += "  Updating the index in the background…";
             else if (_index.LastStats != null) t += "  Index: " + _index.LastStats;
             _status.Text = t;
@@ -308,13 +365,14 @@ namespace SETest
                 case "Changed": cmp = (a, b) => a.E.SbcTicks.CompareTo(b.E.SbcTicks); break;
                 case "Size": cmp = (a, b) => a.E.FolderBytes.CompareTo(b.E.FolderBytes); break;
                 case "GridSize": cmp = (a, b) => string.Compare(a.GridSize, b.GridSize, StringComparison.OrdinalIgnoreCase); break;
-                case "Grids": cmp = (a, b) => a.Grids.CompareTo(b.Grids); break;
-                case "Blocks": cmp = (a, b) => a.Blocks.CompareTo(b.Blocks); break;
+                case "Grids": cmp = (a, b) => a.E.Grids.CompareTo(b.E.Grids); break;
+                case "Blocks": cmp = (a, b) => a.E.Blocks.CompareTo(b.E.Blocks); break;
                 case "Scripts": cmp = (a, b) => string.Compare(a.Scripts, b.Scripts, StringComparison.OrdinalIgnoreCase); break;
                 default: cmp = (a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); break;
             }
             // stable sort, then name as the tie-breaker
             rows = rows.OrderBy(r => r, Comparer<Row>.Create((a, b) => { int c = cmp(a, b); if (!_sortAsc) c = -c; return c != 0 ? c : string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase); })).ToList();
+            if (_families.Checked) rows = FamilyRows(rows);
             _shown = rows;
             _grid.DataSource = null;
             _grid.DataSource = rows;
@@ -413,10 +471,10 @@ namespace SETest
         readonly Label _preview, _hint;
         readonly Button _ok;
         readonly string _prefix;
-        public string Code { get { return _code.SelectedItem is Project p ? p.Code : null; } }
+        public string Code { get { return _code.SelectedItem is Project p ? p.Code : _code.SelectedItem is GroupDef g ? g.CodeU : null; } }
         public string Setup { get { return _setup.Text.Trim(); } }
 
-        public CopyTestForm(IList<Project> projects, string preferredCode, string sourceName, string prefix)
+        public CopyTestForm(IList<Project> projects, IList<GroupDef> groups, string preferredCode, string sourceName, string prefix)
         {
             _prefix = prefix ?? "TEST-";
             Theme.Dialog(this);
@@ -427,14 +485,22 @@ namespace SETest
                 Left = 14, Top = 12, Width = 490, Height = 36, ForeColor = Theme.Dim,
             };
             Controls.Add(tip);
-            Controls.Add(new Label { Text = "Script", Left = 14, Top = 58, Width = 80, ForeColor = Theme.Dim });
+            Controls.Add(new Label { Text = "Script / group", Left = 14, Top = 58, Width = 86, ForeColor = Theme.Dim });
             _code = new ComboBox { Left = 100, Top = 54, Width = 400, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, FormattingEnabled = true };
             foreach (var p in projects) _code.Items.Add(p);
-            _code.DisplayMember = "Code"; // fallback; we format below
-            _code.Format += (s, e) => { var p = e.ListItem as Project; if (p != null) e.Value = p.Code + "  ·  " + p.Name; };
+            foreach (var g in groups ?? new List<GroupDef>()) _code.Items.Add(g);
+            _code.Format += (s, e) =>
+            {
+                var p = e.ListItem as Project; if (p != null) e.Value = p.Code + "  ·  " + p.Name;
+                var g = e.ListItem as GroupDef; if (g != null) e.Value = g.CodeU + "  ·  " + g.DisplayName + "  (group: " + string.Join(" + ", g.Members) + ")";
+            };
             int pref = 0;
             for (int i = 0; i < _code.Items.Count; i++)
-                if (string.Equals(((Project)_code.Items[i]).Code, preferredCode, StringComparison.OrdinalIgnoreCase)) pref = i;
+            {
+                var it = _code.Items[i];
+                var c = it is Project ? ((Project)it).Code : ((GroupDef)it).CodeU;
+                if (string.Equals(c, preferredCode, StringComparison.OrdinalIgnoreCase)) pref = i;
+            }
             if (_code.Items.Count > 0) _code.SelectedIndex = pref;
             Controls.Add(_code);
             Controls.Add(new Label { Text = "Setup name", Left = 14, Top = 96, Width = 80, ForeColor = Theme.Dim });

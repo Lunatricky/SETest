@@ -30,6 +30,10 @@ namespace SETest.Core
         [DataMember(Order = 9)] public bool WatcherOnWithWindow;
         /// <summary>Folders of the open projects (each holds a setest.json).</summary>
         [DataMember(Order = 10)] public List<string> ProjectFolders;
+        /// <summary>Scripts tested together (e.g. MSL = MS + MG + TC). Each member stays a normal project.</summary>
+        [DataMember(Order = 11)] public List<GroupDef> Groups;
+        /// <summary>Deleted blueprints are zipped into BackupDir\_deleted and removed after this many days.</summary>
+        [DataMember(Order = 12)] public int DeletedBackupDays;
 
         /// <summary>Loaded from the manifests; not stored in settings.json.</summary>
         public List<Project> Projects = new List<Project>();
@@ -43,7 +47,7 @@ namespace SETest.Core
         void OnDeserializing(StreamingContext c)
         {
             // DataContract deserialization skips constructors and field initialisers
-            SetDefaults(); ProjectFolders = null;
+            SetDefaults(); ProjectFolders = null; Groups = null; DeletedBackupDays = 0;
             Projects = new List<Project>();
             ProjectErrors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         }
@@ -60,6 +64,16 @@ namespace SETest.Core
             GitExe = "git";
             WatcherOnWithWindow = true;
             ProjectFolders = new List<string>();
+            Groups = new List<GroupDef>();
+            DeletedBackupDays = 30;
+        }
+
+        [OnDeserialized]
+        void OnDeserialized(StreamingContext c)
+        {
+            if (Groups == null) Groups = new List<GroupDef>();
+            Groups.RemoveAll(g => g == null);
+            if (DeletedBackupDays <= 0) DeletedBackupDays = 30;
         }
 
         /// <summary>The projects SETest starts with. A folder without a setest.json is reported and skipped.</summary>
@@ -81,6 +95,58 @@ namespace SETest.Core
         {
             return Projects.FirstOrDefault(x => string.Equals(x.Code, (code ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
         }
+
+        public GroupDef FindGroup(string code)
+        {
+            return (Groups ?? new List<GroupDef>()).FirstOrDefault(g => string.Equals(g.CodeU, (code ?? "").Trim(), StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>The open projects of a group, in member order. missing receives members that are not open.</summary>
+        public List<Project> Members(GroupDef g, List<string> missing = null)
+        {
+            var list = new List<Project>();
+            foreach (var m in g.Members ?? new List<string>())
+            {
+                var p = Find(m);
+                if (p != null) { if (!list.Contains(p)) list.Add(p); }
+                else if (missing != null) missing.Add((m ?? "").Trim().ToUpperInvariant());
+            }
+            return list;
+        }
+
+        /// <summary>Groups that list this project code as a member.</summary>
+        public List<GroupDef> GroupsWith(string code)
+        {
+            return (Groups ?? new List<GroupDef>()).Where(g => (g.Members ?? new List<string>()).Any(m => string.Equals((m ?? "").Trim(), code, StringComparison.OrdinalIgnoreCase))).ToList();
+        }
+
+        /// <summary>Adds or replaces a group. Returns null on success, or what is wrong.</summary>
+        public string AddGroup(GroupDef g, bool replace = false)
+        {
+            if (!string.IsNullOrWhiteSpace(g.Code) && Find(g.CodeU) != null) return "code " + g.CodeU + " is already a project code; pick another group code";
+            var err = g.Validate();
+            if (err != null) return err;
+            var old = FindGroup(g.CodeU);
+            if (old != null && !replace) return "group " + g.CodeU + " already exists (remove it first, or use --replace)";
+            g.Code = g.CodeU;
+            g.Members = g.Members.Select(m => m.Trim().ToUpperInvariant()).Where(m => m.Length > 0).Distinct().ToList();
+            if (old != null) Groups[Groups.IndexOf(old)] = g; else Groups.Add(g);
+            Save();
+            Log.Info("Group " + (old != null ? "updated" : "added") + ": " + g.CodeU + " = " + string.Join(" + ", g.Members));
+            return null;
+        }
+
+        public bool RemoveGroup(string code)
+        {
+            var g = FindGroup(code);
+            if (g == null) return false;
+            Groups.Remove(g);
+            Save();
+            Log.Info("Group removed: " + g.CodeU + ". Its member projects and blueprints were not touched.");
+            return true;
+        }
+
+        public string SettingsDir { get { return string.IsNullOrEmpty(FilePath) ? AppDomain.CurrentDomain.BaseDirectory : Path.GetDirectoryName(Path.GetFullPath(FilePath)); } }
 
         public static AppSettings Load(string path, out bool created)
         {

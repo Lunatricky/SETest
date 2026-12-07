@@ -33,9 +33,14 @@ namespace SETest.Core
                 g.Branch = b == "HEAD" ? "detached" : b.Replace(' ', '_');
             }
             if (Run(gitExe, repo, "status --porcelain", out o, out e) == 0)
-                // an untracked setest.json (not committed yet) must not make every stamp "+dirty"
-                g.Dirty = o.Split('\n').Select(l => l.TrimEnd('\r')).Any(l => l.Trim().Length > 0 && !(l.StartsWith("??") && (l.EndsWith("setest.json") || l.EndsWith("setest.json\""))));
+                // an untracked setest.json or recipe.json (not committed yet) must not make every stamp "+dirty"
+                g.Dirty = o.Split('\n').Select(l => l.TrimEnd('\r')).Any(l => l.Trim().Length > 0 && !(l.StartsWith("??") && IsSetestFile(l.TrimEnd('"'))));
             return g;
+        }
+
+        static bool IsSetestFile(string statusLine)
+        {
+            return statusLine.EndsWith("setest.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("recipe.json", StringComparison.OrdinalIgnoreCase);
         }
 
         public static int Run(string exe, string dir, string args, out string stdout, out string stderr)

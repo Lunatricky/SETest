@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
@@ -13,7 +14,10 @@ namespace SETest.Core
     public class PbBlock
     {
         public XmlElement El;
+        /// <summary>Grid label: the grid name, or 'Projector "X" > grid Y' for a PB inside a projection.</summary>
         public string Grid;
+        /// <summary>True for a PB stored inside a projector's projection (a copy the projector will print).</summary>
+        public bool Projected;
         /// <summary>Position among all programmable blocks in the file (stable across reloads).</summary>
         public int Index;
         public BlueprintFile Owner;
@@ -141,32 +145,72 @@ namespace SETest.Core
             int i = 0;
             foreach (var blk in AllBlocksWithGrid())
             {
-                var t = blk.Key.GetAttribute("type", XsiNs);
+                var t = blk.El.GetAttribute("type", XsiNs);
                 if (t == "MyObjectBuilder_MyProgrammableBlock" || t.EndsWith(":MyObjectBuilder_MyProgrammableBlock"))
-                    Pbs.Add(new PbBlock { El = blk.Key, Grid = blk.Value, Index = i++, Owner = this });
+                    Pbs.Add(new PbBlock { El = blk.El, Grid = blk.Grid.Label, Projected = blk.Grid.Projected, Index = i++, Owner = this });
             }
         }
 
-        IEnumerable<KeyValuePair<XmlElement, string>> AllBlocksWithGrid()
+        public struct BlockAt { public XmlElement El; public GridCtx Grid; }
+
+        /// <summary>
+        /// Every block in document order, including blocks inside projector projections (recursively), so a PB in a
+        /// printed missile is found as well as the live one. Same order as the streaming readers (BlueprintWalk).
+        /// </summary>
+        public IEnumerable<BlockAt> AllBlocksWithGrid()
         {
-            foreach (XmlNode g in Doc.SelectNodes("//*[local-name()='CubeGrid']"))
+            var root = Doc.DocumentElement;
+            if (root == null) yield break;
+            foreach (XmlNode g in root.SelectNodes("//*[local-name()='CubeGrids']/*[local-name()='CubeGrid']"))
             {
                 var grid = g as XmlElement;
                 if (grid == null) continue;
-                var dn = ChildEl(grid, "DisplayName");
-                var gname = dn == null || dn.InnerText.Length == 0 ? "(unnamed grid)" : dn.InnerText;
-                var blocks = ChildEl(grid, "CubeBlocks");
-                if (blocks == null) continue;
-                foreach (XmlNode n in blocks.ChildNodes)
+                foreach (var b in BlocksOf(grid, new GridCtx { Name = GridName(grid) })) yield return b;
+            }
+        }
+
+        static string GridName(XmlElement grid)
+        {
+            var dn = ChildEl(grid, "DisplayName");
+            return dn == null || dn.InnerText.Length == 0 ? "(unnamed grid)" : dn.InnerText;
+        }
+
+        static IEnumerable<BlockAt> BlocksOf(XmlElement grid, GridCtx ctx)
+        {
+            var blocks = ChildEl(grid, "CubeBlocks");
+            if (blocks == null) yield break;
+            foreach (XmlNode n in blocks.ChildNodes)
+            {
+                var e = n as XmlElement;
+                if (e == null) continue;
+                yield return new BlockAt { El = e, Grid = ctx };
+                if (!Location.IsProjectorType(e.GetAttribute("type", XsiNs))) continue;
+                var cn = ChildEl(e, "CustomName");
+                var st = ChildEl(e, "SubtypeName");
+                var label = cn != null && cn.InnerText.Length > 0 ? cn.InnerText : st != null && st.InnerText.Length > 0 ? st.InnerText : "Projector";
+                foreach (XmlNode c in e.ChildNodes)
                 {
-                    var e = n as XmlElement;
-                    if (e != null) yield return new KeyValuePair<XmlElement, string>(e, gname);
+                    var ce = c as XmlElement;
+                    if (ce == null) continue;
+                    if (ce.LocalName == "ProjectedGrid")
+                    {
+                        foreach (var b in BlocksOf(ce, new GridCtx { Name = GridName(ce), Parent = ctx, Projector = label })) yield return b;
+                    }
+                    else if (ce.LocalName == "ProjectedGrids")
+                    {
+                        foreach (XmlNode pg in ce.ChildNodes)
+                        {
+                            var pge = pg as XmlElement;
+                            if (pge == null) continue;
+                            foreach (var b in BlocksOf(pge, new GridCtx { Name = GridName(pge), Parent = ctx, Projector = label })) yield return b;
+                        }
+                    }
                 }
             }
         }
 
-        public IEnumerable<XmlElement> AllBlocks() { return AllBlocksWithGrid().Select(k => k.Key); }
-        public int GridCount { get { return Doc.SelectNodes("//*[local-name()='CubeGrid']").Count; } }
+        public IEnumerable<XmlElement> AllBlocks() { return AllBlocksWithGrid().Select(k => k.El); }
+        public int GridCount { get { return Doc.SelectNodes("//*[local-name()='CubeGrids']/*[local-name()='CubeGrid']").Count; } }
 
         public byte[] Serialize()
         {
@@ -253,7 +297,11 @@ namespace SETest.Core
         public static IEnumerable<XmlElement> CustomDataValues(XmlElement block)
         {
             // Current format: ComponentContainer/Components/ComponentData[TypeId=MyModStorageComponent]/Component/Storage/dictionary/item[Key=74de02b3...]/Value
-            foreach (XmlNode n in block.SelectNodes(".//*[local-name()='item']"))
+            // Only under the block's own ComponentContainer: a projector also holds whole grids (ProjectedGrids) whose
+            // blocks have their own Custom Data, and those must not be read or changed as the projector's.
+            var cc = ChildEl(block, "ComponentContainer");
+            var items = cc == null ? (IEnumerable)new XmlNode[0] : cc.SelectNodes(".//*[local-name()='item']");
+            foreach (XmlNode n in items)
             {
                 var item = n as XmlElement;
                 var key = ChildEl(item, "Key");
@@ -307,6 +355,120 @@ namespace SETest.Core
                 all.AddRange(removed);
             }
             return all;
+        }
+
+        /// <summary>Indentation (spaces after the last line break) of the whitespace just before an element, or null.</summary>
+        static string IndentOf(XmlNode n)
+        {
+            var ws = n == null ? null : n.PreviousSibling as XmlCharacterData;
+            if (ws == null || !(ws is XmlWhitespace || ws is XmlSignificantWhitespace)) return null;
+            var v = ws.Value; int i = v.LastIndexOf('\n');
+            return i < 0 ? v : v.Substring(i + 1);
+        }
+
+        static string NewLineOf(XmlElement block)
+        {
+            foreach (XmlNode c in block.ChildNodes)
+                if (c is XmlWhitespace || c is XmlSignificantWhitespace) return c.Value.Contains("\r\n") ? "\r\n" : "\n";
+            return "\r\n";
+        }
+
+        static XmlElement Elem(XmlDocument d, string ns, string name, string text = null)
+        {
+            var e = d.CreateElement(name, ns);
+            if (text != null) { if (text.Length == 0) e.IsEmpty = true; else e.InnerText = text; }
+            return e;
+        }
+
+        /// <summary>Adds child as the last element of parent, indented like the game writes it (parent at parentIndent, one level = unit).</summary>
+        static void AppendIndented(XmlElement parent, XmlNode child, string parentIndent, string unit, string nl)
+        {
+            var d = parent.OwnerDocument;
+            XmlNode lastEl = null;
+            for (var n = parent.LastChild; n != null; n = n.PreviousSibling) if (n is XmlElement) { lastEl = n; break; }
+            if (lastEl == null)
+            {
+                while (parent.HasChildNodes) parent.RemoveChild(parent.FirstChild);
+                parent.IsEmpty = false;
+                parent.AppendChild(d.CreateWhitespace(nl + parentIndent + unit));
+                parent.AppendChild(child);
+                parent.AppendChild(d.CreateWhitespace(nl + parentIndent));
+                return;
+            }
+            var after = lastEl.NextSibling;
+            parent.InsertAfter(child, lastEl);
+            parent.InsertAfter(d.CreateWhitespace(nl + parentIndent + unit), lastEl);
+        }
+
+        /// <summary>Puts whitespace inside a freshly built element tree so it reads like the game's own XML.</summary>
+        static void Pretty(XmlElement e, string indent, string unit, string nl)
+        {
+            var kids = e.ChildNodes.OfType<XmlElement>().ToList();
+            if (kids.Count == 0) return;
+            var d = e.OwnerDocument;
+            foreach (var k in kids)
+            {
+                e.InsertBefore(d.CreateWhitespace(nl + indent + unit), k);
+                Pretty(k, indent + unit, unit, nl);
+            }
+            e.AppendChild(d.CreateWhitespace(nl + indent));
+        }
+
+        /// <summary>
+        /// Sets a block's Custom Data. If the block has none yet, the game's storage entry is created
+        /// (ComponentContainer / Components / ComponentData MyModStorageComponent / Storage / dictionary / item[Key=74de02b3...] / Value),
+        /// indented like the rest of the file.
+        /// </summary>
+        public static void SetCustomData(XmlElement block, string text)
+        {
+            text = text ?? "";
+            var vals = CustomDataValues(block).ToList();
+            if (vals.Count > 0)
+            {
+                SetCustomDataText(vals[0], text);
+                for (int i = 1; i < vals.Count; i++) SetCustomDataText(vals[i], "");
+                return;
+            }
+            if (text.Length == 0) return;
+            var d = block.OwnerDocument; var ns = block.NamespaceURI;
+            var nl = NewLineOf(block);
+            var blockIndent = IndentOf(block) ?? "";
+            var firstChild = block.ChildNodes.OfType<XmlElement>().FirstOrDefault();
+            var childIndent = IndentOf(firstChild) ?? (blockIndent + "  ");
+            var unit = childIndent.Length > blockIndent.Length && childIndent.StartsWith(blockIndent) ? childIndent.Substring(blockIndent.Length) : "  ";
+
+            var cc = ChildEl(block, "ComponentContainer");
+            if (cc == null)
+            {
+                cc = Elem(d, ns, "ComponentContainer");
+                cc.AppendChild(Elem(d, ns, "Components"));
+                Pretty(cc, childIndent, unit, nl);
+                var anchor = ChildEl(block, "CustomName") ?? ChildEl(block, "ShowOnHUD") ?? ChildEl(block, "ShowInTerminal") ?? ChildEl(block, "ShowInToolbarConfig")
+                             ?? ChildEl(block, "ShowInInventory") ?? ChildEl(block, "NumberInGrid") ?? ChildEl(block, "Enabled") ?? ChildEl(block, "Program");
+                InsertBefore(block, cc, anchor);
+            }
+            var comps = ChildEl(cc, "Components");
+            var ccIndent = IndentOf(cc) ?? childIndent;
+            if (comps == null)
+            {
+                comps = Elem(d, ns, "Components");
+                AppendIndented(cc, comps, ccIndent, unit, nl);
+            }
+            var compsIndent = IndentOf(comps) ?? (ccIndent + unit);
+
+            var data = Elem(d, ns, "ComponentData");
+            data.AppendChild(Elem(d, ns, "TypeId", "MyModStorageComponent"));
+            var comp = Elem(d, ns, "Component");
+            var at = d.CreateAttribute("xsi", "type", XsiNs); at.Value = "MyObjectBuilder_ModStorageComponent";
+            comp.Attributes.Append(at);
+            var storage = Elem(d, ns, "Storage");
+            var dict = Elem(d, ns, "dictionary");
+            var item = Elem(d, ns, "item");
+            item.AppendChild(Elem(d, ns, "Key", CustomDataKey));
+            item.AppendChild(Elem(d, ns, "Value", text));
+            dict.AppendChild(item); storage.AppendChild(dict); comp.AppendChild(storage); data.AppendChild(comp);
+            Pretty(data, compsIndent + unit, unit, nl);
+            AppendIndented(comps, data, compsIndent, unit, nl);
         }
 
         /// <summary>Empties the block's Custom Data. Returns true if there was something to clear.</summary>

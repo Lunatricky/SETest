@@ -9,6 +9,7 @@ param(
   [string]$Exe = "$env:USERPROFILE\Tools\SETest\SETest.exe",
   [string]$Source = "Bushy nuke trigger script",
   [string]$CdSource = "(Millitary) Drive Controller Module Krab Driveyards",
+  [string]$ProjSource = "H2 Missile_1",
   [switch]$KeepRealCopy
 )
 $ErrorActionPreference = 'Stop'
@@ -76,7 +77,7 @@ if (-not (Test-Path "$sbc`B5")) { Copy-Item $sbc "$sbc`B5" }
 Write-Host "Sandbox: $sb (source blueprint: $Source)"
 
 $sha = (git -C $fsRepo rev-parse --short HEAD).Trim(); $branch = (git -C $fsRepo rev-parse --abbrev-ref HEAD).Trim()
-$dirty = [bool](git -C $fsRepo status --porcelain | Where-Object { $_ -notmatch '^\?\? .*setest\.json"?$' })
+$dirty = [bool](git -C $fsRepo status --porcelain | Where-Object { $_ -notmatch '^\?\? .*(setest|recipe)\.json"?$' })
 $stamp = "// FS $sha $branch" + $(if ($dirty) { ' +dirty' } else { '' })
 $expected = $stamp + "`n" + (Norm ([IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")))
 
@@ -468,7 +469,7 @@ Check "copy without --code -> exit 1" ($r.Code -eq 1)
 $r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'DockShip')
 Check "copy of a missing source -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'not found')
 $r = Run $x @('copy', 'CrawlerSrc', '--code', 'NOPE', '--setup', 'DockShip')
-Check "copy of an unknown code -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'Unknown script code')
+Check "copy of an unknown code -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'Unknown script (or group )?code')
 
 # Plain source with thumb.png + bp.sbcB5 (Crawler)
 $srcPlain = "$sb\bp\CrawlerSrc"
@@ -523,12 +524,332 @@ Check "copy accepts dashed setup Hangar-Bay-2 (TEST-CS-Hangar-Bay-2)" ($r.Code -
 Check "copy test: no TEST-FS-CopyPlain / GzipCopy / Hangar-Bay-2 was written to the real blueprints folder" (
   -not (Test-Path "$realBp\TEST-FS-CopyPlain") -and -not (Test-Path "$realBp\TEST-FS-GzipCopy") -and -not (Test-Path "$realBp\TEST-CS-Hangar-Bay-2") -and -not (Test-Path "$realBp\CrawlerSrc") -and -not (Test-Path "$realBp\GzipSrc"))
 
+# 12. groups: group add/list/remove, group push to each member's tagged PBs, copy with a group code
+$csSha = (git -C $csRepo rev-parse --short HEAD).Trim(); $csBranch = (git -C $csRepo rev-parse --abbrev-ref HEAD).Trim()
+$csDirty = [bool](git -C $csRepo status --porcelain | Where-Object { $_ -notmatch '^\?\? .*(setest|recipe)\.json"?$' })
+$r = Run $x @('group', 'add', 'FSC', '--name', 'Flight and Combat', '--members', 'FS,CS')
+Check "group add FSC = FS + CS -> exit 0" ($r.Code -eq 0) $r.Out
+$sj = Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json
+$gdef = @($sj.Groups) | Where-Object { $_.code -eq 'FSC' }
+Check "group is saved in settings.json with its members" ($null -ne $gdef -and (@($gdef.members) -join ',') -eq 'FS,CS' -and $gdef.name -eq 'Flight and Combat')
+$r = Run $x @('group', 'add', 'FS', '--members', 'FS,CS')
+Check "group code that is a project code -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'already a project code') $r.Out
+$r = Run $x @('group', 'add', 'ONE', '--members', 'FS')
+Check "group with one member -> exit 1" ($r.Code -eq 1 -and $r.Out -match 'at least two') $r.Out
+$r = Run $x @('group', 'add', 'TMP', '--members', 'FS,OW'); $r2 = Run $x @('group', 'remove', 'TMP')
+Check "group add + remove TMP -> both exit 0, gone from settings.json" ($r.Code -eq 0 -and $r2.Code -eq 0 -and -not ((Get-Content "$sb\app\settings.json" -Raw) -match '"TMP"'))
+$r = Run $x @('group', 'list')
+Check "group list shows FSC with its members" ($r.Code -eq 0 -and $r.Out -match 'FSC' -and $r.Out -match 'members: FS, CS') $r.Out
+
+$fd = MakeCd 'TEST-FSC-Duo' $t1 $t2
+$r = Run $x @('push', 'FSC', '--blueprint', 'TEST-FSC-Duo')
+Check "group push into a blueprint with no tagged PBs -> exit 0, each member skipped" ($r.Code -eq 0 -and $r.Out -match 'no PB tagged \[FS\]' -and $r.Out -match 'no PB tagged \[CS\]') $r.Out
+$r = Run $x @('push', 'FS', '--blueprint', 'TEST-FSC-Duo', '--pick', '#0'); $r2 = Run $x @('push', 'CS', '--blueprint', 'TEST-FSC-Duo', '--pick', '#1')
+Check "tag FS on #0 and CS on #1 of TEST-FSC-Duo" ($r.Code -eq 0 -and $r2.Code -eq 0) ($r.Out + $r2.Out)
+$h = Hash $fd
+$r = Run $x @('push', 'FSC')
+$fsExp = $(if ($dirty) { 'pushed' } else { 'current' }); $csExp = $(if ($csDirty) { 'pushed' } else { 'current' })
+# exit 2 is expected here: TEST-FS-MultiOver (from an earlier test) has PBs tagged [CS] that hold the FS script, so CS asks before overwriting
+Check "group push FSC -> exit 0/2; FS $fsExp, CS $csExp in TEST-FSC-Duo (clean commits already in place are skipped)" ($r.Code -in 0, 2 -and $r.Out -match "(?m)^\s+FS\s+$fsExp" -and $r.Out -match "(?m)^\s+CS\s+$csExp") $r.Out
+Check "group push also visits the members' own TEST-<code>-* blueprints" ($r.Out -match '(?m)^TEST-FS-SetestSelftest\r?$' -and $r.Out -match '(?m)^TEST-FSC-Duo\r?$') $r.Out
+$r = Run $x @('push', 'FSC', '--blueprint', 'TEST-FSC-Duo', '--again')
+$pbsDuo = Pbs $fd
+Check "group push --again -> exit 0, pushes both members" ($r.Code -eq 0 -and $r.Out -match '(?m)^\s+FS\s+pushed' -and $r.Out -match '(?m)^\s+CS\s+pushed') $r.Out
+Check "group push wrote FS into #0 and CS into #1 only" ((Norm $pbsDuo[0].Program).StartsWith("// FS $sha") -and (Norm $pbsDuo[1].Program).StartsWith("// CS $csSha") -and -not ([string]$pbsDuo[2].Program).StartsWith('// '))
+Check "group push kept Custom Data (no clear asked)" ((CdValues $fd)[0] -ceq $t1 -and (CdValues $fd)[1] -ceq $t2)
+$scDuo = Get-Content "$sb\bp\TEST-FSC-Duo\setest-bp.json" -Raw | ConvertFrom-Json
+Check "group push recorded both members in the sidecar" ($scDuo.lastPushed.FS.sha -eq $sha -and $scDuo.lastPushed.CS.sha -eq $csSha -and (@($scDuo.scripts) -contains 'FS') -and (@($scDuo.scripts) -contains 'CS'))
+$r = Run $x @('copy', 'CrawlerSrc', '--code', 'FSC', '--setup', 'Launch')
+$scL = Get-Content "$sb\bp\TEST-FSC-Launch\setest-bp.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+Check "copy with a group code -> TEST-FSC-Launch with a sidecar: scripts FS+CS, source CrawlerSrc" ($r.Code -eq 0 -and $null -ne $scL -and (@($scL.scripts) -join ',') -eq 'FS,CS' -and $scL.source -eq 'CrawlerSrc' -and $scL.family -eq 'CrawlerSrc' -and -not $scL.canonical) $r.Out
+Check "copy with a group code: source still byte-identical" (SameTree $hPlain (TreeHash $srcPlain))
+
+# 13. sidecar setest-bp.json: created on push, records sha/branch/dirty/time, tested, tags, notes, backups, missing + restore
+$scPath = "$dir\setest-bp.json"
+$sc = Get-Content $scPath -Raw | ConvertFrom-Json
+Check "push created setest-bp.json next to bp.sbc" (Test-Path $scPath)
+Check "sidecar: lastPushed.FS has this sha, branch, dirty flag and tested = null" ($sc.lastPushed.FS.sha -eq $sha -and $sc.lastPushed.FS.branch -eq $branch -and $sc.lastPushed.FS.dirty -eq $dirty -and $null -eq $sc.lastPushed.FS.tested -and $sc.lastPushed.FS.pushedAt -match '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$') ($sc | ConvertTo-Json -Depth 5)
+Check "sidecar: family from the name, scripts [FS], version set" ($sc.family -eq 'TEST-FS-SetestSelftest' -and (@($sc.scripts) -join ',') -eq 'FS' -and $sc.version -match '^\d{4}-\d\d-\d\d-[a-z]$')
+$bkSc = @(Get-ChildItem "$sb\backup\$name" -Filter 'setest-bp-*.json' -ErrorAction SilentlyContinue)
+Check "sidecar: every rewrite backed up the old one (setest-bp-<time>.json)" ($bkSc.Count -ge 1)
+$lastBk = Get-ChildItem "$sb\backup\$name" -Directory | Sort-Object Name | Select-Object -Last 1
+Check "push backup folder holds the sidecar as it was" (Test-Path "$($lastBk.FullName)\setest-bp.json")
+$hb = Hash $sbc
+$r = Run $x @('sidecar', 'set', $name, '--add-tag', 'test,dock', '--notes', 'hello there', '--tested', 'FS=true')
+$sc = Get-Content $scPath -Raw | ConvertFrom-Json
+Check "sidecar set: tags, notes, tested=true saved; bp.sbc untouched" ($r.Code -eq 0 -and (@($sc.tags) -join ',') -eq 'test,dock' -and $sc.notes -eq 'hello there' -and $sc.lastPushed.FS.tested -eq $true -and (Hash $sbc) -eq $hb) $r.Out
+$r = Run $x @('sidecar', 'set', $name, '--remove-tag', 'dock', '--tested', 'NOPE=true')
+Check "sidecar set --tested for a code never pushed -> exit 1" ($r.Code -eq 1) $r.Out
+$r = Run $x @('sidecar', 'show', $name)
+Check "sidecar show prints family, tags and the FS push" ($r.Code -eq 0 -and $r.Out -match 'family:\s+TEST-FS-SetestSelftest' -and $r.Out -match "pushed FS\s+$sha" -and $r.Out -match 'tested: true') $r.Out
+$r = Run $x @('push', 'FS', '--blueprint', $name)
+$sc = Get-Content $scPath -Raw | ConvertFrom-Json
+Check "a new push resets tested to null and keeps tags/notes" ($r.Code -eq 0 -and $null -eq $sc.lastPushed.FS.tested -and (@($sc.tags) -join ',') -eq 'test,dock' -and $sc.notes -eq 'hello there')
+$r = Run $x @('index')
+$scText = [IO.File]::ReadAllText($scPath)
+Remove-Item $scPath
+$r = Run $x @('sidecar', 'missing')
+Check "sidecar missing lists a blueprint whose sidecar disappeared" ($r.Code -eq 0 -and $r.Out -match [regex]::Escape($name)) $r.Out
+$r = Run $x @('list', '--name', 'SetestSelftest', '--detail')
+Check "list --detail flags the missing sidecar" ($r.Out -match 'SIDECAR MISSING') $r.Out
+$r = Run $x @('sidecar', 'restore', $name)
+Check "sidecar restore writes back the last content seen (from the index)" ($r.Code -eq 0 -and (Test-Path $scPath) -and ([IO.File]::ReadAllText($scPath)) -ceq $scText -and $r.Out -match 'from index') $r.Out
+$r = Run $x @('sidecar', 'missing')
+Check "after restore nothing is missing" ($r.Out -match 'No missing sidecars') $r.Out
+$r = Run $x @('sidecar', 'restore', $name)
+Check "restore over an existing sidecar -> exit 1, file unchanged" ($r.Code -eq 1 -and ([IO.File]::ReadAllText($scPath)) -ceq $scText)
+Remove-Item $scPath; $r0 = Run $x @('index'); $r = Run $x @('sidecar', 'forget', $name); $r2 = Run $x @('sidecar', 'restore', $name)
+Check "after forget, restore falls back to the newest backup copy" ($r.Code -eq 0 -and $r2.Code -eq 0 -and (Test-Path $scPath) -and $r2.Out -notmatch 'from index') $r2.Out
+
+# 14. families: names and sidecars, canonical, keep newest / delete older with zipped backups, restore, purge
+$app5 = "$sb\app5"; New-Item -ItemType Directory $app5, "$sb\bp5" | Out-Null
+Copy-Item (Join-Path (Split-Path $x) '*') $app5 -Exclude settings.json, setest.log, bpindex.json
+$s5 = [ordered]@{}; foreach ($pr in (Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json).PSObject.Properties) { $s5[$pr.Name] = $pr.Value }
+$s5.BlueprintsDir = "$sb\bp5"
+WriteJson $s5 "$app5\settings.json"
+$x5 = "$app5\SETest.exe"
+foreach ($n in 'Nau', 'Nau_5', 'Nau_6', 'IFV_4', 'IFV_4_1', 'IFV_4_2', 'Ship', 'Ship - Copy', 'Lone_2') { Copy-Item "$realBp\$Source" "$sb\bp5\$n" -Recurse; Remove-Item "$sb\bp5\$n\bp.sbcB5" -ErrorAction SilentlyContinue }
+(Get-Item "$sb\bp5\Nau\bp.sbc").LastWriteTime = [datetime]'2026-01-01 10:00'
+(Get-Item "$sb\bp5\Nau_5\bp.sbc").LastWriteTime = [datetime]'2026-02-01 10:00'
+(Get-Item "$sb\bp5\Nau_6\bp.sbc").LastWriteTime = [datetime]'2026-03-01 10:00'
+$r = Run $x5 @('family', 'list')
+Check "family list: Nau, Nau_5, Nau_6 -> family Nau (3)" ($r.Code -eq 0 -and $r.Out -match '(?m)^Nau\s+3\s') $r.Out
+Check "family list: IFV_4, IFV_4_1, IFV_4_2 -> family IFV_4 (3); Ship + 'Ship - Copy' -> Ship (2); Lone_2 stays itself" ($r.Out -match '(?m)^IFV_4\s+3\s' -and $r.Out -match '(?m)^Ship\s+2\s' -and $r.Out -match '(?m)^Lone_2\s+1\s') $r.Out
+$r = Run $x5 @('family', 'list', '--multi')
+Check "family list --multi hides single-version families" ($r.Out -notmatch '(?m)^Lone_2\s' -and $r.Out -match '(?m)^Nau\s') $r.Out
+$r = Run $x5 @('family', 'canonical', 'Nau_5'); $r2 = Run $x5 @('family', 'canonical', 'Nau_6')
+$c5 = Get-Content "$sb\bp5\Nau_5\setest-bp.json" -Raw | ConvertFrom-Json; $c6 = Get-Content "$sb\bp5\Nau_6\setest-bp.json" -Raw | ConvertFrom-Json
+Check "family canonical: Nau_6 is canonical, Nau_5 lost the star; both sidecars say family Nau" ($r.Code -eq 0 -and $r2.Code -eq 0 -and $c6.canonical -and -not $c5.canonical -and $c5.family -eq 'Nau' -and $c6.family -eq 'Nau') ($r.Out + $r2.Out)
+$r = Run $x5 @('copy', 'Nau_5', '--code', 'FS', '--setup', 'NauCopy')
+$cc = Get-Content "$sb\bp5\TEST-FS-NauCopy\setest-bp.json" -Raw | ConvertFrom-Json
+Check "a test copy joins the source's family and names its source" ($r.Code -eq 0 -and $cc.family -eq 'Nau' -and $cc.source -eq 'Nau_5') $r.Out
+$hNau = Hash "$sb\bp5\Nau\bp.sbc"; $sizeNau = (Get-Item "$sb\bp5\Nau\bp.sbc").Length
+$r = Run $x5 @('family', 'keep-newest', 'Nau')
+Check "keep-newest without --yes -> exit 2, prints the plan, deletes nothing" ($r.Code -eq 2 -and $r.Out -match '(?m)^\s+delete\s+Nau\s' -and (Test-Path "$sb\bp5\Nau\bp.sbc")) $r.Out
+Check "plan keeps the canonical one and the source of a test copy" ($r.Out -match 'keep\s+Nau_6' -and $r.Out -match 'Nau_5 is kept: source of TEST-FS-NauCopy' -and $r.Out -match 'backup zip about') $r.Out
+$r = Run $x5 @('family', 'keep-newest', 'Nau', '--yes')
+$cat = Get-Content "$sb\backup\_deleted\deleted.json" -Raw | ConvertFrom-Json
+$rec = @($cat.deleted) | Where-Object { $_.name -eq 'Nau' } | Select-Object -Last 1
+Check "keep-newest --yes deletes only Nau" ($r.Code -eq 0 -and -not (Test-Path "$sb\bp5\Nau") -and (Test-Path "$sb\bp5\Nau_5") -and (Test-Path "$sb\bp5\Nau_6") -and (Test-Path "$sb\bp5\TEST-FS-NauCopy")) $r.Out
+Check "deleted folder was zipped to BackupDir\_deleted and catalogued" ($null -ne $rec -and (Test-Path $rec.zip) -and $rec.zip -like "$sb\backup\_deleted\Nau-*.zip")
+$days = ([datetime]::Parse($rec.expiresAt).ToUniversalTime() - [datetime]::Parse($rec.deletedAt).ToUniversalTime()).TotalDays
+Check "backup kept 30 days by default" ([math]::Round($days) -eq 30) "$days"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$z = [IO.Compression.ZipFile]::OpenRead($rec.zip); $ze = $z.Entries | Where-Object { $_.FullName -eq 'bp.sbc' }; $zlen = $ze.Length; $z.Dispose()
+Check "zip holds bp.sbc at full size" ($zlen -eq $sizeNau)
+$r = Run $x5 @('deleted', 'list')
+Check "deleted list shows Nau and its expiry" ($r.Code -eq 0 -and $r.Out -match '(?m)^Nau\s+deleted' -and $r.Out -match 'expires') $r.Out
+$r = Run $x5 @('deleted', 'restore', 'Nau')
+$cat = Get-Content "$sb\backup\_deleted\deleted.json" -Raw | ConvertFrom-Json
+Check "deleted restore brings Nau back byte for byte and drops the zip" ($r.Code -eq 0 -and (Hash "$sb\bp5\Nau\bp.sbc") -eq $hNau -and -not (Test-Path $rec.zip) -and -not (@($cat.deleted) | Where-Object { $_.name -eq 'Nau' })) $r.Out
+$r = Run $x5 @('deleted', 'restore', 'Nau')
+Check "restore of a name with no backup -> exit 1" ($r.Code -eq 1)
+(Get-Item "$sb\bp5\Nau\bp.sbc").LastWriteTime = [datetime]'2026-01-01 10:00'
+$r = Run $x5 @('family', 'delete-older', 'Nau', '--before', '2026-01-15', '--yes')
+Check "delete-older --before deletes only versions older than the date" ($r.Code -eq 0 -and -not (Test-Path "$sb\bp5\Nau") -and (Test-Path "$sb\bp5\Nau_5")) $r.Out
+$catPath = "$sb\backup\_deleted\deleted.json"; $cat = Get-Content $catPath -Raw | ConvertFrom-Json
+$rec = @($cat.deleted) | Where-Object { $_.name -eq 'Nau' } | Select-Object -Last 1
+foreach ($d0 in @($cat.deleted)) { $d0.expiresAt = '2000-01-01T00:00:00Z' }
+($cat | ConvertTo-Json -Depth 5) | Set-Content $catPath -Encoding UTF8
+$r = Run $x5 @('deleted', 'purge')
+Check "deleted purge without --yes -> exit 2, lists the expired zip, keeps it" ($r.Code -eq 2 -and $r.Out -match 'expired Nau' -and (Test-Path $rec.zip)) $r.Out
+$r = Run $x5 @('deleted', 'purge', '--yes')
+Check "deleted purge --yes removes expired zips and their records" ($r.Code -eq 0 -and -not (Test-Path $rec.zip) -and -not ((Get-Content $catPath -Raw) -match '"Nau"')) $r.Out
+$r = Run $x5 @('family', 'tag', 'Nau', '--add-tag', 'ship')
+$r2 = Run $x5 @('list', '--tag', 'ship')
+Check "family tag adds a tag to every version; list --tag finds them" ($r.Code -eq 0 -and $r.Out -match '3 sidecar' -and $r2.Out -match '(?m)^3 of ') ($r.Out + $r2.Out)
+$r = Run $x5 @('family', 'keep', 'Nau', '--keep', 'TEST-FS-NauCopy')
+Check "family keep never plans to delete the canonical one or a copy's source" ($r.Code -eq 0 -and $r.Out -match 'Nau_6 is kept: canonical' -and $r.Out -match 'Nau_5 is kept: source' -and $r.Out -match 'nothing to delete') $r.Out
+$r = Run $x5 @('family', 'show', 'Nau')
+Check "family show marks the canonical version with a star" ($r.Code -eq 0 -and $r.Out -match '★ Nau_6') $r.Out
+
+# 15. recipes: check-setup (read-only) and apply-setup (PB tags, owned Custom Data sections, sidecar; never blocks)
+$grid0 = '(Millitary) Drive Controller Module Krab Driveyards'
+$recipeFs = @'
+{
+  "code": "FS",
+  "setups": {
+    "Rcp": {
+      "description": "selftest recipe",
+      "grids": [ { "name": "GRIDNAME" } ],
+      "blocks": [
+        { "type": "PB", "tag": "[FS]" },
+        { "type": "Battery", "count": 2 },
+        { "type": "Timer" },
+        { "type": "LCD" },
+        { "type": "Connector", "name": "Nope Connector", "note": "build it in game" },
+        { "type": "Cockpit", "required": false }
+      ],
+      "groups": [ { "name": "No Such Group", "required": false } ],
+      "pbTags": [ { "pbName": "PB Drive Controller KD" } ],
+      "customData": [
+        { "section": "Params", "text": "Max Speed=100\nMin=1" },
+        { "section": "FS_home", "text": "" },
+        { "section": "Toggles", "blockName": "PB Subsec Timer KD", "text": "Flight Systems=True" }
+      ],
+      "absentSections": [ { "section": "GPS Library", "required": false } ],
+      "sidecar": { "family": "RecipeFam", "tags": [ "recipe" ] }
+    },
+    "Bad": { "customData": [ { "section": "Combat Aim", "text": "x=1" } ] },
+    "Duo": { "pbTags": [ { } ], "customData": [ { "section": "Params", "text": "Duo=1" } ] },
+    "Proj": { "blocks": [ { "type": "PB", "count": 2, "inProjection": true } ], "pbTags": [ { } ], "customData": [ { "section": "Params", "text": "Proj=1" } ] },
+    "ProjLive": { "blocks": [ { "type": "PB", "count": 2 } ] }
+  }
+}
+'@
+Set-Content "$sb\proj\FS\recipe.json" $recipeFs.Replace('GRIDNAME', $grid0) -Encoding UTF8
+Set-Content "$sb\proj\CS\recipe.json" '{ "code": "CS", "setups": { "Duo": { "pbTags": [ { } ], "customData": [ { "section": "Combat Aim", "text": "Gain=1" } ] } } }' -Encoding UTF8
+$tr0 = "[Params]`nMax Speed=50`n`n[Other Script]`nKey=Val`n"
+$fr = MakeCd 'TEST-FS-Rcp' $tr0 ''
+Copy-Item $fr "$fr`B5"
+$hr = Hash $fr
+$r = Run $x @('check-setup', 'TEST-FS-Rcp')
+Check "check-setup -> exit 2 (a required block is missing), file untouched" ($r.Code -eq 2 -and (Hash $fr) -eq $hr) $r.Out
+Check "check-setup finds the grid, PB tag plan, 2 batteries, timer, LCD" ($r.Out -match 'OK\s+\[FS\] Grid' -and $r.Out -match 'WRITE\s+\[FS\] PB tagged \[FS\] — will tag PB Drive Controller KD' -and $r.Out -match 'OK\s+\[FS\] 2 × Battery' -and $r.Out -match 'OK\s+\[FS\] Timer' -and $r.Out -match 'OK\s+\[FS\] LCD') $r.Out
+Check "check-setup reports the missing connector (required) and cockpit/group (optional)" ($r.Out -match 'MISSING\s+\[FS\] Connector “Nope Connector”' -and $r.Out -match 'optional\s+\[FS\] Cockpit' -and $r.Out -match 'optional\s+\[FS\] Group No Such Group') $r.Out
+Check "check-setup plans the Custom Data writes (add keys / add section) and the sidecar" ($r.Out -match '\[Params\] in PB Drive Controller KD.*add keys Min' -and $r.Out -match '\[FS_home\] in PB Drive Controller KD.*add section' -and $r.Out -match '\[Toggles\] in PB Subsec Timer KD.*add section' -and $r.Out -match 'family RecipeFam') $r.Out
+$r = Run $x @('check-setup', 'TEST-FS-Rcp', '--setup', 'Bad')
+Check "a recipe may not write a section the script does not own" ($r.Out -match 'does not own Custom Data section \[Combat Aim\]' -and (Hash $fr) -eq $hr) $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-Rcp', '--dry-run')
+Check "apply-setup --dry-run writes nothing" ($r.Code -eq 2 -and (Hash $fr) -eq $hr -and -not (Test-Path "$sb\bp\TEST-FS-Rcp\setest-bp.json")) $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-Rcp')
+$pr = Pbs $fr; $cr = CdValues $fr
+Check "apply-setup -> exit 2 (connector still missing), wrote tag + Custom Data + sidecar" ($r.Code -eq 2 -and $r.Out -match 'Wrote:' -and $r.Out -match 'Backup:') $r.Out
+Check "apply: PB #0 tagged [FS] by the recipe's pbName" ($pr[0].CustomName -eq 'PB Drive Controller KD [FS]') $pr[0].CustomName
+Check "apply: existing [Params] key kept, missing key added, [FS_home] added, other script's section byte for byte" ($cr[0] -ceq "[Params]`nMax Speed=50`nMin=1`n`n[Other Script]`nKey=Val`n`n[FS_home]`n") "got: $($cr[0])"
+Check "apply: PB with no Custom Data storage got one ([Toggles] written)" ($cr[2] -ceq "[Toggles]`nFlight Systems=True`n") "got: $($cr[2])"
+Check "apply: the new storage is the game's ModStorage component with the Custom Data key" ($pr[2].SelectSingleNode("ComponentContainer/Components/ComponentData[TypeId='MyModStorageComponent']/Component/Storage/dictionary/item[Key='$CdKey']/Value") -ne $null)
+Check "apply: PB #1 untouched" ($cr[1] -ceq '' -and $pr[1].CustomName -eq 'Other PB')
+$scR = Get-Content "$sb\bp\TEST-FS-Rcp\setest-bp.json" -Raw | ConvertFrom-Json
+Check "apply: sidecar has family RecipeFam, tag recipe, scripts FS" ($scR.family -eq 'RecipeFam' -and (@($scR.tags) -join ',') -eq 'recipe' -and (@($scR.scripts) -join ',') -eq 'FS')
+Check "apply: backup made, bp.sbcB5 deleted" ((Test-Path "$sb\backup\TEST-FS-Rcp") -and -not (Test-Path "$fr`B5"))
+$r = Run $x @('roundtrip', '--blueprint', 'TEST-FS-Rcp')
+Check "apply: blueprint re-saves byte-identical (well-formed XML)" ($r.Code -eq 0 -and $r.Out -match 'identical') $r.Out
+$h2 = Hash $fr
+$r = Run $x @('apply-setup', 'TEST-FS-Rcp')
+Check "apply again: nothing to write, file unchanged" ($r.Out -match 'Nothing to write' -and (Hash $fr) -eq $h2) $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-Rcp', '--replace-customdata')
+Check "apply --replace-customdata swaps the whole [Params] section only" ((CdValues $fr)[0] -ceq "[Params]`nMax Speed=100`nMin=1`n`n[Other Script]`nKey=Val`n`n[FS_home]`n") "got: $((CdValues $fr)[0])"
+# a PB with no ComponentContainer at all
+$fn = MakeCd 'TEST-FS-RcpNoCc' $tr0 ''
+$nd = NsDoc $fn; $dn = $nd[0]; $nsn = $nd[1]
+$pbn = @($dn.SelectNodes("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nsn))[2]
+$ccn = $pbn.SelectSingleNode('ComponentContainer'); $pv = $ccn.PreviousSibling; if ($pv -and $pv.NodeType -eq 'Whitespace') { $pbn.RemoveChild($pv) | Out-Null }; $pbn.RemoveChild($ccn) | Out-Null
+SaveNoNl $dn $fn
+$r = Run $x @('apply-setup', 'TEST-FS-RcpNoCc', '--setup', 'Rcp')
+$pn = (Pbs $fn)[2]
+Check "apply into a PB without ComponentContainer creates it before CustomName" ((CdValues $fn)[2] -ceq "[Toggles]`nFlight Systems=True`n" -and $pn.SelectSingleNode('ComponentContainer/following-sibling::*[1]').Name -eq 'CustomName') $r.Out
+$r = Run $x @('roundtrip', '--blueprint', 'TEST-FS-RcpNoCc')
+Check "created ComponentContainer re-saves byte-identical" ($r.Code -eq 0 -and $r.Out -match 'identical') $r.Out
+$raw = [IO.File]::ReadAllText($fn)
+$ix = $raw.IndexOf('<ComponentContainer>', $raw.IndexOf('PB Subsec Timer KD') - 3000)
+$lineStart = $raw.LastIndexOf("`n", $ix) + 1; $indentCc = $raw.Substring($lineStart, $ix - $lineStart)
+$ixCn = $raw.IndexOf('<CustomName>PB Subsec Timer KD'); $lsCn = $raw.LastIndexOf("`n", $ixCn) + 1; $indentCn = $raw.Substring($lsCn, $ixCn - $lsCn)
+Check "created ComponentContainer is indented like its sibling elements" ($indentCc -eq $indentCn -and $indentCc.Trim().Length -eq 0) "'$indentCc' vs '$indentCn'"
+# --tag picks a PB when the recipe does not say which
+$ft = MakeCd 'TEST-FS-RcpPick' $tr0 ''
+$nd = NsDoc $ft; $dt = $nd[0]; $nst = $nd[1]
+@($dt.SelectNodes("//CubeBlocks/*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $nst))[0].SelectSingleNode('CustomName').InnerText = 'Renamed PB'
+SaveNoNl $dt $ft
+$r = Run $x @('check-setup', 'TEST-FS-RcpPick', '--setup', 'Rcp')
+Check "no PB matches pbName -> check-setup says to choose one with --tag" ($r.Out -match 'no PB carries \[FS\]; choose one \(--tag FS=#N') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-RcpPick', '--setup', 'Rcp', '--tag', 'FS=#1')
+Check "apply-setup --tag FS=#1 tags that PB and writes FS Custom Data into it" ((Pbs $ft)[1].CustomName -eq 'Other PB [FS]' -and (CdValues $ft)[1] -match '\[Params\]' -and (CdValues $ft)[0] -ceq $tr0) $r.Out
+# group recipe: the members' setups with the same name are combined
+$hd = Hash $fd
+$r = Run $x @('check-setup', 'TEST-FSC-Duo')
+Check "group check-setup combines FS and CS recipe.json (setup from the name)" ($r.Code -eq 0 -and $r.Out -match 'group FSC' -and $r.Out -match 'proj\\FS\\recipe.json' -and $r.Out -match 'proj\\CS\\recipe.json' -and (Hash $fd) -eq $hd) $r.Out
+$r = Run $x @('apply-setup', 'TEST-FSC-Duo')
+$cd2 = CdValues $fd
+Check "group apply: FS section into the [FS] PB, CS key already there left as is" ($r.Code -eq 0 -and $cd2[0] -ceq ($t1 + "`n[Params]`nDuo=1`n") -and $cd2[1] -ceq $t2) "got: $($cd2[0])"
+$r = Run $x @('list', '--family', 'RecipeFam')
+Check "list --family finds the blueprints by their sidecar family (the three Rcp setups applied it)" ($r.Out -match 'TEST-FS-Rcp\s' -and $r.Out -match 'TEST-FS-RcpPick' -and $r.Out -match '(?m)^3 of ') $r.Out
+
+# 16. watcher + group: a member's deploy also goes into the group's blueprints (only PBs tagged for it)
+$wlog2 = "$sb\watch2.out"
+$w = Start-Process $x -ArgumentList 'watch' -PassThru -WindowStyle Hidden -RedirectStandardOutput $wlog2 -RedirectStandardError "$sb\watch2.err"
+Start-Sleep -Seconds 2
+$csMark = "// watcher group test $(Get-Date -Format o)"
+[IO.File]::WriteAllText("$sb\scripts\Combat Systems\script.cs", "// fake CS script`r`nvoid Main(){}`r`n$csMark")
+$deadline = (Get-Date).AddSeconds(20); $ok = $false
+while ((Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500; try { if ((Norm (Pbs $fd)[1].Program).Contains($csMark)) { $ok = $true; break } } catch { } }
+Start-Sleep -Seconds 2
+Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue
+$pd = Pbs $fd
+Check "watcher pushed the CS deploy into TEST-FSC-Duo's [CS] PB" $ok
+Check "watcher left the [FS] PB of the group blueprint alone" (-not (Norm $pd[0].Program).Contains($csMark))
+$wout2 = "" + (Get-Content "$sb\watch2.err" -Raw -ErrorAction SilentlyContinue) + (Get-Content $wlog2 -Raw -ErrorAction SilentlyContinue)
+Check "watcher startup names the group" ($wout2 -match 'groups FSC') $wout2
+
+# 17. projectors: PBs stored inside a projector's projection (a printed missile) are found, listed with their location,
+#     pushed with the live PB, cleaned, set up, and nested projections work; the rest of the file stays as it was
+if (Test-Path "$realBp\$ProjSource\bp.sbc") {
+  function StripPbs($file) {
+    $d = New-Object Xml.XmlDocument; $d.PreserveWhitespace = $true; $d.Load($file)
+    $n2 = New-Object Xml.XmlNamespaceManager $d.NameTable; $n2.AddNamespace('xsi', $XSI)
+    foreach ($p in @($d.SelectNodes("//*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $n2))) { $p.RemoveAll() }
+    $d.OuterXml
+  }
+  $pdir = "$sb\bp\TEST-FS-Proj"; Copy-Item "$realBp\$ProjSource" $pdir -Recurse
+  $pf = "$pdir\bp.sbc"
+  if (IsGzip $pf) { Write-Host "SKIP  projector tests: $ProjSource is gzip" -ForegroundColor Yellow } else {
+  $pcd = "[Params]`nMax Speed=1`n`n[Keep Me]`nA=1`n"
+  $pr = NsDoc $pf; $pdoc = $pr[0]; $pns = $pr[1]
+  $ppbs = @($pdoc.SelectNodes("//*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']", $pns))
+  foreach ($p in $ppbs) { $v = $p.SelectSingleNode(".//item[Key='$CdKey']/Value"); if ($v) { $v.InnerText = $pcd } }
+  $projName = $pdoc.SelectSingleNode("//*[@xsi:type='MyObjectBuilder_Projector'][ProjectedGrids//*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']]", $pns).CustomName
+  SaveNoNl $pdoc $pf
+  $pBefore = StripPbs $pf
+  $inProj = @($ppbs | Where-Object { $_.SelectSingleNode('ancestor::ProjectedGrids') -ne $null }).Count
+  Check "projector test blueprint: one PB live and one inside the projection" ($ppbs.Count -eq 2 -and $inProj -eq 1) "pbs=$($ppbs.Count) projected=$inProj"
+  $r = Run $x @('list', '--blueprint', 'TEST-FS-Proj')
+  Check "list shows the projected PB with its location (Projector > grid)" ($r.Code -eq 0 -and $r.Out -match '2 programmable block' -and $r.Out -match [regex]::Escape("in: Projector `"$projName`" > grid ") -and $r.Out -match '(?m)#1 .* grid: ') $r.Out
+  $r = Run $x @('list', '--name', 'TEST-FS-Proj', '--detail')
+  Check "index lists the projected PB with its location" ($r.Out -match [regex]::Escape("[in Projector `"$projName`" > grid ")) $r.Out
+  $live = [array]::IndexOf(@((Pbs $pf) | ForEach-Object { $_.SelectSingleNode('ancestor::ProjectedGrids') -eq $null }), $true)
+  $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-Proj', '--pick', "#$live", '--clear-customdata')
+  $pp = Pbs $pf; $pcv = CdValues $pf
+  Check "push to the live PB -> exit 0 and the result names the projected copy" ($r.Code -eq 0 -and $r.Out -match [regex]::Escape("in Projector `"$projName`"")) $r.Out
+  Check "live PB and its projected copy both run the FS script" (@($pp | Where-Object { (Norm $_.Program).StartsWith('// FS') }).Count -eq 2)
+  Check "live PB and its projected copy are both tagged [FS]" (@($pp | Where-Object { $_.CustomName -like '*[FS]*' }).Count -eq 2)
+  Check "--clear-customdata removed [Params] from the projected copy too, other sections kept exactly" ($pcv[0] -ceq "[Keep Me]`nA=1`n" -and $pcv[1] -ceq "[Keep Me]`nA=1`n") "got: $($pcv -join ' | ')"
+  Check "everything outside the PBs is unchanged after the push" ((StripPbs $pf) -ceq $pBefore)
+  Check "the projector block's own Custom Data is not confused with the PB inside its projection" ($r.Out -notmatch [regex]::Escape("'$projName': removed")) $r.Out
+  $h0 = Hash $pf
+  $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-Proj')
+  Check "second push (1 live + 1 projected tagged) needs no choice -> exit 0, both updated" ($r.Code -eq 0 -and $r.Out -notmatch 'choose' -and @((Pbs $pf) | Where-Object { (Norm $_.Program).StartsWith('// FS') }).Count -eq 2) $r.Out
+  $r = Run $x @('check-setup', 'TEST-FS-Proj', '--setup', 'ProjLive')
+  Check "check-setup counts only built blocks by default (projected PB not counted) -> exit 2" ($r.Code -eq 2 -and $r.Out -match 'only 1 of 2') $r.Out
+  $r = Run $x @('apply-setup', 'TEST-FS-Proj', '--setup', 'Proj')
+  $pcv = CdValues $pf
+  Check "apply-setup (inProjection block count ok) writes [Params] into the live PB and the projected copy" ($r.Code -eq 0 -and $pcv[0] -match '\[Params\]\nProj=1' -and $pcv[1] -match '\[Params\]\nProj=1') ($r.Out + ($pcv -join ' | '))
+  Check "everything outside the PBs is still unchanged after apply-setup" ((StripPbs $pf) -ceq $pBefore)
+
+  # nested: a projector inside the projected grid that projects the same grid again
+  $ndir = "$sb\bp\TEST-FS-ProjNest"; Copy-Item "$realBp\$ProjSource" $ndir -Recurse
+  $nf = "$ndir\bp.sbc"; $nr = NsDoc $nf; $ndoc = $nr[0]; $nns = $nr[1]
+  $pj = $ndoc.SelectSingleNode("//*[@xsi:type='MyObjectBuilder_Projector'][ProjectedGrids//*[@xsi:type='MyObjectBuilder_MyProgrammableBlock']]", $nns)
+  $inner = $pj.SelectSingleNode('ProjectedGrids/*/CubeBlocks')
+  $clone = $pj.CloneNode($true); $clone.SelectSingleNode('CustomName').InnerText = 'Inner Printer'
+  $inner.AppendChild($clone) | Out-Null
+  SaveNoNl $ndoc $nf
+  $nBefore = StripPbs $nf
+  $r = Run $x @('list', '--blueprint', 'TEST-FS-ProjNest')
+  Check "nested projection: 3 PBs, the deepest listed as Projector > grid > Projector > grid" ($r.Code -eq 0 -and $r.Out -match '3 programmable block' -and $r.Out -match [regex]::Escape("Projector `"$projName`" > grid ") -and $r.Out -match [regex]::Escape(' > Projector "Inner Printer" > grid ')) $r.Out
+  $nlive = [array]::IndexOf(@((Pbs $nf) | ForEach-Object { $_.SelectSingleNode('ancestor::ProjectedGrids') -eq $null }), $true)
+  $r = Run $x @('push', 'FS', '--blueprint', 'TEST-FS-ProjNest', '--pick', "#$nlive")
+  Check "nested projection: push to the live PB updates all 3 copies" ($r.Code -eq 0 -and @((Pbs $nf) | Where-Object { (Norm $_.Program).StartsWith('// FS') }).Count -eq 3) $r.Out
+  Check "nested projection: everything outside the PBs unchanged" ((StripPbs $nf) -ceq $nBefore)
+  }
+} else { Write-Host "SKIP  projector tests: $ProjSource not found" -ForegroundColor Yellow }
+
 # ---------------- real blueprint folder (copy only) ----------------
 $realName = 'TEST-FS-SetestSelftest'
 $realDir = "$realBp\$realName"
 if (Test-Path $realDir) { throw "$realDir already exists; not touching it" }
 Copy-Item "$realBp\$Source" $realDir -Recurse
 $srcHash = Hash "$realBp\$Source\bp.sbc"
+$srcHadSc = Test-Path "$realBp\$Source\setest-bp.json"
 $r = Run $Exe @('push', 'FS', '--blueprint', $realName, '--pick', '#0', '--clear-customdata')
 Check "real folder: push to the copy (real settings + real FS manifest) -> exit 0" ($r.Code -eq 0) $r.Out
 $pb = (Pbs "$realDir\bp.sbc")[0]
@@ -539,6 +860,9 @@ $realBk = "$env:APPDATA\SpaceEngineers\Blueprints\_setest-backup\$realName"
 Check "real folder: backup exists" (Test-Path $realBk)
 Check "real folder: bp.sbcB5 deleted" (-not (Test-Path "$realDir\bp.sbcB5"))
 Check "real folder: source blueprint untouched" ((Hash "$realBp\$Source\bp.sbc") -eq $srcHash)
+$rsc = Get-Content "$realDir\setest-bp.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+Check "real folder: push wrote a sidecar with this FS commit" ($null -ne $rsc -and $rsc.lastPushed.FS.sha -eq $sha)
+Check "real folder: source blueprint got no sidecar" (-not (Test-Path "$realBp\$Source\setest-bp.json") -or $srcHadSc)
 if (-not $KeepRealCopy) {
   Remove-Item $realDir -Recurse -Force
   Remove-Item $realBk -Recurse -Force

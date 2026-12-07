@@ -22,6 +22,9 @@ namespace SETest.Core
         /// <summary>Code from a "// FS 45adcf1 main" stamp, or null if the script has no stamp.</summary>
         [DataMember(Order = 2, EmitDefaultValue = false)] public string Code;
         [DataMember(Order = 3, EmitDefaultValue = false)] public string Sha;
+        /// <summary>Set for a PB inside a projector's projection: 'Projector "X" > grid Y'.</summary>
+        [DataMember(Order = 4, EmitDefaultValue = false)] public string Projection;
+        public bool Projected { get { return Projection != null; } }
         public string Stamp { get { return Code == null ? null : Code + " " + Sha; } }
     }
 
@@ -40,6 +43,22 @@ namespace SETest.Core
         [DataMember(Order = 9)] public int Blocks;
         [DataMember(Order = 10)] public List<BpPb> Pbs;
         [DataMember(Order = 11, EmitDefaultValue = false)] public string Error;
+        /// <summary>Last setest-bp.json content seen in the folder. Kept when the file disappears so it can be restored.</summary>
+        [DataMember(Order = 12, EmitDefaultValue = false)] public string SidecarJson;
+        [DataMember(Order = 13, EmitDefaultValue = false)] public long SidecarTicks;
+        /// <summary>The folder had a sidecar before and does not now (for example the game re-saved the blueprint).</summary>
+        [DataMember(Order = 14, EmitDefaultValue = false)] public bool SidecarMissing;
+
+        // filled on every refresh from the sidecar (or the name when there is none); not cached
+        public bool HasSidecar;
+        public string SidecarError;
+        public string Family;
+        public bool FamilyFromSidecar;
+        public bool Canonical;
+        public string Version, Source, Notes;
+        public List<string> Tags = new List<string>();
+        public List<string> SidecarScripts = new List<string>();
+        public Sidecar Sidecar;
 
         public DateTime Created { get { return new DateTime(CreatedTicks, DateTimeKind.Utc).ToLocalTime(); } }
         public DateTime Changed { get { return new DateTime(SbcTicks, DateTimeKind.Utc).ToLocalTime(); } }
@@ -62,7 +81,14 @@ namespace SETest.Core
             return s;
         }
 
-        public BpEntry Clone() { return (BpEntry)MemberwiseClone(); }
+        public BpEntry Clone()
+        {
+            var c = (BpEntry)MemberwiseClone();
+            c.Tags = new List<string>(Tags ?? new List<string>()); c.SidecarScripts = new List<string>(SidecarScripts ?? new List<string>());
+            return c;
+        }
+
+        public string TagsText { get { return Tags == null ? "" : string.Join(", ", Tags); } }
     }
 
     [DataContract]
@@ -91,7 +117,7 @@ namespace SETest.Core
     /// </summary>
     public class BlueprintIndex
     {
-        const int FormatVersion = 1;
+        const int FormatVersion = 2; // 2: PBs inside projector projections are included
         readonly object _gate = new object();
         public string CachePath { get; private set; }
         public string Root { get; private set; }
@@ -203,6 +229,7 @@ namespace SETest.Core
                 catch (OperationCanceledException) { st.Cancelled = true; }
                 st.Reparsed = done; st.Errors = errors;
                 st.Removed = old.Keys.Count(k => !dirs.Contains(k, StringComparer.OrdinalIgnoreCase));
+                ReadSidecars(result.Values);
                 Publish(result);
                 Save();
             }
@@ -214,6 +241,72 @@ namespace SETest.Core
             LastStats = st;
             Log.Info("Blueprint index: " + st);
             return st;
+        }
+
+        public BpEntry Find(string dirOrName)
+        {
+            if (string.IsNullOrEmpty(dirOrName)) return null;
+            var d = dirOrName.TrimEnd('\\', '/');
+            return _entries.FirstOrDefault(e => string.Equals(e.Path, d, StringComparison.OrdinalIgnoreCase))
+                ?? _entries.FirstOrDefault(e => string.Equals(e.Name, d, StringComparison.OrdinalIgnoreCase));
+        }
+
+        /// <summary>Re-reads only the sidecars (cheap) after one was edited, then saves the cache.</summary>
+        public void UpdateSidecars()
+        {
+            var list = _entries.Select(e => e.Clone()).ToList();
+            ReadSidecars(list);
+            _entries = list.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            var u = Updated; if (u != null) u();
+            Save();
+        }
+
+        /// <summary>Sidecar fields for every entry; family from the sidecar, else from the folder names (strip _2, (3), - Copy, v2 ...).</summary>
+        public static void ReadSidecars(IEnumerable<BpEntry> entries)
+        {
+            var list = entries.ToList();
+            foreach (var e in list)
+            {
+                e.HasSidecar = false; e.SidecarError = null; e.Family = null; e.FamilyFromSidecar = false; e.Canonical = false;
+                e.Version = e.Source = e.Notes = null; e.Tags = new List<string>(); e.SidecarScripts = new List<string>(); e.Sidecar = null;
+                var p = Sidecar.PathIn(e.Path);
+                try
+                {
+                    if (File.Exists(p))
+                    {
+                        var json = File.ReadAllText(p);
+                        e.HasSidecar = true; e.SidecarMissing = false;
+                        if (json != e.SidecarJson) { e.SidecarJson = json; e.SidecarTicks = File.GetLastWriteTimeUtc(p).Ticks; }
+                        var sc = Sidecar.Parse(json);
+                        e.Sidecar = sc;
+                        if (!string.IsNullOrWhiteSpace(sc.Family)) { e.Family = sc.Family.Trim(); e.FamilyFromSidecar = true; }
+                        e.Canonical = sc.Canonical; e.Version = sc.Version; e.Source = sc.Source; e.Notes = sc.Notes;
+                        e.Tags = new List<string>(sc.Tags); e.SidecarScripts = new List<string>(sc.Scripts);
+                    }
+                    else if (!string.IsNullOrEmpty(e.SidecarJson)) e.SidecarMissing = true;
+                }
+                catch (Exception ex) { e.SidecarError = ex.Message; }
+            }
+            var guessed = FamilyName.Compute(list.Select(e => e.Name));
+            var byName = new Dictionary<string, BpEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in list) byName[e.Name] = e;
+            foreach (var e in list.Where(e => e.Family == null))
+            {
+                string f; f = guessed.TryGetValue(e.Name, out f) ? f : e.Name;
+                BpEntry root;
+                // the stripped name is a blueprint with its own sidecar family: join that family
+                if (byName.TryGetValue(f, out root) && root.FamilyFromSidecar) f = root.Family;
+                e.Family = f;
+            }
+        }
+
+        /// <summary>Forget a missing sidecar (stop offering to restore it).</summary>
+        public void ForgetSidecar(string dir)
+        {
+            var e = Find(dir);
+            if (e == null) return;
+            e.SidecarJson = null; e.SidecarMissing = false; e.SidecarTicks = 0;
+            Save();
         }
 
         void Publish(ConcurrentDictionary<string, BpEntry> result)
@@ -250,36 +343,46 @@ namespace SETest.Core
                     var rs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false, IgnoreWhitespace = true, IgnoreComments = true };
                     using (var r = XmlReader.Create(src, rs))
                     {
-                        int blocksDepth = -1;
-                        r.Read();
-                        while (!r.EOF)
-                        {
-                            if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "CubeBlocks") { blocksDepth = -1; r.Read(); continue; }
-                            if (r.NodeType != XmlNodeType.Element) { r.Read(); continue; }
-                            var name = r.LocalName;
-                            if (name == "CubeGrid") { e.Grids++; r.Read(); continue; }
-                            if (name == "GridSizeEnum")
-                            {
-                                var v = r.ReadElementContentAsString();
-                                if (v == "Small") small = true; else if (v == "Large") large = true;
-                                continue;
-                            }
-                            if (name == "CubeBlocks") { blocksDepth = r.IsEmptyElement ? -1 : r.Depth; r.Read(); continue; }
-                            if (blocksDepth >= 0 && r.Depth == blocksDepth + 1)
-                            {
-                                e.Blocks++;
-                                var type = r.GetAttribute("type", BlueprintFile.XsiNs) ?? "";
-                                if (type == "MyObjectBuilder_MyProgrammableBlock" && !r.IsEmptyElement) { e.Pbs.Add(ReadPb(r)); continue; }
-                                r.Skip(); continue;
-                            }
-                            r.Read();
-                        }
+                        var v = new IndexVisitor { E = e };
+                        BlueprintWalk.Walk(r, v);
+                        foreach (var kv in v.Where) kv.Key.Projection = kv.Value.Label;
+                        small = v.Small; large = v.Large;
                     }
                 }
                 e.GridSize = small && large ? "Mixed" : small ? "Small" : large ? "Large" : "";
             }
             catch (Exception ex) { e.Error = ex.Message; e.Pbs = new List<BpPb>(); }
             return e;
+        }
+
+        class IndexVisitor : BlueprintVisitor
+        {
+            public BpEntry E;
+            public bool Small, Large;
+            public List<KeyValuePair<BpPb, GridCtx>> Where = new List<KeyValuePair<BpPb, GridCtx>>();
+            public override void GridStart(GridCtx g) { if (!g.Projected) E.Grids++; }
+            public override bool GridField(GridCtx g, XmlReader r)
+            {
+                if (r.LocalName != "GridSizeEnum") return false;
+                var val = r.ReadElementContentAsString();
+                if (!g.Projected) { if (val == "Small") Small = true; else if (val == "Large") Large = true; }
+                return true;
+            }
+            public override void ProjectorBlock(GridCtx g, string t, string st, string n, int x, int y, int z) { if (!g.Projected) E.Blocks++; }
+            public override void Block(GridCtx g, XmlReader r, string type)
+            {
+                if (!g.Projected) E.Blocks++;
+                if (type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock"))
+                {
+                    BpPb pb;
+                    if (r.IsEmptyElement) { pb = new BpPb { Name = "Programmable Block" }; r.Read(); }
+                    else pb = ReadPb(r);
+                    E.Pbs.Add(pb);
+                    if (g.Projected) Where.Add(new KeyValuePair<BpPb, GridCtx>(pb, g));
+                    return;
+                }
+                r.Skip();
+            }
         }
 
         static BpPb ReadPb(XmlReader r)

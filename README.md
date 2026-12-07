@@ -78,9 +78,22 @@ setest project add <folder> [--create [--code X] [--name N] [--pb-tag T] [--depl
 setest project remove <code>
 setest roundtrip [--blueprint NAME | --all]     read-only formatting check
 setest config                                   settings path and the open projects
+
+setest group list | add <code> --name N --members MS,MG,TC [--notes T] [--recipe FILE] [--replace] | remove <code>
+setest push <group> [--blueprint NAME] [--again] [--force] [--clear-customdata]
+setest sidecar show|missing|restore|forget <blueprint>
+setest sidecar set <blueprint> [--family F] [--version V] [--canonical true|false] [--add-tag T] [--remove-tag T]
+                   [--scripts FS,MS] [--notes TEXT] [--tested FS=true|false|null]
+setest family list [--name TEXT] [--multi] | show <family> | canonical <blueprint> | tag <family> --add-tag T|--remove-tag T
+setest family keep-newest <family> [--yes] | keep <family> --keep NAME[,NAME] [--yes]
+setest family delete-older <family> --before 2026-11-01 | --older-than 30d [--yes]
+setest deleted list | restore <name> | purge [--yes]
+setest check-setup <blueprint> [--code FS | --group MSL] [--setup NAME]
+setest apply-setup <blueprint> [--code FS | --group MSL] [--setup NAME] [--tag FS=#3] [--replace-customdata] [--dry-run]
+setest list ... [--family F] [--tag T]           table filters on sidecar family and tags
 ```
 
-Exit codes: `0` ok, `1` error, `2` needs a decision (`--pick`, `--all` or `--force`), `3` no blueprints matched.
+Exit codes: `0` ok, `1` error, `2` needs a decision (`--pick`, `--all` or `--force`), a plan waiting for `--yes`, or a setup with required items missing, `3` no blueprints matched.
 
 ### Test blueprints and tags
 
@@ -88,7 +101,59 @@ Exit codes: `0` ok, `1` error, `2` needs a decision (`--pick`, `--all` or `--for
 - In a blueprint, the programmable block whose name contains the project's `pbTag` (for example `PB [FS]`) gets the script.
 - If no block has the tag, the window shows a picker with each block's name, grid and current script stamp. Shift-click a range, Ctrl-click to add or remove, Ctrl+A for all. Each chosen block gets ` <pbTag>` added to its name (once) and is found automatically from then on. The CLI lists the blocks and exits with code 2 unless `--pick` is given (`--pick #0,#2` or `--pick #0 --pick #2`).
 - If any chosen block already holds another script's stamp (`// CS ...`), you're asked once, with every such block listed (`--force` on the CLI).
-- If several blocks carry the tag, you're asked whether to push to all of them or to choose some (`--all` or `--pick` on the CLI).
+- If several blocks carry the tag, you're asked whether to push to all of them or to choose some (`--all` or `--pick` on the CLI). Copies inside projector projections don't count here (see "Projectors").
+
+### Projectors
+
+A projector block stores whole grids in the blueprint (`Projector > ProjectedGrids > MyObjectBuilder_CubeGrid`, older files `ProjectedGrid`), and a projected grid can hold another projector. Programmable blocks in those grids are real PBs as far as SETest is concerned: the missile a MotherShip prints carries its own PB, and it must run the same MissileGuidance build as the live missile.
+
+- Every reader (push, the picker, `list`, the blueprint index, check/apply setup, the watcher) walks projections recursively, in file order, so PB numbers (`#0`, `#1`, ...) are the same everywhere. A projected PB is shown with its location, for example `in: Projector "Missile Bay" > grid H2 Missile`; nested ones chain (`Projector "A" > grid X > Projector "B" > grid Y`).
+- Pushing to a tag updates every PB carrying it, live and projected. Projected copies never trigger the "several blocks are tagged" question; only two or more live tagged PBs do.
+- When you pick a live PB (picker or `--pick`), projected PBs with the same name (the projector's copy of it) are tagged and pushed with it. The result lists them as `... (in Projector "X" > grid Y)`.
+- `--clear-customdata` cleans projected PBs too. A projector's own Custom Data is read only from its own `ComponentContainer`, never from the blocks inside its projection.
+- Grids and blocks counts in the index, and `blocks` / `grids` / `groups` items in a recipe, count only built grids. Add `"inProjection": true` to a recipe item to also look inside projections. `pbTags` and `customData` items do reach projected PBs that carry the tag.
+- Untouched parts of the file stay byte for byte (the self-test strips the PBs and compares the rest before and after push and apply).
+
+### Groups
+
+A group is a set of scripts tested together, for example `MSL` = MotherShip + MissileGuidance + TargetControl. Groups live in `settings.json` (`Groups`), with a code (1 to 6 letters or digits, not a project code), a name, at least two members, notes and an optional group `recipe.json`. Add them with **Add group…** in the sidebar (right-click to edit or remove) or `setest group add`.
+
+- `setest push MSL` (or the group page's Push) pushes each member into every `TEST-MSL-*` blueprint and into the members' own `TEST-<code>-*` blueprints, each to the PBs carrying its own tag. A member with no tagged PB in a blueprint is skipped (tag one with Apply setup); a member whose tagged PBs already hold this clean commit is reported current (`--again` pushes anyway). Overwriting another script still asks.
+- The watcher covers groups: when MG's deploy changes, it is pushed into the `TEST-MSL-*` blueprints too (only into PBs tagged `[MG]`).
+- **Make test copy** lists groups next to projects (`setest copy <src> --code MSL --setup Launch`).
+
+### Blueprint sidecar (`setest-bp.json`)
+
+Each blueprint SETest copies or pushes to gets a small `setest-bp.json` next to `bp.sbc`: family, version, canonical flag, scripts, tags, source (the blueprint it was copied from), notes, and the last push per script (sha, branch, dirty, time, tested yes/no/unknown; a new push resets tested). Edit it with **Edit sidecar…** (push page, blueprint picker) or `setest sidecar set`. The old file is backed up to `BackupDir\<blueprint>\setest-bp-<stamp>.json` on every change.
+
+The game may drop unknown files when it re-saves a blueprint (Ctrl+B). SETest keeps a copy of every sidecar in `bpindex.json`; when one disappears, the top bar shows "N missing sidecar(s)" and **Restore** writes it back from the index, or from the newest backup (`setest sidecar missing` / `restore` / `forget`). Without a sidecar, family and version fall back to name rules.
+
+### Families, keep / delete, and deleted backups
+
+A family is every version of one blueprint: the sidecar's `family`, else a name rule (`Ship_2`, `Ship (3)`, `Ship - Copy`, `Ship v2`, `Ship_2_1` all belong to `Ship`). **Blueprints & families…** (top bar) shows them grouped, newest first, with a ★ on the canonical one; "2+ versions only" hides single blueprints. Actions: **Keep newest**, **Keep selected as canonical**, **Delete older…**, **Edit sidecar…**, **Restore sidecar** (CLI: `setest family ...`).
+
+Deleting never removes a folder without a checked backup: each folder is zipped to `BackupDir\_deleted\` (the default BackupDir is `%APPDATA%\SpaceEngineers\Blueprints\_setest-backup`), the zip is verified, recorded in `_deleted\deleted.json` with an expiry, and only then removed. The confirm step lists every folder, its size and the zip size estimate. Zips are kept `DeletedBackupDays` days (default 30) and purged when the window opens (or `setest deleted purge --yes`). `setest deleted restore <name>` brings one back. Canonical blueprints, blueprints another sidecar names as its source, and the last version of a family are never deleted. On the CLI, `keep-newest`, `keep` and `delete-older` only print the plan (exit 2) unless `--yes` is given.
+
+### Recipes (`recipe.json`): Check setup / Apply setup
+
+A project can keep a `recipe.json` next to its `setest.json` (it may stay untracked: an untracked `recipe.json` doesn't make the stamp `+dirty`). It describes, per setup name, what a `TEST-<code>-<setup>` blueprint needs:
+
+```json
+{ "code": "FS", "setups": { "DockShip": {
+    "description": "large ship with a forward connector",
+    "grids":  [ { "name": "Test Station", "static": true } ],
+    "blocks": [ { "type": "Connector", "name": "Ship Connector" }, { "type": "Cockpit", "required": false },
+                { "type": "PB", "count": 2, "inProjection": true } ],
+    "groups": [ { "name": "Thrusters", "minBlocks": 4 } ],
+    "pbTags": [ { "pbName": "PB [FS]" } ],
+    "customData": [ { "section": "Params", "text": "Max Speed=100" } ],
+    "absentSections": [ { "section": "GPS Library" } ],
+    "sidecar": { "family": "TEST-FS-DockShip", "tags": [ "dock-gps" ] } } } }
+```
+
+Block items match on `type` (aliases such as PB, LCD, Connector, Timer, Battery), `subtype`, `name`, `nameContains`, `tag`, `group`, `grid` and `count`. Items are required unless `"required": false`. The setup is picked by name from the blueprint name (`TEST-FS-DockShip` → `DockShip`), else `default`, else the only setup. A group uses its own recipe file, or merges its members' setups of the same name.
+
+**Check setup…** (push page or right-click) and `setest check-setup` are read-only: each item is OK, MISSING, or WRITE (Apply can fix it). **Apply setup** never creates blocks. It makes one backup, then tags PBs (by `pbName`, `--tag FS=#3`, or the picker), adds missing Custom Data sections or missing keys (`--replace-customdata` replaces whole sections), creating the Custom Data storage when a block has none, updates the sidecar, re-checks, and restores the backup if the check fails. Custom Data items may only name sections the project owns in `setest.json`.
 
 ### Blueprint index and the "Other blueprint…" picker
 
@@ -113,7 +178,7 @@ Everything is logged to `setest.log` next to the exe and to the window's log pan
 
 ### Watcher
 
-`setest watch`, or the **Watcher** toggle in the window, watches the MDK deploy folder (and any full-path deploy a manifest names). When a project's `script.cs` changes and settles, it pushes the script to every `TEST-<code>-*` blueprint that already has a tagged block. It never asks questions: untagged blueprints and blocks that hold another script are skipped and logged.
+`setest watch`, or the **Watcher** toggle in the window, watches the MDK deploy folder (and any full-path deploy a manifest names). When a project's `script.cs` changes and settles, it pushes the script to every `TEST-<code>-*` blueprint that already has a tagged block. It never asks questions: untagged blueprints and blocks that hold another script are skipped and logged. It also pushes into the `TEST-<group>-*` blueprints of every group the project belongs to, and into tagged PBs inside projector projections.
 
 ## Self-test
 
@@ -121,10 +186,10 @@ Everything is logged to `setest.log` next to the exe and to the window's log pan
 powershell -ExecutionPolicy Bypass -File tools\selftest.ps1
 ```
 
-This runs in a sandbox under `%TEMP%\setest-selftest` with its own settings and project manifests, plus one copy of a small real blueprint named `TEST-FS-SetestSelftest`. Both are removed afterwards (the sandbox is kept for inspection). No real blueprint or manifest is edited.
+This runs in a sandbox under `%TEMP%\setest-selftest` with its own settings and project manifests, plus one copy of a small real blueprint named `TEST-FS-SetestSelftest`. The groups, sidecar, families, recipes, watcher-with-group and projector sections use sandbox copies of real blueprints (`-ProjSource`, default `H2 Missile_1`, provides a projector holding a PB; a nested projection is built from it). Both are removed afterwards (the sandbox is kept for inspection). No real blueprint or manifest is edited.
 
 ## Layout
 
-- `src\SETest.Core`: settings, manifests, git stamp, blueprint XML, INI sections, push, watcher. Shared by both front ends.
-- `src\SETest`: `Program.cs` (window or CLI), `Cli.cs`, `MainForm.cs`, `Dialogs.cs`, `Theme.cs`.
+- `src\SETest.Core`: settings, manifests, git stamp, blueprint XML (`Blueprint.cs`, streaming readers `BlueprintInfo.cs`, `BlueprintIndex.cs`, `BlueprintScan.cs` on the shared projector-aware walker `BlueprintWalk.cs`), INI sections, push (`Pusher.cs`, `PusherGroups.cs`), watcher, `Groups.cs`, `Sidecar.cs`, `Families.cs`, `Recipe.cs`. Shared by both front ends.
+- `src\SETest`: `Program.cs` (window or CLI), `Cli.cs` + `CliMore.cs`, `MainForm.cs` + `MainFormMore.cs`, `Dialogs.cs` + `DialogsMore.cs`, `Theme.cs`.
 - `tools\publish.ps1`, `tools\selftest.ps1`.

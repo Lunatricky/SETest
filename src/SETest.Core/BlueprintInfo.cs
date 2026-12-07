@@ -15,6 +15,8 @@ namespace SETest.Core
         public int Index;
         public string Name, Grid, FirstLine;
         public bool HasCustomName;
+        /// <summary>Inside a projector's projection (Grid then reads 'Projector "X" > grid Y').</summary>
+        public bool Projected;
         public string CustomData;
         public string StampCode, StampSha, StampText, ScriptSummary;
 
@@ -24,7 +26,7 @@ namespace SETest.Core
         {
             return new PbInfo
             {
-                Index = b.Index, Name = b.DisplayName, Grid = b.Grid, FirstLine = b.FirstLine,
+                Index = b.Index, Name = b.DisplayName, Grid = b.Grid, Projected = b.Projected, FirstLine = b.FirstLine,
                 HasCustomName = b.HasCustomName, CustomData = b.CustomData,
                 StampCode = b.StampCode, StampSha = b.StampSha, StampText = b.StampText, ScriptSummary = b.ScriptSummary,
             };
@@ -104,60 +106,41 @@ namespace SETest.Core
                     var rs = new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false, IgnoreWhitespace = true, IgnoreComments = true };
                     using (var r = XmlReader.Create(src, rs))
                     {
-                        int blocksDepth = -1;
-                        int gridDepth = -1;
-                        int pbsAtGridStart = 0;
-                        string gridName = "(unnamed grid)";
-                        r.Read();
-                        while (!r.EOF)
-                        {
-                            if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "CubeBlocks") { blocksDepth = -1; r.Read(); continue; }
-                            if (r.NodeType == XmlNodeType.EndElement && r.LocalName == "CubeGrid") { gridDepth = -1; r.Read(); continue; }
-                            if (r.NodeType != XmlNodeType.Element) { r.Read(); continue; }
-                            var name = r.LocalName;
-                            if (name == "CubeGrid")
-                            {
-                                info.Grids++;
-                                gridName = "(unnamed grid)";
-                                gridDepth = r.Depth;
-                                pbsAtGridStart = info.Pbs.Count;
-                                r.Read(); continue;
-                            }
-                            // Keen puts DisplayName after CubeBlocks; assign it to PBs already collected on this grid.
-                            if (name == "DisplayName" && gridDepth >= 0 && r.Depth == gridDepth + 1)
-                            {
-                                var v = r.ReadElementContentAsString();
-                                if (!string.IsNullOrEmpty(v))
-                                {
-                                    gridName = v;
-                                    for (int i = pbsAtGridStart; i < info.Pbs.Count; i++)
-                                        info.Pbs[i].Grid = gridName;
-                                }
-                                continue;
-                            }
-                            if (name == "CubeBlocks") { blocksDepth = r.IsEmptyElement ? -1 : r.Depth; r.Read(); continue; }
-                            if (blocksDepth >= 0 && r.Depth == blocksDepth + 1)
-                            {
-                                info.Blocks++;
-                                var type = r.GetAttribute("type", XsiNs) ?? "";
-                                if (type == "MyObjectBuilder_MyProgrammableBlock" && !r.IsEmptyElement)
-                                {
-                                    var pb = ReadPbInfo(r, gridName, info.Pbs.Count);
-                                    pb.Finish();
-                                    info.Pbs.Add(pb);
-                                    continue;
-                                }
-                                r.Skip(); continue;
-                            }
-                            if (name != "Definitions" && name != "ShipBlueprints" && name != "ShipBlueprint" && name != "CubeGrids")
-                            { r.Skip(); continue; }
-                            r.Read();
-                        }
+                        var v = new InfoVisitor { Info = info };
+                        BlueprintWalk.Walk(r, v);
+                        foreach (var kv in v.Where) kv.Key.Grid = kv.Value.Label; // grid names come after CubeBlocks
                     }
                 }
             }
             catch (Exception ex) { info.Error = ex.Message; }
             return info;
+        }
+
+        class InfoVisitor : BlueprintVisitor
+        {
+            public BlueprintInfo Info;
+            public List<KeyValuePair<PbInfo, GridCtx>> Where = new List<KeyValuePair<PbInfo, GridCtx>>();
+            public override void GridStart(GridCtx g) { if (!g.Projected) Info.Grids++; }
+            public override void ProjectorBlock(GridCtx g, string t, string st, string n, int x, int y, int z) { if (!g.Projected) Info.Blocks++; }
+            public override void Block(GridCtx g, XmlReader r, string type)
+            {
+                if (!g.Projected) Info.Blocks++;
+                if ((type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock")) && !r.IsEmptyElement)
+                {
+                    var pb = ReadPbInfo(r, g.Name, Info.Pbs.Count);
+                    pb.Projected = g.Projected;
+                    pb.Finish();
+                    Info.Pbs.Add(pb);
+                    Where.Add(new KeyValuePair<PbInfo, GridCtx>(pb, g));
+                    return;
+                }
+                if ((type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock")))
+                {
+                    var pb = new PbInfo { Index = Info.Pbs.Count, Projected = g.Projected, CustomData = "" };
+                    pb.Finish(); Info.Pbs.Add(pb); Where.Add(new KeyValuePair<PbInfo, GridCtx>(pb, g));
+                }
+                r.Skip();
+            }
         }
 
         static PbInfo ReadPbInfo(XmlReader r, string grid, int index)

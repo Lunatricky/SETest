@@ -251,11 +251,13 @@ namespace SETest.Core
         public CopyResult CopyToTest(string sourceNameOrPath, string code, string setup, bool force)
         {
             var def = S.Find(code);
-            if (def == null) throw new ArgumentException("Unknown script code '" + code + "'. Open projects: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + ".");
+            var grp = def == null ? S.FindGroup(code) : null;
+            if (def == null && grp == null) throw new ArgumentException("Unknown script or group code '" + code + "'. Open projects: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + (S.Groups.Count > 0 ? "; groups: " + string.Join(", ", S.Groups.Select(g => g.CodeU)) : "") + ".");
+            var targetCode = def != null ? def.Code : grp.CodeU;
             setup = (setup ?? "").Trim();
             if (!BlueprintCopy.ValidSetupName(setup)) throw new ArgumentException("Setup name must be letters, digits and dashes only (for example DockShip or Hangar-Bay-2).");
             var src = ResolveBlueprintDir(sourceNameOrPath);
-            var destName = BlueprintCopy.DestName(S.TestPrefix, def.Code, setup);
+            var destName = BlueprintCopy.DestName(S.TestPrefix, targetCode, setup);
             var dest = Path.Combine(BlueprintsDir, destName);
             if (string.Equals(src, dest, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Source and destination are the same folder (" + destName + ").");
             if (Directory.Exists(dest) && File.Exists(Path.Combine(dest, "bp.sbc")) && !force) throw new CopyExistsException(dest);
@@ -293,6 +295,18 @@ namespace SETest.Core
                 if (File.Exists(Path.Combine(dest, "bp.sbcB5"))) throw new IOException("verify failed: bp.sbcB5 was copied");
                 var raw = File.ReadAllBytes(destSbc);
                 bool gzip = raw.Length > 2 && raw[0] == 0x1F && raw[1] == 0x8B;
+
+                // sidecar for the copy: same family as the source, scripts = the project (or the group's members), source = where it came from
+                string scErr;
+                var srcSc = Sidecar.TryLoad(src, out scErr);
+                var srcName = Path.GetFileName(src.TrimEnd('\\', '/'));
+                var scripts = def != null ? new List<string> { def.Code } : grp.Members.Select(m => m.Trim().ToUpperInvariant()).ToList();
+                var family = srcSc != null && !string.IsNullOrWhiteSpace(srcSc.Family) ? srcSc.Family : FamilyName.Guess(srcName);
+                var sc = Sidecar.New(destName, family, scripts, srcName);
+                if (srcSc != null) foreach (var t in srcSc.Tags) sc.AddTag(t);
+                var scPath = Sidecar.PathIn(dest);
+                if (File.Exists(scPath)) File.Delete(scPath); // the source's sidecar came along with the folder copy
+                sc.Save(dest, null);
 
                 var r = new CopyResult { SourceDir = src, DestDir = dest, DestName = destName, BackupDir = backup, Overwrote = backup != null, Gzip = gzip, Subtype = got };
                 Log.Info(r.ToString() + "  source hash ok (" + before.Count + " files unchanged)");

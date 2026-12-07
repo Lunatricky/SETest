@@ -9,7 +9,7 @@ using SETest.Core;
 namespace SETest
 {
     /// <summary>Command line front end. Exit codes: 0 ok, 1 error, 2 needs a decision (--pick / --all / --force), 3 nothing to push to.</summary>
-    static class Cli
+    static partial class Cli
     {
         const string Usage = @"SETest - Space Engineers script test runner
 
@@ -17,14 +17,15 @@ namespace SETest
   setest list [--code FS] [--blueprint NAME]
                                    TEST-* blueprints (or one) and their programmable blocks
   setest list --name TEXT [--since 2026-12-01|7d] [--sort name|created|changed|size|grids|blocks] [--reverse]
-              [--has-pb] [--tagged] [--detail] [--no-refresh]
+              [--has-pb] [--tagged] [--family F] [--tag T] [--detail] [--no-refresh]
                                    table of ALL blueprints (from the cached index): created, changed, size, grid size, grids, blocks, scripts
   setest index [--rebuild]         refresh the blueprint index (bpindex.json); only changed blueprints are re-parsed
   setest push <code> [--blueprint NAME] [--clear-customdata] [--wipe-all-customdata] [--all]
                      [--pick NAME|#INDEX[,...]] [--force] [--script FILE] [--dry-run]
                                    put the deployed script into TEST-<code>-* blueprints (or NAME)
   setest copy <source> --code FS --setup DockShip [--force]
-                                   copy a blueprint folder to TEST-<code>-<setup> (source is left unchanged)
+                                   copy a blueprint folder to TEST-<code>-<setup> (source is left unchanged;
+                                   the copy gets a setest-bp.json with the source's family)
   setest watch [--clear-customdata]
                                    push automatically after every MDK deploy (Ctrl+C to stop)
   setest project list              the open projects and what their setest.json says
@@ -64,12 +65,12 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 var t = list[i];
                 if (!t.StartsWith("--")) { a.Pos.Add(t); continue; }
-                if (ValueFlags.Contains(t))
+                if (ValueFlags.Contains(t) || MoreValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase))
                 {
                     if (i + 1 >= list.Count) throw new ArgumentException(t + " needs a value");
                     var v = list[++i];
                     string prev;
-                    if (t.Equals("--pick", StringComparison.OrdinalIgnoreCase) && a.Flags.TryGetValue(t, out prev) && !string.IsNullOrEmpty(prev))
+                    if (RepeatFlags.Contains(t, StringComparer.OrdinalIgnoreCase) && a.Flags.TryGetValue(t, out prev) && !string.IsNullOrEmpty(prev))
                         a.Flags[t] = prev + "," + v;
                     else a.Flags[t] = v;
                 }
@@ -107,7 +108,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 switch (argv[0].ToLowerInvariant())
                 {
-                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage); return 0;
+                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore); return 0;
                     case "config": return Config(s);
                     case "project": return ProjectCmd(s, a);
                     case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
@@ -116,7 +117,13 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                     case "copy": return CopyCmd(p, a);
                     case "watch": return Watch(s, p, a);
                     case "roundtrip": return RoundTrip(p, a);
-                    default: Console.Error.WriteLine("Unknown command '" + argv[0] + "'.\n\n" + Usage); return 1;
+                    default:
+                        {
+                            bool handled;
+                            var rc = MoreCommand(argv[0].ToLowerInvariant(), p, a, out handled);
+                            if (handled) return rc;
+                            Console.Error.WriteLine("Unknown command '" + argv[0] + "'.\n\n" + Usage + UsageMore); return 1;
+                        }
                 }
             }
             catch (Exception ex) { Log.Error(ex.Message); return 1; }
@@ -208,13 +215,13 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
         static void PrintBlocks(IEnumerable<PbInfo> blocks, string tag)
         {
             foreach (var pb in blocks)
-                Console.WriteLine(string.Format("    #{0,-3} {1,-40} grid: {2,-28} script: {3}{4}", pb.Index, "\"" + pb.Name + "\"", pb.Grid, pb.ScriptSummary,
+                Console.WriteLine(string.Format("    #{0,-3} {1,-40} {2,-34} script: {3}{4}", pb.Index, "\"" + pb.Name + "\"", (pb.Projected ? "in: " : "grid: ") + pb.Grid, pb.ScriptSummary,
                     tag != null && pb.HasTag(tag) ? "   <- tagged" : ""));
         }
 
         static bool IsTableMode(Args a)
         {
-            return a.Has("--name") || a.Has("--since") || a.Has("--sort") || a.Has("--all") || a.Has("--has-pb") || a.Has("--tagged") || a.Has("--reverse") || a.Has("--detail") || a.Has("--no-refresh");
+            return a.Has("--name") || a.Has("--family") || a.Has("--tag") || a.Has("--since") || a.Has("--sort") || a.Has("--all") || a.Has("--has-pb") || a.Has("--tagged") || a.Has("--reverse") || a.Has("--detail") || a.Has("--no-refresh");
         }
 
         static BlueprintIndex OpenIndex(Pusher p)
@@ -258,6 +265,8 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             var all = idx.Entries;
             var rows = all.Where(e => a.Get("--name") == null || e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0)
                           .Where(e => e.Changed >= since)
+                          .Where(e => a.Get("--family") == null || string.Equals(e.Family, a.Get("--family"), StringComparison.OrdinalIgnoreCase))
+                          .Where(e => a.Get("--tag") == null || CommaList(a.Get("--tag")).All(t => e.Tags.Contains(t, StringComparer.OrdinalIgnoreCase)))
                           .Select(e => { int t, u; var sc = e.ScriptsText(p.S.Projects, out t, out u); return new TRow { E = e, Scripts = sc, Tagged = t }; })
                           .Where(r => !(a.Has("--has-pb") || a.Has("--all")) || r.E.HasPb)
                           .Where(r => !a.Has("--tagged") || r.Tagged > 0).ToList();
@@ -281,7 +290,11 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 var nm = e.Name.Length > 44 ? e.Name.Substring(0, 43) + "…" : e.Name;
                 Console.WriteLine(string.Format("{0,-44} {1,-16} {2,-16} {3,9} {4,-6} {5,5} {6,7}  {7}", nm, e.Created.ToString("yyyy-MM-dd HH:mm"), e.Changed.ToString("yyyy-MM-dd HH:mm"),
                     BlueprintIndex.FormatBytes(e.FolderBytes), e.GridSize, e.Grids, e.Blocks, e.Error != null ? "ERROR " + e.Error : r.Scripts));
-                if (a.Has("--detail")) foreach (var pb in e.Pbs) Console.WriteLine("      PB \"" + pb.Name + "\"  " + (pb.Stamp ?? "(no stamp)"));
+                if (a.Has("--detail"))
+                {
+                    Console.WriteLine("      family " + e.Family + (e.Canonical ? " ★" : "") + (e.HasSidecar ? "  (sidecar" + (e.Version != null ? " " + e.Version : "") + ")" : e.SidecarMissing ? "  (SIDECAR MISSING: setest sidecar restore)" : "  (from name)") + (e.Tags.Count > 0 ? "  tags " + e.TagsText : ""));
+                    foreach (var pb in e.Pbs) Console.WriteLine("      PB \"" + pb.Name + "\"  " + (pb.Stamp ?? "(no stamp)") + (pb.Projected ? "  [in " + pb.Projection + "]" : ""));
+                }
             }
             Console.WriteLine(list.Count + " of " + all.Count + " blueprints");
             return 0;
@@ -430,6 +443,8 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
         static int Push(Pusher p, Args a)
         {
             if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: setest push <code> [options]. See setest help."); return 1; }
+            var grp = p.S.Find(a.Pos[0]) == null ? p.S.FindGroup(a.Pos[0]) : null;
+            if (grp != null) return PushGroupCmd(p, a, grp);
             var o = new PushOptions
             {
                 Code = a.Pos[0].ToUpperInvariant(),

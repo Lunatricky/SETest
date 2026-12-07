@@ -8,7 +8,7 @@ namespace SETest.Core
 {
     /// <summary>None: keep. Manifest: remove only the sections the script owns (setest.json). WipeAll: empty every block's Custom Data.</summary>
     public enum CustomDataMode { None, Manifest, WipeAll }
-    public enum PushStatus { Pushed, Skipped, NeedsDecision, Failed, DryRun }
+    public enum PushStatus { Pushed, Skipped, NeedsDecision, Failed, DryRun, Current }
 
     public class PushOptions
     {
@@ -23,16 +23,22 @@ namespace SETest.Core
         public bool Unattended;
         /// <summary>If set, push (and tag if needed) exactly these programmable-block indices, skipping the picker.</summary>
         public List<int> PickIndices;
+        /// <summary>Group push: skip a member whose tagged PBs already carry this exact clean commit.</summary>
+        public bool SkipCurrent;
     }
 
     public class PushResult
     {
         public string Blueprint;
+        /// <summary>Script code of this push (a group push gives one result per member and blueprint).</summary>
+        public string Code;
         public PushStatus Status;
         public string Message;
         public List<string> Blocks = new List<string>();
         public string BackupDir;
         public int CustomDataCleared;
+        /// <summary>PBs inside projector projections that were pushed along with the live ones.</summary>
+        public int ProjectedCopies;
         public override string ToString() { return Blueprint + ": " + Status + (string.IsNullOrEmpty(Message) ? "" : " - " + Message); }
     }
 
@@ -133,7 +139,7 @@ namespace SETest.Core
 
         public PushResult PushOne(string dir, PreparedScript ps, PushOptions o, IPushDecider d)
         {
-            var r = new PushResult { Blueprint = Path.GetFileName(dir.TrimEnd('\\')) };
+            var r = new PushResult { Blueprint = Path.GetFileName(dir.TrimEnd('\\')), Code = ps.Def.Code };
             var code = ps.Def.Code;
             string backup = null;
             bool written = false;
@@ -165,12 +171,19 @@ namespace SETest.Core
                         targets = d.PickUntagged(bp, tag);
                         if (targets == null || targets.Count == 0) { r.Status = o.Unattended ? PushStatus.Skipped : PushStatus.NeedsDecision; r.Message = "no block tagged " + tag + (o.Unattended ? " (open SETest or use --pick to choose one or more)" : "; pick one or more"); return Done(r, o); }
                     }
-                    else if (tagged.Count == 1) targets = tagged;
                     else
                     {
-                        targets = d.ChooseAmongTagged(bp, tag, tagged);
-                        if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = tagged.Count + " blocks are tagged " + tag + "; choose all (--all) or some (--pick #0,#2)"; return Done(r, o); }
+                        // Copies inside projector projections (a printed missile's PB) always follow the tag; only
+                        // several *live* tagged PBs need a choice.
+                        var taggedLive = tagged.Where(p => !p.Projected).ToList();
+                        if (taggedLive.Count <= 1) targets = tagged;
+                        else
+                        {
+                            targets = d.ChooseAmongTagged(bp, tag, tagged);
+                            if (targets == null || targets.Count == 0) { r.Status = PushStatus.NeedsDecision; r.Message = taggedLive.Count + " blocks are tagged " + tag + "; choose all (--all) or some (--pick #0,#2)"; return Done(r, o); }
+                        }
                     }
+                    targets = WithProjectedCopies(bp, targets, tagged, r);
                     // unique, file order
                     targets = targets.GroupBy(t => t.Index).Select(g => g.First()).OrderBy(t => t.Index).ToList();
 
@@ -186,7 +199,7 @@ namespace SETest.Core
                     }
 
                     var willTag = targets.Where(t => !t.HasTag(tag)).ToList();
-                    r.Blocks = targets.Select(t => t.DisplayName + (t.HasTag(tag) ? "" : " " + tag)).ToList();
+                    r.Blocks = targets.Select(t => t.DisplayName + (t.HasTag(tag) ? "" : " " + tag) + (t.Projected ? " (in " + t.Grid + ")" : "")).ToList();
                     if (o.DryRun) { r.Status = PushStatus.DryRun; r.Message = "would push to " + string.Join(", ", r.Blocks); return Done(r, o); }
 
                     backup = Backup(bp);
@@ -222,8 +235,9 @@ namespace SETest.Core
                     if (File.Exists(b5Path)) throw new IOException("verify failed: bp.sbcB5 still exists");
 
                     r.Status = PushStatus.Pushed;
-                    r.Blocks = targets.Select(t => chk.Pbs[t.Index].DisplayName).ToList();
-                    r.Message = "pushed " + ps.Stamp.Substring(3) + " to " + string.Join(", ", r.Blocks) + " (backup ok, " + cdNote + ", " + (hadB5 ? "bp.sbcB5 deleted" : "no bp.sbcB5") + ")";
+                    r.Blocks = targets.Select(t => chk.Pbs[t.Index].DisplayName + (chk.Pbs[t.Index].Projected ? " (in " + chk.Pbs[t.Index].Grid + ")" : "")).ToList();
+                    var scNote = RecordPushInSidecar(dir, ps);
+                    r.Message = "pushed " + ps.Stamp.Substring(3) + " to " + string.Join(", ", r.Blocks) + " (backup ok, " + cdNote + ", " + (hadB5 ? "bp.sbcB5 deleted" : "no bp.sbcB5") + scNote + ")";
                     return Done(r, o);
                     }
                     finally
@@ -251,6 +265,26 @@ namespace SETest.Core
                 }
                 return Done(r, o);
             }
+        }
+
+        /// <summary>
+        /// Adds the PBs inside projector projections that belong with the chosen targets: every projected PB already
+        /// carrying the tag, and projected PBs with the same name as a chosen live PB (the copy a printer projects).
+        /// </summary>
+        public static List<PbBlock> WithProjectedCopies(BlueprintFile bp, List<PbBlock> targets, List<PbBlock> tagged, PushResult r = null)
+        {
+            var list = new List<PbBlock>(targets);
+            foreach (var t in tagged) if (t.Projected && !list.Contains(t)) list.Add(t);
+            var liveNames = new HashSet<string>(targets.Where(t => !t.Projected).Select(t => (t.DisplayName ?? "").Trim()), StringComparer.OrdinalIgnoreCase);
+            foreach (var p in bp.Pbs)
+                if (p.Projected && !list.Contains(p) && liveNames.Contains((p.DisplayName ?? "").Trim())) list.Add(p);
+            int added = list.Count - targets.Count;
+            if (added > 0 && r != null)
+            {
+                r.ProjectedCopies = added;
+                Log.Info(r.Blueprint + ": also pushing " + added + " projected cop" + (added == 1 ? "y" : "ies") + " (" + string.Join("; ", list.Skip(targets.Count).Select(p => p.Grid + " > " + p.DisplayName)) + ")");
+            }
+            return list;
         }
 
         /// <summary>
@@ -306,6 +340,8 @@ namespace SETest.Core
             Directory.CreateDirectory(dest);
             File.WriteAllBytes(Path.Combine(dest, "bp.sbc"), bp.OriginalBytes); // exactly what we loaded
             if (File.Exists(bp.B5Path)) File.Copy(bp.B5Path, Path.Combine(dest, "bp.sbcB5"));
+            var sc = Sidecar.PathIn(bp.Dir);
+            if (File.Exists(sc)) File.Copy(sc, Path.Combine(dest, Sidecar.FileName));
             if (new FileInfo(Path.Combine(dest, "bp.sbc")).Length != bp.OriginalBytes.Length) throw new IOException("backup size mismatch in " + dest);
             return dest;
         }
