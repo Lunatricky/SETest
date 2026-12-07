@@ -53,8 +53,13 @@ namespace SETest.Core
         [DataMember(Name = "bytes", Order = 7)] public long Bytes;
         [DataMember(Name = "zipBytes", Order = 8)] public long ZipBytes;
         [DataMember(Name = "files", Order = 9)] public int Files;
+        /// <summary>Set for a delete snapshot in .history (not stored in the legacy catalog).</summary>
+        public string SnapshotId;
+        /// <summary>From the legacy _setest-backup\_deleted catalog (read only).</summary>
+        public bool Legacy;
+        public bool Expiring { get { return !string.IsNullOrEmpty(ExpiresAt); } }
 
-        public DateTime Expires { get { return DateTime.Parse(ExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); } }
+        public DateTime Expires { get { if (string.IsNullOrEmpty(ExpiresAt)) return DateTime.MaxValue; return DateTime.Parse(ExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); } }
         public DateTime Deleted { get { return DateTime.Parse(DeletedAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); } }
     }
 
@@ -212,91 +217,103 @@ namespace SETest.Core
     {
         public int DeletedDays { get { return S.DeletedBackupDays > 0 ? S.DeletedBackupDays : 30; } }
 
+        /// <summary>Trigger text of the snapshot taken before a delete; RestoreDeleted looks for it.</summary>
+        public static string DeleteTrigger(string name) { return "Before delete of " + name; }
+
         /// <summary>
-        /// Zips each blueprint folder into BackupDir\_deleted, checks the zip lists every file with the right size, then deletes the folder.
-        /// The zip is kept DeletedBackupDays days (purge removes it after that). Stops at the first failure; nothing is deleted without a checked zip.
+        /// Snapshots each blueprint folder into Blueprints\.history (checked archive), then deletes the folder. The snapshots of one call
+        /// protect each other, so deleting several versions of a family at once keeps all of their snapshots until that family's next
+        /// snapshot (then the normal per-family retention applies). Stops at the first failure; nothing is deleted without a snapshot.
+        /// Nothing is written to the legacy _setest-backup folder any more.
         /// </summary>
         public List<DeletedRecord> DeleteBlueprints(IEnumerable<BpEntry> list, Action<string> progress = null)
         {
             var done = new List<DeletedRecord>();
-            var cat = DeletedCatalog.Load(BackupRoot);
-            var folder = DeletedCatalog.Folder(BackupRoot);
-            Directory.CreateDirectory(folder);
             var root = Path.GetFullPath(BlueprintsDir).TrimEnd('\\', '/');
+            var batch = new List<string>();
             try
             {
                 foreach (var e in list)
                 {
                     var dir = Path.GetFullPath(e.Path).TrimEnd('\\', '/');
-                    if (!string.Equals(Path.GetDirectoryName(dir), root, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(e.Name + " is not directly in " + root + "; not deleting");
+                    if (!dir.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(e.Name + " is not in " + root + "; not deleting");
                     if (!Directory.Exists(dir)) { Log.Warn(e.Name + ": already gone"); continue; }
-                    if (progress != null) progress("zipping " + e.Name + "…");
-                    var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-                    var zip = Path.Combine(folder, e.Name + "-" + stamp + ".zip");
-                    for (int i = 2; File.Exists(zip); i++) zip = Path.Combine(folder, e.Name + "-" + stamp + "-" + i + ".zip");
-                    var tmp = zip + ".tmp";
-                    if (File.Exists(tmp)) File.Delete(tmp);
-                    ZipFile.CreateFromDirectory(dir, tmp, CompressionLevel.Optimal, false);
-                    var files = new DirectoryInfo(dir).GetFiles("*", SearchOption.AllDirectories);
-                    using (var z = ZipFile.OpenRead(tmp))
-                    {
-                        var byName = z.Entries.Where(x => !x.FullName.EndsWith("/")).ToDictionary(x => x.FullName.Replace('/', '\\'), x => x.Length, StringComparer.OrdinalIgnoreCase);
-                        foreach (var f in files)
-                        {
-                            var rel = f.FullName.Substring(dir.Length).TrimStart('\\', '/');
-                            long len;
-                            if (!byName.TryGetValue(rel, out len) || len != f.Length) throw new IOException("zip check failed for " + e.Name + ": " + rel);
-                        }
-                        if (byName.Count != files.Length) throw new IOException("zip check failed for " + e.Name + ": " + byName.Count + " entries, " + files.Length + " files");
-                    }
-                    File.Move(tmp, zip);
+                    if (progress != null) progress("snapshot " + e.Name + "\u2026");
+                    var snap = History.Snapshot(dir, DeleteTrigger(e.Name), e.Family, null, batch);
+                    batch.Add(snap.Id);
+                    Directory.Delete(dir, true);
                     var rec = new DeletedRecord
                     {
-                        Name = e.Name, Path = dir, Zip = zip, Family = e.Family, Bytes = files.Sum(f => f.Length), ZipBytes = new FileInfo(zip).Length, Files = files.Length,
-                        DeletedAt = Sidecar.NowIso(), ExpiresAt = DateTime.UtcNow.AddDays(DeletedDays).ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                        Name = e.Name, Path = dir, Zip = snap.ArchivePath, SnapshotId = snap.Id, Family = snap.Family, Bytes = snap.OriginalBytes, ZipBytes = snap.PackedBytes, Files = snap.Files,
+                        DeletedAt = snap.Created, ExpiresAt = null,
                     };
-                    cat.Records.Add(rec); cat.Save(); // record before deleting, so the zip is never orphaned
-                    Directory.Delete(dir, true);
                     done.Add(rec);
-                    Log.Info("deleted blueprint " + e.Name + " (" + BlueprintIndex.FormatBytes(rec.Bytes) + "); backup " + zip + " until " + rec.ExpiresAt);
+                    Log.Info("deleted blueprint " + e.Name + " (" + BlueprintIndex.FormatBytes(rec.Bytes) + "); snapshot " + snap.Id);
                 }
             }
             finally { Mem.Release(); }
             return done;
         }
 
-        /// <summary>Unzips a deleted blueprint back into the blueprints folder (never over an existing folder) and drops its record.</summary>
-        public string RestoreDeleted(string nameOrZip)
+        /// <summary>Deleted blueprints that can be put back: delete snapshots in .history (newest first), then the legacy _deleted zips (read only).</summary>
+        public List<DeletedRecord> DeletedList()
         {
-            var cat = DeletedCatalog.Load(BackupRoot);
-            var rec = cat.Records.LastOrDefault(r => string.Equals(r.Name, nameOrZip, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), nameOrZip, StringComparison.OrdinalIgnoreCase) || string.Equals(r.Zip, nameOrZip, StringComparison.OrdinalIgnoreCase));
-            if (rec == null) throw new FileNotFoundException("No deleted blueprint '" + nameOrZip + "' in " + cat.Path);
-            if (!File.Exists(rec.Zip)) throw new FileNotFoundException("Backup zip is gone: " + rec.Zip);
-            var dest = Path.Combine(BlueprintsDir, rec.Name);
-            if (Directory.Exists(dest)) throw new IOException(dest + " already exists; not overwriting");
-            var tmp = dest + ".setest-tmp";
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-            ZipFile.ExtractToDirectory(rec.Zip, tmp);
-            Directory.Move(tmp, dest);
-            cat.Records.Remove(rec); cat.Save();
-            File.Delete(rec.Zip);
-            Log.Info("restored deleted blueprint " + rec.Name + " from " + rec.Zip);
-            return dest;
+            var res = new List<DeletedRecord>();
+            foreach (var s in History.List().Where(s => (s.Trigger ?? "").StartsWith("Before delete of ", StringComparison.Ordinal)))
+                res.Add(new DeletedRecord
+                {
+                    Name = s.Blueprint, Path = LibraryScan.FullPath(BlueprintsDir, string.IsNullOrEmpty(s.RelPath) ? s.Blueprint : s.RelPath), Zip = s.ArchivePath, SnapshotId = s.Id,
+                    Family = s.Family, Bytes = s.OriginalBytes, ZipBytes = s.PackedBytes, Files = s.Files, DeletedAt = s.Created,
+                });
+            try
+            {
+                var cat = DeletedCatalog.Load(BackupRoot);
+                foreach (var r in cat.Records.OrderByDescending(r => r.DeletedAt, StringComparer.Ordinal)) { r.Legacy = true; res.Add(r); }
+            }
+            catch (Exception ex) { Log.Warn("legacy " + DeletedCatalog.FileName + " unreadable: " + ex.Message); }
+            return res;
         }
 
-        /// <summary>Deletes backup zips past their expiry. dryRun lists them only.</summary>
+        /// <summary>
+        /// Puts a deleted blueprint back (never over an existing folder): the newest delete snapshot of that name or id in .history, else a
+        /// legacy _deleted zip. Neither the snapshot nor the legacy zip is removed afterwards.
+        /// </summary>
+        public string RestoreDeleted(string nameOrZip)
+        {
+            var arg = (nameOrZip ?? "").Trim();
+            var list = DeletedList();
+            var rec = list.FirstOrDefault(r => !r.Legacy && (string.Equals(r.Name, arg, StringComparison.OrdinalIgnoreCase) || string.Equals(r.SnapshotId, arg.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), arg, StringComparison.OrdinalIgnoreCase)))
+                   ?? list.FirstOrDefault(r => r.Legacy && (string.Equals(r.Name, arg, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), arg, StringComparison.OrdinalIgnoreCase) || string.Equals(r.Zip, arg, StringComparison.OrdinalIgnoreCase)));
+            if (rec == null) throw new FileNotFoundException("No deleted blueprint '" + nameOrZip + "' in " + History.Root + " or " + DeletedCatalog.Folder(BackupRoot));
+            if (!rec.Legacy)
+            {
+                var s = History.Find(rec.SnapshotId);
+                if (s == null) throw new FileNotFoundException("Snapshot is gone: " + rec.SnapshotId);
+                var target = LibraryScan.FullPath(BlueprintsDir, string.IsNullOrEmpty(s.RelPath) ? s.Blueprint : s.RelPath);
+                if (Directory.Exists(target)) throw new IOException(target + " already exists; not overwriting");
+                var dest = History.Restore(s, target, false);
+                Log.Info("restored deleted blueprint " + rec.Name + " from snapshot " + s.Id);
+                return dest;
+            }
+            if (!File.Exists(rec.Zip)) throw new FileNotFoundException("Backup zip is gone: " + rec.Zip);
+            var ldest = Path.Combine(BlueprintsDir, rec.Name);
+            if (Directory.Exists(ldest)) throw new IOException(ldest + " already exists; not overwriting");
+            var tmp = ldest + ".setest-tmp";
+            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+            ZipFile.ExtractToDirectory(rec.Zip, tmp);
+            Directory.Move(tmp, ldest);
+            Log.Info("restored deleted blueprint " + rec.Name + " from legacy " + rec.Zip + " (the zip is kept)");
+            return ldest;
+        }
+
+        /// <summary>
+        /// Off since the move to .history: old _setest-backup files are never deleted. Returns the legacy records past their old expiry
+        /// date (for display only); nothing is removed, whatever dryRun says.
+        /// </summary>
         public List<DeletedRecord> PurgeExpired(bool dryRun)
         {
-            var cat = DeletedCatalog.Load(BackupRoot);
-            var exp = cat.Expired(DateTime.UtcNow);
-            if (dryRun || exp.Count == 0) return exp;
-            foreach (var r in exp)
-            {
-                try { if (File.Exists(r.Zip)) File.Delete(r.Zip); cat.Records.Remove(r); Log.Info("purged expired backup " + r.Zip); }
-                catch (Exception ex) { Log.Warn("could not purge " + r.Zip + ": " + ex.Message); }
-            }
-            cat.Save();
-            return exp;
+            try { return DeletedCatalog.Load(BackupRoot).Expired(DateTime.UtcNow); }
+            catch { return new List<DeletedRecord>(); }
         }
     }
 }

@@ -24,7 +24,7 @@ Blueprint sidecar (setest-bp.json next to bp.sbc: family, version, canonical, sc
   setest sidecar set <blueprint> [--family F] [--version V] [--canonical true|false] [--add-tag T] [--remove-tag T]
                      [--scripts FS,MS] [--notes TEXT] [--tested FS=true|false|null]
   setest sidecar missing           blueprints whose sidecar disappeared (e.g. the game re-saved them)
-  setest sidecar restore <blueprint>   write it back from the index, else from the newest backup
+  setest sidecar restore <blueprint>   write it back from the index, else the newest snapshot, else a legacy _setest-backup copy
   setest sidecar forget <blueprint>    stop offering to restore it
 
 Families (versions of the same blueprint; from sidecars, else names: Ship_2, Ship (3), Ship - Copy, Ship v2):
@@ -35,17 +35,17 @@ Families (versions of the same blueprint; from sidecars, else names: Ship_2, Shi
   setest family keep-newest <family> [--yes]
   setest family keep <family> --keep NAME[,NAME] [--yes]
   setest family delete-older <family> --before 2026-11-01 | --older-than 30d [--yes]
-                                   without --yes only the plan is printed (exit 2). Deleted folders are zipped to
-                                   BackupDir\_deleted first and kept DeletedBackupDays days (settings.json, default 30).
+                                   without --yes only the plan is printed (exit 2). Each deleted folder is snapshotted to
+                                   Blueprints\.history first (per-family retention, like every other write).
                                    Canonical blueprints and ones another sidecar names as its source are never deleted.
-  setest deleted list | restore <name> | purge [--yes]
+  setest deleted list | restore <name>   delete snapshots in .history, then legacy _setest-backup\_deleted zips (read only)
 
 Recipes (recipe.json next to a project's setest.json; a group can name its own with --recipe):
   setest check-setup <blueprint> [--code FS | --group MSL] [--setup DockShip]
                                    read-only: what the test needs and what is there (exit 0 ok, 2 something required missing)
   setest apply-setup <blueprint> [--code ..] [--setup ..] [--tag FS=#3[,MS=#1]] [--replace-customdata] [--dry-run]
                                    writes PB tags, the Custom Data sections the scripts own, and the sidecar.
-                                   Never creates blocks. One backup first; checked again afterwards.
+                                   Never creates blocks. One snapshot first; checked again afterwards.
 ";
 
         static readonly string[] MoreValueFlags = { "--members", "--notes", "--recipe", "--family", "--version", "--canonical", "--add-tag", "--remove-tag", "--scripts", "--tested", "--before", "--older-than", "--group", "--tag", "--keep" };
@@ -343,10 +343,10 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                         }
                         PrintPlan(plan);
                         if (plan.Delete.Count == 0) return 0;
-                        if (!a.Has("--yes")) { Console.WriteLine("Nothing deleted. Re-run with --yes to delete (each folder is zipped to " + DeletedCatalog.Folder(p.BackupRoot) + " first)."); return 2; }
+                        if (!a.Has("--yes")) { Console.WriteLine("Nothing deleted. Re-run with --yes to delete (each folder is snapshotted to " + p.History.Root + " first)."); return 2; }
                         var done = p.DeleteBlueprints(plan.Delete, m => Console.WriteLine("  " + m));
                         idx.Refresh();
-                        Console.WriteLine("Deleted " + done.Count + " blueprint(s); backups kept until " + (done.Count > 0 ? done[0].Expires.ToLocalTime().ToString("yyyy-MM-dd") : "-") + ". Undo with: setest deleted restore <name>");
+                        Console.WriteLine("Deleted " + done.Count + " blueprint(s); snapshots " + string.Join(", ", done.Select(d => d.SnapshotId)) + ". Undo with: setest deleted restore <name>");
                         return 0;
                     }
                 default: Console.Error.WriteLine("Unknown family command '" + sub + "'. Use list, show, canonical, tag, keep-newest, keep or delete-older."); return 1;
@@ -356,33 +356,32 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
         static int DeletedCmd(Pusher p, Args a)
         {
             var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "list";
-            var cat = DeletedCatalog.Load(p.BackupRoot);
             switch (sub)
             {
                 case "list":
-                    if (cat.Records.Count == 0) { Console.WriteLine("No deleted blueprints in " + cat.Path); return 0; }
-                    foreach (var r in cat.Records.OrderByDescending(r => r.DeletedAt))
-                        Console.WriteLine(string.Format("{0,-44} deleted {1:yyyy-MM-dd HH:mm}  expires {2:yyyy-MM-dd}  {3,9} -> zip {4,9}{5}", r.Name, r.Deleted.ToLocalTime(), r.Expires.ToLocalTime(),
-                            BlueprintIndex.FormatBytes(r.Bytes), BlueprintIndex.FormatBytes(r.ZipBytes), File.Exists(r.Zip) ? "" : "  (ZIP MISSING)"));
-                    return 0;
+                    {
+                        var list = p.DeletedList();
+                        if (list.Count == 0) { Console.WriteLine("No deleted blueprints (delete snapshots in " + p.History.Root + ", legacy zips in " + DeletedCatalog.Folder(p.BackupRoot) + ")."); return 0; }
+                        foreach (var r in list)
+                            Console.WriteLine(string.Format("{0,-44} deleted {1:yyyy-MM-dd HH:mm}  {2,9} -> {3,9}  {4}{5}", r.Name, SafeDeleted(r), BlueprintIndex.FormatBytes(r.Bytes), BlueprintIndex.FormatBytes(r.ZipBytes),
+                                r.Legacy ? "legacy " + r.Zip : "snapshot " + r.SnapshotId, File.Exists(r.Zip) ? (Directory.Exists(r.Path) ? "  (folder exists again)" : "") : "  (ARCHIVE MISSING)"));
+                        return 0;
+                    }
                 case "restore":
                     {
-                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: setest deleted restore <name>"); return 1; }
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: setest deleted restore <name | snapshot id>"); return 1; }
                         var dest = p.RestoreDeleted(a.Pos[1]);
                         Console.WriteLine("Restored " + dest);
                         return 0;
                     }
                 case "purge":
-                    {
-                        var exp = p.PurgeExpired(!a.Has("--yes"));
-                        if (exp.Count == 0) { Console.WriteLine("No expired backups."); return 0; }
-                        foreach (var r in exp) Console.WriteLine((a.Has("--yes") ? "purged  " : "expired ") + r.Name + "   " + r.Zip);
-                        if (!a.Has("--yes")) { Console.WriteLine("Re-run with --yes to delete these zips."); return 2; }
-                        return 0;
-                    }
-                default: Console.Error.WriteLine("Usage: setest deleted list | restore <name> | purge [--yes]"); return 1;
+                    Console.WriteLine("Purge is off: old _setest-backup files are never deleted now. Snapshots in " + p.History.Root + " follow the per-family retention.");
+                    return 0;
+                default: Console.Error.WriteLine("Usage: setest deleted list | restore <name>"); return 1;
             }
         }
+
+        static DateTime SafeDeleted(DeletedRecord r) { try { return r.Deleted.ToLocalTime(); } catch { return DateTime.MinValue; } }
 
         // ---------------- recipes ----------------
 
@@ -439,7 +438,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             if (ar.DryRun) { PrintReport(ar.Before, Console.Out); Console.WriteLine("Dry run: nothing written."); return ar.Before.Error != null ? 1 : ar.Before.RequiredMissing > 0 ? 2 : 0; }
             if (ar.Wrote.Count > 0) { Console.WriteLine("Wrote:"); foreach (var x in ar.Wrote) Console.WriteLine("  " + x); }
             else if (ar.Error == null) Console.WriteLine("Nothing to write.");
-            if (ar.BackupDir != null) Console.WriteLine("Backup: " + ar.BackupDir);
+            if (ar.SnapshotId != null) Console.WriteLine("Snapshot: " + ar.SnapshotId);
             if (ar.Error != null) { Console.Error.WriteLine(ar.Error); if (ar.Before != null && ar.Before.Error == null) PrintReport(ar.Before, Console.Out); return 1; }
             Console.WriteLine("After:");
             PrintReport(ar.After, Console.Out);

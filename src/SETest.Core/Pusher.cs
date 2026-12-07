@@ -36,6 +36,8 @@ namespace SETest.Core
         public string Message;
         public List<string> Blocks = new List<string>();
         public string BackupDir;
+        /// <summary>Snapshot in Blueprints\.history taken before the push.</summary>
+        public string SnapshotId;
         public int CustomDataCleared;
         /// <summary>PBs inside projector projections that were pushed along with the live ones.</summary>
         public int ProjectedCopies;
@@ -206,6 +208,7 @@ namespace SETest.Core
                     SnapshotTrigger = "Before push " + code;
                     backup = Backup(bp);
                     r.BackupDir = backup;
+                    r.SnapshotId = LastSnapshot == null ? null : LastSnapshot.Id;
 
                     foreach (var t in willTag)
                     {

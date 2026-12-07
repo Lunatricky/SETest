@@ -128,20 +128,20 @@ namespace SETest
                 MessageBox.Show(this, "Nothing to delete in family " + plan.Family + ".\n\n" + kept + (prot.Length > 0 ? "\n\n" + prot : ""), "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
-            var folder = DeletedCatalog.Folder(_pusher.BackupRoot);
+            var folder = _pusher.History.Root;
             var msg = "Delete " + plan.Delete.Count + " blueprint(s) of family " + plan.Family + "?\n\n"
                       + string.Join("\n", plan.Delete.Select(d => "  delete  " + d.Name + "   " + d.Changed.ToString("yyyy-MM-dd HH:mm") + "   " + BlueprintIndex.FormatBytes(d.FolderBytes)))
                       + "\n\n" + kept + (prot.Length > 0 ? "\n" + prot : "")
-                      + "\n\nFrees " + BlueprintIndex.FormatBytes(plan.Bytes) + " on disk. Each folder is zipped first to\n" + folder + "\n(about " + BlueprintIndex.FormatBytes(plan.EstimatedZipBytes) + ") and kept " + plan.Days + " days, then removed.\nUndo before then with: setest deleted restore <name>";
+                      + "\n\nFrees " + BlueprintIndex.FormatBytes(plan.Bytes) + " on disk. Each folder is snapshotted first to\n" + folder + "\n(about " + BlueprintIndex.FormatBytes(plan.EstimatedZipBytes) + "); the snapshots follow the family's retention (newest " + _pusher.History.KeepPerFamily + ").\nUndo with: setest deleted restore <name>";
             if (MessageBox.Show(this, msg, "Delete older versions?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Enabled = false; Cursor = Cursors.WaitCursor;
             try
             {
                 var list = plan.Delete.ToList();
                 var done = await Task.Run(() => _pusher.DeleteBlueprints(list));
-                MessageBox.Show(this, "Deleted " + done.Count + " blueprint(s). Backups are in " + folder + " until " + (done.Count > 0 ? done[0].Expires.ToLocalTime().ToString("yyyy-MM-dd") : "-") + ".", "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Deleted " + done.Count + " blueprint(s). Snapshots: " + string.Join(", ", done.Select(d => d.SnapshotId)) + " in " + folder + ".", "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message + "\n\nNothing was deleted without a checked backup zip.", "Delete failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message + "\n\nNothing was deleted without a checked snapshot.", "Delete failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             finally { Enabled = true; Cursor = Cursors.Default; var _r = _index.RefreshAsync(); }
         }
     }
@@ -289,7 +289,7 @@ namespace SETest
                 Left = 14, Top = 480, Width = 730, Height = 96, ForeColor = Theme.Dim,
                 Text = "SHA, branch and time are filled in on every push; set Tested to true / false after you ran the test in game (null = not run yet).\n\n" +
                        "Open check: the game ignores this file, but whether an in-game Ctrl+B re-save keeps setest-bp.json in the blueprint folder is not yet known. SETest notices if it disappears and offers to restore it.\n\n" +
-                       "Save rewrites only the sidecar; the previous file is copied to " + Path.Combine(p.BackupRoot, name) + "\\ first. bp.sbc is not touched.",
+                       "Save rewrites only the sidecar (the snapshots in Blueprints\\.history keep earlier versions of it). bp.sbc is not touched.",
             });
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var ok = Theme.Button("Save sidecar", true);
@@ -460,7 +460,7 @@ namespace SETest
             {
                 w.Add(applied.Error == null ? "Applied:" : "Apply FAILED: " + applied.Error);
                 foreach (var x in applied.Wrote) w.Add("  " + x);
-                if (applied.BackupDir != null) w.Add("  backup: " + applied.BackupDir);
+                if (applied.SnapshotId != null) w.Add("  snapshot: " + applied.SnapshotId);
                 w.Add("");
                 w.Add("Still to write now:");
             }
@@ -532,7 +532,7 @@ namespace SETest
             Controls.Add(new Label
             {
                 Dock = DockStyle.Top, Height = 58, Padding = new Padding(12, 10, 12, 0), ForeColor = Theme.Dim,
-                Text = "These blueprints had a setest-bp.json before and do not now (for example the game re-saved them with Ctrl+B and dropped it). Restore writes back the last content SETest saw (from the index, else the newest backup).",
+                Text = "These blueprints had a setest-bp.json before and do not now (for example the game re-saved them with Ctrl+B and dropped it). Restore writes back the last content SETest saw (from the index, else the newest snapshot, else a legacy _setest-backup copy).",
             });
             _list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HideSelection = false };
             _list.Columns.Add("Blueprint", 380); _list.Columns.Add("Sidecar last seen", 160); _list.Columns.Add("bp.sbc changed", 150);

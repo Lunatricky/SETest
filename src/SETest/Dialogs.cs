@@ -188,9 +188,9 @@ namespace SETest
             var bNewest = Theme.Button("Keep newest"); var bCanon = Theme.Button("Keep selected as canonical"); var bOlder = Theme.Button("Delete older…");
             var bSide = Theme.Button("Edit sidecar…"); var bRestore = Theme.Button("Restore sidecar");
             foreach (var b in new[] { bNewest, bCanon, bOlder, bSide, bRestore }) b.Margin = new Padding(0, 2, 8, 0);
-            tip.SetToolTip(bNewest, "Delete every version of the selected family except the newest and the canonical one. Asks first; each folder is zipped to the backup folder and kept for " + (pusher != null ? pusher.DeletedDays : 30) + " days.");
+            tip.SetToolTip(bNewest, "Delete every version of the selected family except the newest and the canonical one. Asks first; each folder is snapshotted to Blueprints\\.history first (setest deleted restore <name> puts it back).");
             tip.SetToolTip(bCanon, "Mark the selected blueprint ★ canonical (written to its setest-bp.json; the others in the family lose the star). Then offers to delete the rest.");
-            tip.SetToolTip(bOlder, "Delete versions of the selected family last changed before a date. Asks first; zipped backup kept for a while.");
+            tip.SetToolTip(bOlder, "Delete versions of the selected family last changed before a date. Asks first; each folder is snapshotted to Blueprints\\.history first.");
             bNewest.Click += (s, e) => FamKeepNewest();
             bCanon.Click += (s, e) => FamCanonical();
             bOlder.Click += (s, e) => FamDeleteOlder();

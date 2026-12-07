@@ -320,16 +320,13 @@ namespace SETest.Core
             }
         }
 
-        /// <summary>Copies every file in a blueprint folder into the backup root (used when replacing a TEST- copy).</summary>
+        /// <summary>Snapshots a blueprint folder into Blueprints\.history before it is replaced (a TEST- copy). Returns the snapshot archive.</summary>
         public string BackupFolder(string dir)
         {
             dir = dir.TrimEnd('\\', '/');
-            var name = Path.GetFileName(dir);
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            var dest = Path.Combine(BackupRoot, name, stamp);
-            for (int i = 2; Directory.Exists(dest); i++) dest = Path.Combine(BackupRoot, name, stamp + "-" + i);
-            CopyFolder(dir, dest, skipB5: false);
-            return dest;
+            // own family (the copy's folder name), so replacing a test copy never uses up the source family's snapshots
+            var s = History.Snapshot(dir, "Before replace by Copy to test", Path.GetFileName(dir));
+            return s.ArchivePath;
         }
 
         static void CopyFolder(string src, string dest, bool skipB5)

@@ -128,7 +128,7 @@ namespace SETest
             _lblStamp.Text = needTags > 0 ? needTags + " blueprint(s) missing tags" : (dirs.Count > 0 ? "all " + S.TestPrefix + g.CodeU + "-* tagged" : "");
             _lblStamp.ForeColor = needTags > 0 ? Theme.Warn : Theme.Ok;
             _note.Text = "Shows " + S.TestPrefix + g.CodeU + "-* and the members' own " + S.TestPrefix + "<code>-* blueprints. PBs are matched by each member's pbTag; missing tags are left alone (Check setup… → Apply tags them).\n" +
-                         "Members already at this clean commit are skipped. Custom Data clear removes only each member's own sections. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.";
+                         "Members already at this clean commit are skipped. Custom Data clear removes only each member's own sections. Every write takes a snapshot in " + P.History.Root + " first.";
         }
 
         void PushGroupInteractive(string dir)

@@ -10,6 +10,8 @@ namespace SETest.Core
     {
         public SetupReport Before, After;
         public string Error, BackupDir, SidecarBackup;
+        /// <summary>Snapshot in Blueprints\.history taken before the write (BackupDir is only the temporary working copy).</summary>
+        public string SnapshotId;
         public bool DryRun;
         public List<string> Wrote = new List<string>();
         public bool Ok { get { return Error == null && After != null && After.Error == null && After.RequiredMissing == 0; } }
@@ -167,10 +169,21 @@ namespace SETest.Core
             if (e != null && !string.IsNullOrEmpty(e.SidecarJson)) { json = e.SidecarJson; from = "index (last seen " + new DateTime(e.SidecarTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ")"; }
             else
             {
-                var b = Sidecar.NewestBackup(BackupRoot, Path.GetFileName(dir));
-                if (b != null) { json = File.ReadAllText(b); from = b; }
+                // newest snapshot of this blueprint that holds a sidecar, then the legacy _setest-backup copies (read only)
+                var name = Path.GetFileName(dir);
+                foreach (var s in History.List().Where(s => string.Equals(s.Blueprint, name, StringComparison.OrdinalIgnoreCase)).Take(10))
+                {
+                    string t = null;
+                    try { t = History.ReadText(s, Sidecar.FileName); } catch (Exception ex) { Log.Warn("could not read " + s.Id + ": " + ex.Message); }
+                    if (t != null) { json = t; from = "snapshot " + s.Id; break; }
+                }
+                if (json == null)
+                {
+                    var b = Sidecar.NewestBackup(BackupRoot, name);
+                    if (b != null) { json = File.ReadAllText(b); from = b + " (legacy backup)"; }
+                }
             }
-            if (json == null) throw new FileNotFoundException("No earlier " + Sidecar.FileName + " for " + Path.GetFileName(dir) + " in the index or in " + BackupRoot);
+            if (json == null) throw new FileNotFoundException("No earlier " + Sidecar.FileName + " for " + Path.GetFileName(dir) + " in the index, the snapshots in " + History.Root + " or the legacy " + BackupRoot);
             var sc = Sidecar.Parse(json);
             sc.Save(dir, null);
             Log.Info(Path.GetFileName(dir) + ": restored " + Sidecar.FileName + " from " + from);
@@ -203,6 +216,7 @@ namespace SETest.Core
                         bp = BlueprintFile.Load(dir);
                         SnapshotTrigger = "Before Apply recipe" + (plan.SetupName != null ? " (" + plan.SetupName + ")" : "");
                         ar.BackupDir = Backup(bp);
+                        ar.SnapshotId = LastSnapshot == null ? null : LastSnapshot.Id;
                         foreach (var t in plan.Tags)
                         {
                             if (t.PbIndex < 0 || t.PbIndex >= bp.Pbs.Count) throw new InvalidDataException("PB #" + t.PbIndex + " is not in " + bp.Name + " any more");

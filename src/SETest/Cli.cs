@@ -136,7 +136,8 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             Console.WriteLine("settings: " + Program.SettingsPath);
             Console.WriteLine("log:      " + Log.FilePath);
             Console.WriteLine("blueprints: " + AppSettings.Expand(s.BlueprintsDir));
-            Console.WriteLine("backups:    " + AppSettings.Expand(s.BackupDir));
+            Console.WriteLine("snapshots:  " + System.IO.Path.Combine(AppSettings.Expand(s.BlueprintsDir), ".history"));
+            Console.WriteLine("legacy backups (read only): " + AppSettings.Expand(s.BackupDir));
             Console.WriteLine("deploys:    " + AppSettings.Expand(s.IngameScriptsDir));
             return ProjectList(s);
         }

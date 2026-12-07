@@ -65,8 +65,7 @@ namespace SETest
                 Log.Info("SETest window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath);
                 RefreshAll();
                 if (S.WatcherOnWithWindow) _watch.Checked = true;
-                // deleted-blueprint zips past their keep time
-                Task.Run(() => { try { var gone = P.PurgeExpired(false); if (gone.Count > 0) Log.Info("Removed " + gone.Count + " expired deleted-blueprint backup(s)"); } catch (Exception ex) { Log.Warn("Purge of expired backups failed: " + ex.Message); } });
+                // no purge any more: old _setest-backup files are kept; snapshots in Blueprints\.history follow the per-family retention
             };
             FormClosing += (o, e) => { if (_index != null) _index.Cancel(); Log.Line -= _logHandler; if (_watcher != null) _watcher.Stop(); };
         }
@@ -275,7 +274,7 @@ namespace SETest
             var chkBackup = Theme.Label("✓ Back up first", Theme.Dim);
             var chkB5 = Theme.Label("✓ Delete bp.sbcB5", Theme.Dim);
             var tip = new ToolTip();
-            tip.SetToolTip(chkBackup, "Always on: every push copies bp.sbc and bp.sbcB5 to the backup folder first.");
+            tip.SetToolTip(chkBackup, "Always on: every push takes a snapshot in " + P.History.Root + " first.");
             tip.SetToolTip(chkB5, "Always on: the game rebuilds bp.sbcB5 from bp.sbc. A stale one would load the old script.");
             _btnOther = Theme.Button("Other blueprint…");
             tip.SetToolTip(_btnOther, "Push to any blueprint, not only TEST-<code>-* ones. A backup is made first.");
@@ -400,7 +399,7 @@ namespace SETest
             _lblStamp.Text = gs == null ? "stamp …" : "stamp " + gs.Stamp(d.Code);
             _lblTree.Text = gs == null ? "" : !gs.Ok ? gs.Error : gs.Dirty ? "uncommitted changes" : "clean tree";
             _lblTree.ForeColor = gs == null || !gs.Ok ? Theme.Bad : gs.Dirty ? Theme.Warn : Theme.Ok;
-            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Backups go to " + P.BackupRoot + "\\<name>\\<time>\\.\nA blueprint with no " + d.PbTag + " block shows a picker on first push; each chosen block is tagged. Shift/Ctrl select several.";
+            _note.Text = "Lists blueprints named " + S.TestPrefix + d.Code + "-*. Every write takes a snapshot in " + P.History.Root + " first.\nA blueprint with no " + d.PbTag + " block shows a picker on first push; each chosen block is tagged. Shift/Ctrl select several.";
 
             _grid.Rows.Clear();
             var dirs = P.TestBlueprintDirs(d.Code);
