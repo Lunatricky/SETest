@@ -26,10 +26,24 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   setest restore <snapshot-id> [--to <folder>]
   setest move <blueprint> <folder> move under local (folder relative to local, """" = local); sidecar source paths follow
   setest delete <blueprint>... --yes   snapshot, then delete (no guards)
+  setest pbs <blueprint>           programmable blocks with their #number, grid, script stamp and project tags
+  setest tag <blueprint> --code FS --pb #0[,#2] [--push] [--dry-run]
+                                   Assign script: append the project tag ([FS]) to the name of untagged PBs (snapshot, check,
+                                   restore on failure); --push then runs Update scripts for that code
+  setest projections <blueprint>   projectors, what their projections hold and how deep they nest
+  setest clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]
+                                   remove projections (default --nested: only projections inside projected grids)
+  setest compare <a> <b>           block-by-block comparison (structure + paint), grids, block counts, PB scripts
+  setest compare <blueprint> --snapshot <id>   compare a snapshot (A) with the blueprint as it is now (B)
+  setest thumb <blueprint> [--set picture.png]   show or replace thumb.png (snapshot first)
+  setest lib --no-thumb            blueprints without a thumb.png
+  setest legacy                    what the legacy window left in _setest-backup (read only)
+  setest legacy import [--yes]     import those backups into .history under their original names and dates
+                                   (only into free retention slots; _setest-backup itself is never changed)
 <blueprint> is a path relative to local (Ships/Nau), a full path, or a folder name that is unique.
 ";
 
-        static readonly string[] OrgValueFlags = { "--all-with", "--exclude", "--to", "--folder" };
+        static readonly string[] OrgValueFlags = { "--all-with", "--exclude", "--to", "--folder", "--pb", "--snapshot", "--projector", "--set" };
 
         static int OrganizerCommand(string cmd, Pusher p, Args a, out bool handled)
         {
@@ -45,6 +59,13 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 case "restore": return RestoreCmd(p, a);
                 case "move": return MoveCmd(p, a);
                 case "delete": return DeleteCmd(p, a);
+                case "pbs": return PbsCmd(p, a);
+                case "tag": return TagCmd(p, a);
+                case "projections": return ProjectionsCmd(p, a);
+                case "clean-projections": return CleanProjectionsCmd(p, a);
+                case "compare": return CompareCmd(p, a);
+                case "thumb": return ThumbCmd(p, a);
+                case "legacy": return LegacyCmd(p, a);
             }
             handled = false;
             return 0;
@@ -81,6 +102,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             if (a.Get("--code") != null) rows = Library.WithCode(rows, a.Get("--code"), p.S);
             if (a.Get("--folder") != null) { var f = a.Get("--folder").Replace('\\', '/').Trim('/'); rows = rows.Where(e => LibraryScan.FolderOf(e.RelPath).Equals(f, StringComparison.OrdinalIgnoreCase) || LibraryScan.FolderOf(e.RelPath).StartsWith(f + "/", StringComparison.OrdinalIgnoreCase)); }
             if (a.Get("--name") != null) rows = rows.Where(e => e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0);
+            if (a.Has("--no-thumb")) rows = rows.Where(e => !e.HasThumb);
             var list = rows.OrderBy(e => e.Family, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.RelPath, StringComparer.OrdinalIgnoreCase).ToList();
             Console.WriteLine("REL PATH".PadRight(44) + "FAMILY".PadRight(24) + "BLOCKS".PadLeft(8) + "  CODES".PadRight(16) + "HASH");
             foreach (var e in list)
