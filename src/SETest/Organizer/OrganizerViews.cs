@@ -18,7 +18,7 @@ namespace SETest
         Label _dName, _dInfo, _dRecipeNote;
         TextBox _dFamily, _dVersion, _dSource, _dScripts, _dTags, _dNotes, _dPath;
         CheckBox _dCanonical;
-        Button _dSave, _dApply;
+        Button _dSave, _dApply, _dAssign;
         ComboBox _dSetup, _dApplyCode;
         DataGridView _dPbs;
 
@@ -34,6 +34,9 @@ namespace SETest
             _dName = new Label { AutoSize = true, MaximumSize = new Size(220, 0), Font = new Font("Segoe UI Semibold", 11f), ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 2) };
             _dInfo = new Label { AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 0, 0, 14) };
             side.Controls.Add(_dName); side.Controls.Add(_dInfo);
+            _dThumb = new PictureBox { Size = new Size(220, 124), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Panel, Margin = new Padding(0, 0, 0, 2), AccessibleName = "Thumbnail" };
+            _dThumbNote = new Label { AutoSize = true, ForeColor = Theme.Dim, Margin = new Padding(0, 0, 0, 12) };
+            side.Controls.Add(_dThumb); side.Controls.Add(_dThumbNote);
             side.Controls.Add(new Label { Text = "ACTIONS", AutoSize = true, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), Margin = new Padding(0, 0, 0, 6) });
             Func<string, bool, Action, Button> act = (text, primary, a) =>
             {
@@ -45,7 +48,11 @@ namespace SETest
             };
             act("Update scripts…", true, () => UpdateScripts(new List<BpEntry> { _detailEntry }, _code));
             _dApply = act("Apply recipe…", false, () => ApplyRecipe());
+            _dAssign = act("Assign script to PBs…", false, () => AssignScript(_detailEntry));
             act("Static test / Runtime test…", false, () => OpenTests(_detailEntry));
+            act("Compare with…", false, () => OpenCompare(_detailEntry));
+            act("Projections…", false, () => OpenProjections(_detailEntry));
+            act("Set thumbnail…", false, () => SetThumbnail(_detailEntry));
             act("Snapshot now", false, () => SnapshotNow(_detailEntry));
             act("Move to folder…", false, () => MoveBlueprint(_detailEntry));
             act("Open folder in Explorer", false, () => OpenFolder(_detailEntry.Path));
@@ -145,6 +152,10 @@ namespace SETest
             _dInfo.Text = e.RelPath + "\n" + e.Blocks.ToString("N0") + " blocks · " + e.Grids + " grid(s) · " + e.GridSize + "\n" + FmtSize(e.FolderBytes) + " · changed " + e.Changed.ToString("yyyy-MM-dd HH:mm") +
                 (DupStatus(e).Length > 0 ? "\n" + DupStatus(e) : "") + (e.Error != null ? "\nERROR " + e.Error : "") + (e.SidecarError != null ? "\nSidecar: " + e.SidecarError : "");
             _dPath.Text = e.RelPath;
+            ShowDetailThumb(e);
+            var untaggedPbs = (e.Pbs ?? new List<BpPb>()).Count(pb => !S.Projects.Any(p => (pb.Name ?? "").IndexOf(p.PbTag, StringComparison.OrdinalIgnoreCase) >= 0));
+            _dAssign.Text = "Assign script to PBs…" + (untaggedPbs > 0 ? "  (" + untaggedPbs + " untagged)" : "");
+            _dAssign.Enabled = e.HasPb;
             _dFamily.Text = e.Family ?? "";
             _dVersion.Text = e.Version ?? "";
             _dSource.Text = e.Source ?? "";
@@ -308,7 +319,17 @@ namespace SETest
             tickExact.Click += (o, e) => { foreach (var g in Dups.Where(x => x.Exact)) foreach (var m in g.Members.Where(m => !m.Baseline)) _dupTicked.Add(m.E.Path); RebuildDups(); };
             var keepAll = Theme.Button("Keep all (clear ticks)");
             keepAll.Click += (o, e) => { _dupTicked.Clear(); RebuildDups(); };
-            bar.Controls.AddRange(new Control[] { _dupDelete, tickExact, keepAll, Theme.Label("Nothing is deleted without a snapshot in .history. No other guards.", Theme.Dim) });
+            var dupCmp = Theme.Button("Compare selected with baseline…");
+            dupCmp.Click += (o, e) =>
+            {
+                var m = _dupGrid.CurrentRow == null ? null : _dupGrid.CurrentRow.Tag as DupMember;
+                var g = m == null ? (_dupGrid.CurrentRow == null ? null : _dupGrid.CurrentRow.Tag as DupGroup) : Dups.FirstOrDefault(x => x.Members.Contains(m));
+                if (g == null) return;
+                var bl = g.Members.FirstOrDefault(x => x.Baseline) ?? g.Members[0];
+                var other = m != null && m != bl ? m : g.Members.FirstOrDefault(x => x != bl);
+                if (other != null) OpenCompare(bl.E, other.E);
+            };
+            bar.Controls.AddRange(new Control[] { _dupDelete, tickExact, keepAll, dupCmp, Theme.Label("Nothing is deleted without a snapshot in .history. No other guards.", Theme.Dim) });
             head.Controls.Add(bar);
 
             _dupGrid = new DataGridView();
@@ -401,7 +422,11 @@ namespace SETest
             open.Click += (o, e) => OpenFolder(H == null ? null : H.Root);
             var refresh = Theme.Button("Refresh");
             refresh.Click += (o, e) => LoadHistory();
-            bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, open, refresh });
+            var cmp = Theme.Button("Compare with current…");
+            cmp.Click += (o, e) => CompareSnapshotWithCurrent(_histGrid.CurrentRow == null ? null : _histGrid.CurrentRow.Tag as SnapshotInfo);
+            var legacy = Theme.Button("Import legacy backups…");
+            legacy.Click += (o, e) => ImportLegacy();
+            bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, cmp, open, refresh, legacy });
             head.Controls.Add(bar);
 
             _histGrid = new DataGridView();

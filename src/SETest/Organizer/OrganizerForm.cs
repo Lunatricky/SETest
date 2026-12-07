@@ -240,6 +240,7 @@ namespace SETest
             file.DropDownItems.Add(Item("Exit", Close));
             var tools = new ToolStripMenuItem("Tools") { ForeColor = Theme.Txt };
             tools.DropDownItems.Add(Item("Legacy SETest window (push, watcher, groups)…", () => new MainForm(S).Show()));
+            tools.DropDownItems.Add(Item("Import legacy _setest-backup into .history…", ImportLegacy));
             tools.DropDownItems.Add(Item("Open settings.json", () => { try { Process.Start("notepad.exe", "\"" + Program.SettingsPath + "\""); } catch (Exception ex) { Error(ex); } }));
             tools.DropDownItems.Add(Item("Open log", () => { try { Process.Start("notepad.exe", "\"" + Path.Combine(Program.ExeDir, "setest.log") + "\""); } catch (Exception ex) { Error(ex); } }));
             var help = new ToolStripMenuItem("Help") { ForeColor = Theme.Txt };
@@ -450,6 +451,11 @@ namespace SETest
             var bStatic = Theme.Button("Static test ticked"); bStatic.Click += (o, e) => StaticTicked();
             _scriptBar.Controls.AddRange(new Control[] { _btnUpdateAll, bTick, bUntick, bStatic, Theme.Label("Each ticked grid gets its own snapshot, Custom Data merge and result.", Theme.Dim) });
             head.Controls.Add(_libTitle); head.Controls.Add(_libSub); head.Controls.Add(_scriptBar);
+            var thumbs = new CheckBox { Text = "Thumbnails", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right, AccessibleName = "Thumbnails" };
+            thumbs.Location = new Point(head.Width - 110, 4);
+            thumbs.CheckedChanged += (o, e) => ToggleThumbs(thumbs.Checked);
+            head.Controls.Add(thumbs);
+            _thumbToggle = thumbs;
 
             _grid = new DataGridView();
             Theme.StyleGrid(_grid);
@@ -464,6 +470,11 @@ namespace SETest
             AddCol(_grid, "changed", "Changed", 120);
             AddCol(_grid, "status", "Status", 190);
             AddCol(_grid, "tags", "Tags", 160, fill: true);
+            // thumbnails: last column (CreateCells fills columns by index) shown second; filled lazily in GridFormatting
+            var thumbCol = new DataGridViewImageColumn { Name = "thumb", HeaderText = "", Width = 88, ImageLayout = DataGridViewImageCellLayout.Zoom, Visible = false, SortMode = DataGridViewColumnSortMode.NotSortable };
+            thumbCol.DefaultCellStyle.NullValue = null;
+            _grid.Columns.Add(thumbCol);
+            thumbCol.DisplayIndex = 1;
             _grid.CellFormatting += GridFormatting;
             _grid.CellMouseClick += GridClick;
             _grid.CellDoubleClick += (o, e) => { var x = RowEntry(_grid, e.RowIndex); if (x != null) ShowDetail(x); };
@@ -651,6 +662,7 @@ namespace SETest
                         StatusCell(e),
                         e.TagsText);
                     r.Tag = e;
+                    if (_showThumbs) r.Height = 50;
                     rows.Add(r);
                 }
             }
@@ -695,6 +707,7 @@ namespace SETest
                 e.CellStyle.ForeColor = col == "status" ? Theme.Warn : col == "name" ? Theme.Txt : Theme.Dim;
                 return;
             }
+            if (col == "thumb") { e.Value = SmallThumb(row.Tag as BpEntry); e.FormattingApplied = true; return; }
             var s = e.Value as string ?? "";
             if (col == "status")
                 e.CellStyle.ForeColor = s.StartsWith("ERROR") || s.Contains("EXACT") || s.Contains("BAD") ? Theme.Bad : s.Contains("NEAR") ? Theme.Warn : s.Contains("CANONICAL") ? Theme.Ok : Theme.Dim;
@@ -767,6 +780,9 @@ namespace SETest
             m.Items.Add(Item("Open details", () => { var e = pick(); if (e != null) ShowDetail(e); }));
             m.Items.Add(Item("Update scripts…", () => { var e = pick(); if (e != null) UpdateScripts(new List<BpEntry> { e }, _code); }));
             m.Items.Add(Item("Static test…", () => { var e = pick(); if (e != null) OpenTests(e); }));
+            m.Items.Add(Item("Assign script to PBs…", () => { var e = pick(); if (e != null) AssignScript(e); }));
+            m.Items.Add(Item("Compare with…", () => { var e = pick(); if (e != null) OpenCompare(e); }));
+            m.Items.Add(Item("Projections…", () => { var e = pick(); if (e != null) OpenProjections(e); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
             m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));
