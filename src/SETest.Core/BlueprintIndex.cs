@@ -142,6 +142,13 @@ namespace SETest.Core
         public event Action Updated;
         /// <summary>A refresh finished (raised from a background thread).</summary>
         public event Action<IndexStats> Done;
+        /// <summary>A refresh threw (raised from a background thread). Done is not raised then.</summary>
+        public event Action<Exception> Failed;
+        /// <summary>What the running refresh is doing. Read from any thread; ProgressTotal is 0 until the folder scan is finished.</summary>
+        public volatile string ProgressPhase = "";
+        public int ProgressDone, ProgressTotal, ProgressReused;
+        public DateTime ProgressStarted;
+        public string LastError { get; private set; }
 
         public BlueprintIndex(string cachePath, string root) { CachePath = cachePath; Root = root; }
 
@@ -167,8 +174,10 @@ namespace SETest.Core
             return idx;
         }
 
+        readonly object _saveGate = new object();
         public void Save()
         {
+            lock (_saveGate)
             try
             {
                 var f = new BpIndexFile { Version = FormatVersion, Root = Root, Entries = _entries };
@@ -189,7 +198,12 @@ namespace SETest.Core
             return Task.Run(() =>
             {
                 try { var st = Refresh(); var d = Done; if (d != null) d(st); }
-                catch (Exception ex) { Log.Error("Blueprint index refresh failed: " + ex.Message); }
+                catch (Exception ex)
+                {
+                    LastError = ex.Message;
+                    Log.Error("Blueprint index refresh failed: " + ex);
+                    var f = Failed; if (f != null) f(ex);
+                }
             });
         }
 
@@ -200,8 +214,10 @@ namespace SETest.Core
             var ct = _cts.Token;
             var sw = Stopwatch.StartNew();
             var st = new IndexStats();
+            LastError = null; ProgressPhase = "Scanning folders"; ProgressDone = 0; ProgressTotal = 0; ProgressReused = 0; ProgressStarted = DateTime.Now;
             try
             {
+                if (string.IsNullOrEmpty(Root) || !Directory.Exists(Root)) throw new DirectoryNotFoundException("The blueprints folder does not exist: " + Root);
                 var old = new Dictionary<string, BpEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var e in _entries) old[e.Path] = e;
                 var dirs = LibraryScan.BlueprintDirs(Root);
@@ -223,21 +239,48 @@ namespace SETest.Core
                     else todo.Add(dir);
                 }
                 st.Total = dirs.Count;
+                ProgressTotal = dirs.Count; ProgressReused = st.Reused; ProgressDone = st.Reused; ProgressPhase = todo.Count == 0 ? "Checking folders" : "Reading blueprints";
                 // show what we have right away; blueprints still to parse keep their old entry (or are missing until parsed)
                 foreach (var dir in todo) { BpEntry o; if (old.TryGetValue(dir, out o)) result[dir] = o; }
+                ReadSidecars(result.Values);
                 Publish(result);
+                // the very biggest files start first so they don't become a long tail, small ones follow so the list fills in quickly, the next-biggest ones go in the middle
+                var sized = todo.Select(d => new { d, n = SbcLength(d) }).OrderByDescending(x => x.n).Select(x => x.d).ToList();
+                var big1 = sized.Take(8); var big2 = sized.Skip(8).Take(16);
+                var rest = sized.Skip(24).Reverse().ToList();
+                var order = big1.Concat(rest.Take(300)).Concat(big2).Concat(rest.Skip(300)).ToList();
                 int done = 0, errors = 0;
+                long lastPublish = Environment.TickCount, lastSave = Environment.TickCount;
+                var pubGate = new object();
                 try
                 {
-                    Parallel.ForEach(todo, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(2, Math.Min(4, Environment.ProcessorCount)), CancellationToken = ct }, dir =>
+                    // NoBuffering: one blueprint at a time per thread. The default range partitioner hands out chunks, so the big files that
+                    // sit next to each other in 'order' ended up on one thread (a 60 s single-core tail on the real library).
+                    Parallel.ForEach(System.Collections.Concurrent.Partitioner.Create(order, System.Collections.Concurrent.EnumerablePartitionerOptions.NoBuffering), new ParallelOptions { MaxDegreeOfParallelism = Threads(), CancellationToken = ct }, dir =>
                     {
+                        var t0 = Environment.TickCount;
                         var e = Parse(dir);
+                        if (Environment.TickCount - t0 > 5000) Log.Info("Slow blueprint (" + ((Environment.TickCount - t0) / 1000) + " s, " + (e.SbcSize >> 20) + " MB): " + dir);
                         if (e.Error != null) Interlocked.Increment(ref errors);
                         result[dir] = e;
-                        if (Interlocked.Increment(ref done) % 20 == 0) Publish(result);
+                        var n = Interlocked.Increment(ref done);
+                        ProgressDone = st.Reused + n;
+                        var now = Environment.TickCount;
+                        if (now - lastPublish > 700 && Monitor.TryEnter(pubGate))
+                        {
+                            try
+                            {
+                                lastPublish = now;
+                                Publish(result);
+                                // keep what was read so far: closing the window half way loses nothing
+                                if (now - lastSave > 20000) { lastSave = now; Save(); }
+                            }
+                            finally { Monitor.Exit(pubGate); }
+                        }
                     });
                 }
                 catch (OperationCanceledException) { st.Cancelled = true; }
+                ProgressPhase = "Reading sidecars";
                 st.Reparsed = done; st.Errors = errors;
                 st.Removed = old.Keys.Count(k => !dirs.Contains(k, StringComparer.OrdinalIgnoreCase));
                 ReadSidecars(result.Values);
@@ -247,11 +290,25 @@ namespace SETest.Core
             finally
             {
                 sw.Stop(); st.Elapsed = sw.Elapsed;
+                ProgressPhase = "";
                 lock (_gate) { _refreshing = false; _cts = null; }
             }
             LastStats = st;
             Log.Info("Blueprint index: " + st);
             return st;
+        }
+
+        /// <summary>Parse threads: BPO_INDEX_THREADS overrides (for tuning), else a few, because the files are big and the disk is shared with the game.</summary>
+        static int Threads()
+        {
+            int n;
+            if (int.TryParse(Environment.GetEnvironmentVariable("BPO_INDEX_THREADS"), out n) && n > 0) return Math.Min(n, 32);
+            return Math.Max(2, Math.Min(8, Environment.ProcessorCount / 2));
+        }
+
+        static long SbcLength(string dir)
+        {
+            try { return new FileInfo(System.IO.Path.Combine(dir, "bp.sbc")).Length; } catch { return 0; }
         }
 
         public BpEntry Find(string dirOrName)

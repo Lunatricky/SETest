@@ -43,6 +43,7 @@ namespace SETest.Core.Tests
                 new KeyValuePair<string, Action>("LibraryScan", LibraryScanTests),
                 new KeyValuePair<string, Action>("Move", MoveTests),
                 new KeyValuePair<string, Action>("Manifest", ManifestTests),
+                new KeyValuePair<string, Action>("IndexLoad", IndexLoadTests),
             };
             foreach (var t in tests)
             {
@@ -235,6 +236,38 @@ namespace SETest.Core.Tests
         }
 
         // ---------- library ----------
+        static void IndexLoadTests()
+        {
+            // a missing blueprints folder is reported (Failed event, LastError), not swallowed into an empty list
+            var missing = new BlueprintIndex(Path.Combine(Tmp, "idx-missing", "c.json"), Path.Combine(Tmp, "idx-missing", "nope"));
+            Exception got = null; var failed = new System.Threading.ManualResetEventSlim(false);
+            missing.Failed += ex => { got = ex; failed.Set(); };
+            missing.RefreshAsync();
+            Check("Failed raised for a missing folder", failed.Wait(10000) && got is DirectoryNotFoundException, got == null ? "no event" : got.Message);
+            Check("LastError set and refresh finished", missing.LastError != null && !missing.IsRefreshing);
+
+            // 60 blueprints: progress reaches the total, the second run reads everything from the cache (grid hash included)
+            var local = Path.Combine(Tmp, "idx-many", "local");
+            for (int i = 0; i < 60; i++)
+                WriteBp(Path.Combine(local, "F" + (i % 5), "Bp" + i), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", i, 0, 0)));
+            var cache = Path.Combine(Tmp, "idx-many", "cache.json");
+            var idx = new BlueprintIndex(cache, local);
+            var st = idx.Refresh();
+            Eq("first run parses all", 60, st.Reparsed);
+            Eq("progress reached the total", 60, idx.ProgressDone);
+            Eq("progress total", 60, idx.ProgressTotal);
+            Check("every entry has a grid hash", idx.Entries.All(e => !string.IsNullOrEmpty(e.GridHash)));
+            var idx2 = BlueprintIndex.LoadCache(cache, local);
+            Eq("cache holds all entries before any refresh", 60, idx2.Entries.Count);
+            var st2 = idx2.Refresh();
+            Eq("second run: all from cache", 60, st2.Reused);
+            Eq("second run: nothing re-parsed", 0, st2.Reparsed);
+            Eq("grid hash kept from cache", idx.Entries.First(e => e.Name == "Bp7").GridHash, idx2.Entries.First(e => e.Name == "Bp7").GridHash);
+            // touching one bp.sbc re-parses just that one
+            File.SetLastWriteTimeUtc(Path.Combine(local, "F2", "Bp7", "bp.sbc"), DateTime.UtcNow.AddHours(1));
+            Eq("changed blueprint re-parsed only", 1, BlueprintIndex.LoadCache(cache, local).Refresh().Reparsed);
+        }
+
         static void LibraryScanTests()
         {
             var local = Path.Combine(Tmp, "scan", "local");

@@ -72,7 +72,15 @@ namespace SETest
             ShowTab("lib");
 
             Load += (o, e) => Start();
-            FormClosing += (o, e) => { if (Idx != null) Idx.Cancel(); };
+            FormClosing += (o, e) =>
+            {
+                _loadTimer.Stop();
+                if (Idx == null) return;
+                Idx.Cancel();
+                // let the index write what it has read so far (cache), but never hang the window
+                var w = System.Diagnostics.Stopwatch.StartNew();
+                while (Idx.IsRefreshing && w.ElapsedMilliseconds < 5000) System.Threading.Thread.Sleep(50);
+            };
         }
 
         void Start()
@@ -93,17 +101,101 @@ namespace SETest
             try
             {
                 Idx = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir);
-                Idx.Done += st => { try { BeginInvoke((Action)(() => { if (!IsDisposed) { Reload(); SetStatus("Library indexed: " + st); } })); } catch { } };
+                Idx.Done += st => { try { BeginInvoke((Action)(() => { if (!IsDisposed) LoadDone(st); })); } catch { } };
+                Idx.Failed += ex => { try { BeginInvoke((Action)(() => { if (!IsDisposed) LoadFailed(ex); })); } catch { } };
                 Reload();
                 RefreshIndex();
             }
-            catch (Exception ex) { SetStatus("Could not open the library: " + ex.Message); Log.Error(ex.ToString()); }
+            catch (Exception ex) { LoadFailed(ex); }
+        }
+
+        // ---------- loading the library (background, with progress) ----------
+
+        Panel _banner, _bannerBar;
+        Label _bannerText;
+        LinkLabel _bannerRetry;
+        readonly Timer _loadTimer = new Timer { Interval = 400 };
+        int _shownCount = -1;
+        DateTime _lastPartial = DateTime.MinValue;
+
+        void BuildBanner()
+        {
+            _banner = new Panel { Dock = DockStyle.Top, Height = 34, BackColor = Theme.Panel, Visible = false };
+            _bannerBar = new Panel { Dock = DockStyle.Bottom, Height = 3, BackColor = Theme.Acc, Width = 0 };
+            var barHost = new Panel { Dock = DockStyle.Bottom, Height = 3, BackColor = Theme.Line };
+            barHost.Controls.Add(_bannerBar);
+            _bannerBar.Dock = DockStyle.Left;
+            _bannerText = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(14, 0, 0, 0), ForeColor = Theme.Txt };
+            _bannerRetry = new LinkLabel { Dock = DockStyle.Right, Width = 90, TextAlign = ContentAlignment.MiddleCenter, Text = "Retry", LinkColor = Theme.Acc, ActiveLinkColor = Theme.Acc, Visible = false };
+            _bannerRetry.LinkClicked += (o, e) => RefreshIndex();
+            _banner.Controls.Add(_bannerText);
+            _banner.Controls.Add(_bannerRetry);
+            _banner.Controls.Add(barHost);
+            _loadTimer.Tick += (o, e) => LoadTick();
+        }
+
+        void ShowBanner(string text, Color color, double fraction = -1, bool retry = false)
+        {
+            _banner.Visible = true;
+            _bannerText.Text = text; _bannerText.ForeColor = color;
+            _bannerRetry.Visible = retry;
+            _bannerBar.BackColor = color == Theme.Bad ? Theme.Bad : Theme.Acc;
+            _bannerBar.Width = fraction < 0 ? 0 : (int)(_banner.Width * Math.Max(0, Math.Min(1, fraction)));
+        }
+
+        static string Clock(TimeSpan t) { return (int)t.TotalMinutes + ":" + t.Seconds.ToString("00"); }
+
+        void LoadTick()
+        {
+            if (Idx == null || !Idx.IsRefreshing) { _loadTimer.Stop(); return; }
+            var tot = Idx.ProgressTotal; var done = Idx.ProgressDone;
+            var el = DateTime.Now - Idx.ProgressStarted;
+            string text;
+            if (tot == 0) text = "Scanning folders under " + P.BlueprintsDir + "…  " + Clock(el);
+            else if (Idx.ProgressPhase == "Reading sidecars") text = "Reading sidecars of " + tot + " blueprints…  " + Clock(el);
+            else
+            {
+                text = "Loading library: " + done.ToString("N0") + " of " + tot.ToString("N0") + " blueprints" + (Idx.ProgressReused > 0 ? " (" + Idx.ProgressReused.ToString("N0") + " from cache)" : "") + "  ·  " + Clock(el) +
+                       (Entries.Count == 0 && done < tot ? "  ·  the list fills in as blueprints are read" : "");
+            }
+            ShowBanner(text, Theme.Txt, tot == 0 ? 0 : done / (double)tot);
+            SetStatus(text);
+            // fill the list in while it loads, at most every 2.5 s and only when something new arrived
+            if (Idx.Entries.Count != _shownCount && (DateTime.Now - _lastPartial).TotalMilliseconds > 2500)
+            {
+                _lastPartial = DateTime.Now;
+                try { Reload(); } catch (Exception ex) { Log.Error("Partial reload: " + ex); }
+            }
+        }
+
+        void LoadDone(IndexStats st)
+        {
+            _loadTimer.Stop();
+            Reload();
+            var msg = "Library indexed: " + st;
+            SetStatus(msg);
+            if (st.Total == 0) ShowBanner("No blueprints found under " + P.BlueprintsDir + " (a blueprint is a folder with a bp.sbc).", Theme.Warn, -1, true);
+            else if (st.Errors > 0) ShowBanner(st.Errors + " blueprint(s) could not be read; they are listed with ERROR in the Status column.  " + st, Theme.Warn, -1, false);
+            else _banner.Visible = false;
+        }
+
+        void LoadFailed(Exception ex)
+        {
+            _loadTimer.Stop();
+            Log.Error("Library load failed: " + ex);
+            SetStatus("Could not load the library: " + ex.Message);
+            ShowBanner("Could not load the library from " + P.BlueprintsDir + ": " + ex.Message, Theme.Bad, 0, true);
+            if (Entries.Count == 0) Reload();
         }
 
         internal void RefreshIndex()
         {
             if (Idx == null) return;
+            if (Idx.IsRefreshing) return;
             SetStatus("Indexing " + P.BlueprintsDir + "…");
+            if (Entries.Count == 0) ShowBanner("Scanning folders under " + P.BlueprintsDir + "…", Theme.Txt, 0);
+            _lastPartial = DateTime.Now;
+            _loadTimer.Start();
             Idx.RefreshAsync();
         }
 
@@ -182,7 +274,9 @@ namespace SETest
             ss.Items.Add(_status); ss.Items.Add(_statusRight);
 
             _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+            BuildBanner();
             Controls.Add(_content);
+            Controls.Add(_banner);
             Controls.Add(top);
             Controls.Add(menu);
             Controls.Add(ss);
@@ -271,7 +365,9 @@ namespace SETest
         void Reload()
         {
             if (Idx == null) return;
-            Entries = Idx.Entries.Where(e => e != null).ToList();
+            var snapshot = Idx.Entries;
+            _shownCount = snapshot.Count;
+            Entries = snapshot.Where(e => e != null).ToList();
             Library.AssignCodes(Entries, S.Projects);
             Dups = Duplicates.Find(Entries);
             _dupStatus.Clear();
