@@ -6,6 +6,22 @@ Space Engineers script test runner for the Lunatricky scripts (Flight Systems, C
 
 It puts the script MDK deployed into the programmable block of your test blueprints, stamps it with the commit it came from, optionally clears the script's own Custom Data, and deletes `bp.sbcB5` so the game loads the new version.
 
+## SE Blueprint Organizer (v1)
+
+The window is now **SE Blueprint Organizer**; the command line keeps the `setest` name. The previous window (push, watcher, groups, families) is still there under **Tools > Legacy SETest window**.
+
+- **Library**: every blueprint under `BlueprintsDir` (local), at any folder depth. `.history` and `_setest-backup` are skipped, and a folder with a `bp.sbc` is a blueprint (its subfolders are not scanned). Left: scripts with counts (exact project codes only, from the sidecar `scripts`, PB stamps and the project's PB tag; free-form tags never count) and the folder tree. Right: blueprints grouped by family with badges (exact / near duplicates, canonical ★, no recipe.json, script current ✓ or behind ↑). Double-click for details.
+- **Script view**: pick a script on the left. Every blueprint carrying that code is listed with a tick box; **Update all ticked** runs Update scripts on each ticked grid independently (own snapshot, own Custom Data merge, own result).
+- **Details**: sidecar editor (family, version, source path relative to local, scripts, tags, notes, canonical), scripts on the grid against the local build, and actions: Update scripts, Apply recipe (only with a recipe.json), Static test / Runtime test, Snapshot now, Move, Delete.
+- **Update scripts**: snapshot → push the local build into the tagged PBs (projected copies too) → fill only the *missing* keys of the script's own Custom Data sections from recipe.json (player values and key order kept) → read back and check → restore from the snapshot if the check fails. Without a recipe.json the recipe steps and INI defaults are skipped, not errors. Options: reset own sections (open decision), wipe all Custom Data on the script PBs, overwrite PBs stamped by another project. Grids with no tagged PB are skipped.
+- **Static test** only reads: sidecar, tagged PBs hold a script, the recipe's groups / blocks / Custom Data (default setup Full), INI defaults only right after a fresh install, and other scripts' sections in a script PB flagged for manual review. **Runtime test** is a checklist for now; ticking all records `tested` in the sidecar.
+- **Duplicates**: exact = same grid hash (block types, subtypes, positions, orientation, paint and skin per grid, projections included; names, owners, ids, programs and Custom Data ignored). Near = similar names (V2, dates, copy, (n), _1 / _1_1 stripped) and block count within 10 % of the baseline (canonical, else newest). Tick and **Snapshot and delete**; there are no other guards.
+- **History**: snapshots in `Blueprints\.history\<family>\` (7-Zip when `7z.exe` is found, else Zip; verified before it counts), newest 1-2 per family (`SnapshotsPerFamily`). Each one has a json beside it (trigger, path when taken, sizes, the script's own Custom Data when Update scripts took it). Restore snapshots the current folder first; Restore as a copy puts it next to the original.
+- Every write to a `bp.sbc` (Update scripts, Apply recipe, legacy push, delete, restore) snapshots first. Sidecar-only edits and moves do not.
+- Project manifests are now `blueprint-organizer.json`; `setest.json` is still read when the new file is missing. `recipe.json` is optional.
+- New settings: `HistoryDir` (empty = `.history` beside local), `SnapshotsPerFamily` (1-2, default 2), `SnapshotFormat` (`auto` | `zip` | `7z`), `SevenZipExe`.
+- Workshop prep is a placeholder in v1.
+
 ## Build and publish
 
 - Visual Studio 2022 (".NET desktop development" workload), C# on .NET Framework 4.8. No NuGet packages.
@@ -188,8 +204,19 @@ powershell -ExecutionPolicy Bypass -File tools\selftest.ps1
 
 This runs in a sandbox under `%TEMP%\setest-selftest` with its own settings and project manifests, plus one copy of a small real blueprint named `TEST-FS-SetestSelftest`. The groups, sidecar, families, recipes, watcher-with-group and projector sections use sandbox copies of real blueprints (`-ProjSource`, default `H2 Missile_1`, provides a projector holding a PB; a nested projection is built from it). Both are removed afterwards (the sandbox is kept for inspection). No real blueprint or manifest is edited.
 
+Organizer tests (never touch the real local folder):
+
+```powershell
+tests\SETest.Core.Tests\bin\Debug\SETest.Core.Tests.exe          # unit tests, scratch under %TEMP%\bpo-tests
+powershell -ExecutionPolicy Bypass -File tools\bpo-selftest.ps1     # CLI flow in %TEMP%\bpo-sandbox, real blueprints copied read-only
+powershell -STA -ExecutionPolicy Bypass -File tools\bpo-gui-shots.ps1   # window captures of the sandbox to %TEMP%\bpo-shots
+```
+
 ## Layout
 
 - `src\SETest.Core`: settings, manifests, git stamp, blueprint XML (`Blueprint.cs`, streaming readers `BlueprintInfo.cs`, `BlueprintIndex.cs`, `BlueprintScan.cs` on the shared projector-aware walker `BlueprintWalk.cs`), INI sections, push (`Pusher.cs`, `PusherGroups.cs`), watcher, `Groups.cs`, `Sidecar.cs`, `Families.cs`, `Recipe.cs`. Shared by both front ends.
 - `src\SETest`: `Program.cs` (window or CLI), `Cli.cs` + `CliMore.cs`, `MainForm.cs` + `MainFormMore.cs`, `Dialogs.cs` + `DialogsMore.cs`, `Theme.cs`.
-- `tools\publish.ps1`, `tools\selftest.ps1`.
+- `src\SETest.Core\Organizer`: `Library.cs` (nested scan, codes, grid hash, name normalising, duplicates, move/delete), `HistoryStore.cs` (snapshots), `ScriptUpdate.cs` (Update scripts), `StaticTest.cs`.
+- `src\SETest\Organizer`: `OrganizerForm.cs` + `OrganizerViews.cs` (main window, details, duplicates, history), `OrganizerDialogs.cs`; `CliOrganizer.cs` for the organizer commands.
+- `tests\SETest.Core.Tests`: console test runner.
+- `tools\publish.ps1`, `tools\selftest.ps1`, `tools\bpo-selftest.ps1`, `tools\bpo-gui-shots.ps1`.
