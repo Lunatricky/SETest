@@ -1,0 +1,770 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using SETest.Core;
+
+namespace SETest
+{
+    /// <summary>SE Blueprint Organizer main window: Library (scripts, folders, families, script view with bulk update),
+    /// blueprint details, Duplicates, History and a Workshop stub. The legacy SETest window is under Tools.</summary>
+    partial class OrganizerForm : Form
+    {
+        public const string AppTitle = "SE Blueprint Organizer";
+
+        internal readonly AppSettings S;
+        internal readonly Pusher P;
+        internal BlueprintIndex Idx;
+        internal HistoryStore H;
+        internal ScriptUpdater Up;
+
+        internal List<BpEntry> Entries = new List<BpEntry>();
+        internal List<DupGroup> Dups = new List<DupGroup>();
+        readonly Dictionary<string, string> _dupStatus = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, bool> _hasRecipe = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        readonly Dictionary<string, string> _latestStamp = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        // view state
+        string _code;              // null = all blueprints
+        string _folder;            // null = everything, "" = only directly in local
+        string _search = "";
+        readonly HashSet<string> _collapsed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _unticked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int _busy;
+
+        // chrome
+        Panel _content, _libPanel, _detailPanel, _dupPanel, _histPanel, _workPanel;
+        FlowLayoutPanel _tabs;
+        readonly Dictionary<string, Button> _tabButtons = new Dictionary<string, Button>();
+        string _tab = "lib";
+        TextBox _searchBox;
+        ToolStripStatusLabel _status, _statusRight;
+
+        // library
+        ListBox _scripts;
+        TreeView _folders;
+        DataGridView _grid;
+        Label _libTitle, _libSub;
+        FlowLayoutPanel _scriptBar;
+        Button _btnUpdateAll;
+        Panel _libHead;
+
+        public OrganizerForm(AppSettings s)
+        {
+            S = s;
+            P = new Pusher(s);
+            Text = AppTitle;
+            BackColor = Theme.Bg; ForeColor = Theme.Txt; Font = Theme.Ui;
+            Size = new Size(1360, 840); MinimumSize = new Size(1000, 600);
+            StartPosition = FormStartPosition.CenterScreen;
+            try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
+
+            BuildChrome();
+            BuildLibrary();
+            BuildDetail();
+            BuildDuplicates();
+            BuildHistory();
+            BuildWorkshop();
+            ShowTab("lib");
+
+            Load += (o, e) => Start();
+            FormClosing += (o, e) => { if (Idx != null) Idx.Cancel(); };
+        }
+
+        void Start()
+        {
+            H = P.History;
+            H.FamilyOf = d => { var e = Idx == null ? null : Idx.Find(d); return e == null ? null : e.Family; };
+            Up = new ScriptUpdater(S, H) { FamilyOf = H.FamilyOf };
+            foreach (var p in S.Projects)
+            {
+                _hasRecipe[p.Code] = File.Exists(Recipes.PathFor(p));
+                try
+                {
+                    var ps = P.Prepare(p.Code);
+                    var m = ps == null || ps.Stamp == null ? null : PbBlock.StampRx.Match(ps.Stamp.Split('\n')[0]);
+                    if (m != null && m.Success) _latestStamp[p.Code] = m.Groups["code"].Value.ToUpperInvariant() + " " + m.Groups["sha"].Value;
+                } catch (Exception ex) { Log.Info("No local build for " + p.Code + ": " + ex.Message); }
+            }
+            try
+            {
+                Idx = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir);
+                Idx.Done += st => { try { BeginInvoke((Action)(() => { if (!IsDisposed) { Reload(); SetStatus("Library indexed: " + st); } })); } catch { } };
+                Reload();
+                RefreshIndex();
+            }
+            catch (Exception ex) { SetStatus("Could not open the library: " + ex.Message); Log.Error(ex.ToString()); }
+        }
+
+        internal void RefreshIndex()
+        {
+            if (Idx == null) return;
+            SetStatus("Indexing " + P.BlueprintsDir + "…");
+            Idx.RefreshAsync();
+        }
+
+        // ---------- chrome ----------
+
+        class DarkColors : ProfessionalColorTable
+        {
+            public override Color MenuItemSelected { get { return Theme.Sel; } }
+            public override Color MenuItemBorder { get { return Theme.BtnLine; } }
+            public override Color MenuBorder { get { return Theme.Line; } }
+            public override Color MenuItemSelectedGradientBegin { get { return Theme.Sel; } }
+            public override Color MenuItemSelectedGradientEnd { get { return Theme.Sel; } }
+            public override Color MenuItemPressedGradientBegin { get { return Theme.Panel; } }
+            public override Color MenuItemPressedGradientEnd { get { return Theme.Panel; } }
+            public override Color MenuStripGradientBegin { get { return Theme.Side; } }
+            public override Color MenuStripGradientEnd { get { return Theme.Side; } }
+            public override Color ToolStripDropDownBackground { get { return Theme.Panel; } }
+            public override Color ImageMarginGradientBegin { get { return Theme.Panel; } }
+            public override Color ImageMarginGradientMiddle { get { return Theme.Panel; } }
+            public override Color ImageMarginGradientEnd { get { return Theme.Panel; } }
+            public override Color SeparatorDark { get { return Theme.Line; } }
+            public override Color SeparatorLight { get { return Theme.Line; } }
+            public override Color StatusStripGradientBegin { get { return Theme.Side; } }
+            public override Color StatusStripGradientEnd { get { return Theme.Side; } }
+        }
+
+        ToolStripMenuItem Item(string text, Action a, Keys keys = Keys.None)
+        {
+            var i = new ToolStripMenuItem(text) { ForeColor = Theme.Txt, ShortcutKeys = keys };
+            i.Click += (o, e) => a();
+            return i;
+        }
+
+        void BuildChrome()
+        {
+            var menu = new MenuStrip { BackColor = Theme.Side, ForeColor = Theme.Txt, Renderer = new ToolStripProfessionalRenderer(new DarkColors()) };
+            var file = new ToolStripMenuItem("File") { ForeColor = Theme.Txt };
+            file.DropDownItems.Add(Item("Refresh library", RefreshIndex, Keys.F5));
+            file.DropDownItems.Add(Item("Open local blueprints folder", () => OpenFolder(P.BlueprintsDir)));
+            file.DropDownItems.Add(Item("Open .history folder", () => OpenFolder(H == null ? null : H.Root)));
+            file.DropDownItems.Add(new ToolStripSeparator());
+            file.DropDownItems.Add(Item("Exit", Close));
+            var tools = new ToolStripMenuItem("Tools") { ForeColor = Theme.Txt };
+            tools.DropDownItems.Add(Item("Legacy SETest window (push, watcher, groups)…", () => new MainForm(S).Show()));
+            tools.DropDownItems.Add(Item("Open settings.json", () => { try { Process.Start("notepad.exe", "\"" + Program.SettingsPath + "\""); } catch (Exception ex) { Error(ex); } }));
+            tools.DropDownItems.Add(Item("Open log", () => { try { Process.Start("notepad.exe", "\"" + Path.Combine(Program.ExeDir, "setest.log") + "\""); } catch (Exception ex) { Error(ex); } }));
+            var help = new ToolStripMenuItem("Help") { ForeColor = Theme.Txt };
+            help.DropDownItems.Add(Item("About", () => MessageBox.Show(this,
+                AppTitle + "\nBuild " + GitInfo() + "\n\nLibrary: " + P.BlueprintsDir + "\nSnapshots: " + (H == null ? "" : H.Root + " (" + H.FormatText + ", keep " + H.KeepPerFamily + " per family)") +
+                "\n\nCommand line: setest help", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Information)));
+            menu.Items.Add(file); menu.Items.Add(tools); menu.Items.Add(help);
+
+            var top = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Side, Padding = new Padding(10, 8, 10, 6) };
+            _tabs = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Side };
+            foreach (var t in new[] { "lib|Library", "dup|Duplicates", "hist|History", "work|Workshop" })
+            {
+                var parts = t.Split('|');
+                var key = parts[0];
+                var b = new Button { Text = parts[1], FlatStyle = FlatStyle.Flat, AutoSize = true, Padding = new Padding(10, 2, 10, 2), Margin = new Padding(0, 0, 4, 0), Cursor = Cursors.Hand, BackColor = Theme.Side, ForeColor = Theme.Dim };
+                b.FlatAppearance.BorderSize = 0;
+                b.Click += (o, e) => ShowTab(key);
+                _tabButtons[key] = b;
+                _tabs.Controls.Add(b);
+            }
+            _searchBox = new TextBox { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
+            SetCue(_searchBox, "Search name, family, tag, code, folder");
+            var searchTimer = new Timer { Interval = 250 };
+            searchTimer.Tick += (o, e) => { searchTimer.Stop(); _search = _searchBox.Text.Trim(); if (_tab != "lib") ShowTab("lib"); RebuildGrid(); };
+            _searchBox.TextChanged += (o, e) => { searchTimer.Stop(); searchTimer.Start(); };
+            top.Controls.Add(_tabs);
+            top.Controls.Add(_searchBox);
+
+            var ss = new StatusStrip { BackColor = Theme.Side, ForeColor = Theme.Dim, Renderer = new ToolStripProfessionalRenderer(new DarkColors()), SizingGrip = false };
+            _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Dim };
+            _statusRight = new ToolStripStatusLabel { ForeColor = Theme.Dim };
+            ss.Items.Add(_status); ss.Items.Add(_statusRight);
+
+            _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+            Controls.Add(_content);
+            Controls.Add(top);
+            Controls.Add(menu);
+            Controls.Add(ss);
+            MainMenuStrip = menu;
+        }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        internal static void SetCue(TextBox t, string cue)
+        {
+            t.HandleCreated += (o, e) => { try { SendMessage(t.Handle, 0x1501, (IntPtr)1, cue); } catch { } };
+        }
+
+        static string GitInfo()
+        {
+            try { var v = typeof(OrganizerForm).Assembly.GetName().Version; return v.ToString(); } catch { return "?"; }
+        }
+
+        internal void ShowTab(string key)
+        {
+            _tab = key;
+            foreach (var kv in _tabButtons)
+            {
+                var on = kv.Key == key;
+                kv.Value.BackColor = on ? Theme.Sel : Theme.Side;
+                kv.Value.ForeColor = on ? Theme.Acc : Theme.Dim;
+            }
+            _content.SuspendLayout();
+            _content.Controls.Clear();
+            var p = key == "lib" ? (_detailEntry != null ? _detailPanel : _libPanel) : key == "dup" ? _dupPanel : key == "hist" ? _histPanel : _workPanel;
+            _content.Controls.Add(p);
+            _content.ResumeLayout();
+            if (key == "hist") LoadHistory();
+            if (key == "dup") RebuildDups();
+        }
+
+        internal void SetStatus(string text) { if (_status != null) _status.Text = text; }
+
+        internal void Error(Exception ex)
+        {
+            Log.Error(ex.ToString());
+            SetStatus("Error: " + ex.Message);
+            MessageBox.Show(this, ex.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
+        }
+
+        internal static void OpenFolder(string dir)
+        {
+            if (string.IsNullOrEmpty(dir)) return;
+            try { Directory.CreateDirectory(dir); Process.Start("explorer.exe", "\"" + dir + "\""); } catch { }
+        }
+
+        /// <summary>Run work off the UI thread; done runs back on it.</summary>
+        internal void Bg<T>(string what, Func<T> work, Action<T> done)
+        {
+            _busy++;
+            UseWaitCursor = true;
+            SetStatus(what + "…");
+            Task.Run(() =>
+            {
+                T r = default(T); Exception err = null;
+                try { r = work(); } catch (Exception ex) { err = ex; }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _busy--; if (_busy <= 0) { _busy = 0; UseWaitCursor = false; }
+                        if (IsDisposed) return;
+                        if (err != null) { Error(err); return; }
+                        try { done(r); } catch (Exception ex) { Error(ex); }
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        internal void Progress(string text)
+        {
+            try { BeginInvoke((Action)(() => SetStatus(text))); } catch { }
+        }
+
+        // ---------- data ----------
+
+        internal bool HasRecipe(string code) { bool b; return code != null && _hasRecipe.TryGetValue(code, out b) && b; }
+        internal string LatestStamp(string code) { string s; return code != null && _latestStamp.TryGetValue(code, out s) ? s : null; }
+
+        void Reload()
+        {
+            if (Idx == null) return;
+            Entries = Idx.Entries.Where(e => e != null).ToList();
+            Library.AssignCodes(Entries, S.Projects);
+            Dups = Duplicates.Find(Entries);
+            _dupStatus.Clear();
+            foreach (var g in Dups)
+                foreach (var m in g.Members)
+                {
+                    if (m.Baseline) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = g.Exact ? "has exact duplicates" : "near-duplicate baseline"; continue; }
+                    _dupStatus[m.E.Path] = g.Exact ? "EXACT DUPLICATE" : "NEAR " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%";
+                }
+            _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
+            _statusRight.Text = Entries.Count + " blueprints · " + Entries.Sum(e => e.Blocks).ToString("N0") + " blocks · " + (H == null ? "" : ".history " + H.FormatText);
+            RebuildSidebar();
+            RebuildFolders();
+            RebuildGrid();
+            if (_detailEntry != null)
+            {
+                var again = Entries.FirstOrDefault(e => string.Equals(e.Path, _detailEntry.Path, StringComparison.OrdinalIgnoreCase));
+                if (again == null) CloseDetail(); else if (!_detailDirty) ShowDetail(again);
+            }
+            if (_tab == "dup") RebuildDups();
+        }
+
+        internal string DupStatus(BpEntry e) { string s; return _dupStatus.TryGetValue(e.Path, out s) ? s : ""; }
+
+        // ---------- library ----------
+
+        class SideItem
+        {
+            public string Code, Title, Sub;
+            public int Count;
+            public bool Header;
+            public override string ToString() { return Title; }
+        }
+
+        void BuildLibrary()
+        {
+            _libPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+
+            var side = new Panel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
+            _scripts = new ListBox { Dock = DockStyle.Top, Height = 260, BackColor = Theme.Side, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, DrawMode = DrawMode.OwnerDrawVariable, IntegralHeight = false };
+            _scripts.AccessibleName = "Scripts";
+            _scripts.MeasureItem += (o, e) => { e.ItemHeight = ((SideItem)_scripts.Items[e.Index]).Header ? 26 : 42; };
+            _scripts.DrawItem += DrawSideItem;
+            _scripts.SelectedIndexChanged += (o, e) =>
+            {
+                var it = _scripts.SelectedItem as SideItem;
+                if (it == null) return;
+                if (it.Header) { if (_scripts.SelectedIndex + 1 < _scripts.Items.Count) _scripts.SelectedIndex++; return; }
+                if (_code == it.Code) return;
+                _code = it.Code;
+                _unticked.Clear();
+                if (_detailEntry != null) CloseDetail();
+                RebuildGrid();
+            };
+            var folderLabel = new Label { Text = "FOLDERS UNDER LOCAL", Dock = DockStyle.Top, Height = 28, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
+            _folders = new TreeView { Dock = DockStyle.Fill, BackColor = Theme.Side, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HideSelection = false, FullRowSelect = true, ShowLines = false, ItemHeight = 22 };
+            _folders.AfterSelect += (o, e) =>
+            {
+                var f = e.Node == null ? null : e.Node.Tag as string;
+                if (f == "*") f = null;
+                if (_folder == f) return;
+                _folder = f;
+                if (_detailEntry != null) CloseDetail();
+                RebuildGrid();
+            };
+            side.Controls.Add(_folders);
+            side.Controls.Add(folderLabel);
+            side.Controls.Add(_scripts);
+
+            var main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 6) };
+            _libHead = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Theme.Bg };
+            var head = _libHead;
+            _libTitle = new Label { Text = "All blueprints", AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Location = new Point(0, 0) };
+            _libSub = new Label { Text = "", AutoSize = true, ForeColor = Theme.Dim, Location = new Point(2, 28) };
+            _scriptBar = new FlowLayoutPanel { Location = new Point(0, 50), AutoSize = true, WrapContents = false, BackColor = Theme.Bg };
+            _btnUpdateAll = Theme.Button("Update all ticked", true);
+            _btnUpdateAll.Click += (o, e) => UpdateTicked();
+            var bTick = Theme.Button("Tick all"); bTick.Click += (o, e) => { _unticked.Clear(); RebuildGrid(); };
+            var bUntick = Theme.Button("Untick all"); bUntick.Click += (o, e) => { foreach (var x in VisibleEntries()) _unticked.Add(x.Path); RebuildGrid(); };
+            var bStatic = Theme.Button("Static test ticked"); bStatic.Click += (o, e) => StaticTicked();
+            _scriptBar.Controls.AddRange(new Control[] { _btnUpdateAll, bTick, bUntick, bStatic, Theme.Label("Each ticked grid gets its own snapshot, Custom Data merge and result.", Theme.Dim) });
+            head.Controls.Add(_libTitle); head.Controls.Add(_libSub); head.Controls.Add(_scriptBar);
+
+            _grid = new DataGridView();
+            Theme.StyleGrid(_grid);
+            _grid.Dock = DockStyle.Fill;
+            _grid.AccessibleName = "Library grid";
+            _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "", Width = 30 });
+            AddCol(_grid, "name", "Blueprint", 280, fill: true).FillWeight = 160;
+            AddCol(_grid, "folder", "Folder", 150);
+            AddCol(_grid, "blocks", "Blocks", 70, DataGridViewContentAlignment.MiddleRight);
+            AddCol(_grid, "scripts", "Scripts", 150);
+            AddCol(_grid, "changed", "Changed", 120);
+            AddCol(_grid, "status", "Status", 190);
+            AddCol(_grid, "tags", "Tags", 160, fill: true);
+            _grid.CellFormatting += GridFormatting;
+            _grid.CellMouseClick += GridClick;
+            _grid.CellDoubleClick += (o, e) => { var x = RowEntry(_grid, e.RowIndex); if (x != null) ShowDetail(x); };
+            _grid.KeyDown += (o, e) =>
+            {
+                if (e.KeyCode == Keys.Enter) { var x = RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex); if (x != null) { ShowDetail(x); e.Handled = true; } }
+                if (e.KeyCode == Keys.Space && _code != null) { ToggleRow(_grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex); e.Handled = true; }
+            };
+            _grid.ContextMenuStrip = BuildRowMenu(() => RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex));
+            _grid.CellMouseDown += (o, e) => { if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0) _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex]; };
+
+            main.Controls.Add(_grid);
+            main.Controls.Add(head);
+            _libPanel.Controls.Add(main);
+            _libPanel.Controls.Add(side);
+        }
+
+        internal static DataGridViewTextBoxColumn AddCol(DataGridView g, string name, string header, int width, DataGridViewContentAlignment align = DataGridViewContentAlignment.MiddleLeft, bool fill = false)
+        {
+            var c = new DataGridViewTextBoxColumn { Name = name, HeaderText = header, Width = width, SortMode = DataGridViewColumnSortMode.NotSortable };
+            c.DefaultCellStyle.Alignment = align;
+            if (fill) { c.AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill; c.MinimumWidth = 80; }
+            g.Columns.Add(c);
+            return c;
+        }
+
+        void DrawSideItem(object sender, DrawItemEventArgs e)
+        {
+            if (e.Index < 0) return;
+            var it = (SideItem)_scripts.Items[e.Index];
+            var sel = (e.State & DrawItemState.Selected) != 0 && !it.Header;
+            using (var b = new SolidBrush(sel ? Theme.Sel : Theme.Side)) e.Graphics.FillRectangle(b, e.Bounds);
+            var r = e.Bounds;
+            if (it.Header)
+            {
+                TextRenderer.DrawText(e.Graphics, it.Title, new Font("Segoe UI Semibold", 8f), new Point(r.X + 2, r.Y + 8), Theme.Dim);
+                return;
+            }
+            if (sel) using (var b = new SolidBrush(Theme.Acc)) e.Graphics.FillRectangle(b, r.X, r.Y + 4, 3, r.Height - 8);
+            TextRenderer.DrawText(e.Graphics, it.Title, Theme.Ui, new Point(r.X + 10, r.Y + 4), sel ? Theme.Acc : Theme.Txt);
+            TextRenderer.DrawText(e.Graphics, it.Sub ?? "", new Font("Segoe UI", 8f), new Point(r.X + 10, r.Y + 22), it.Sub != null && it.Sub.StartsWith("no recipe") ? Theme.Warn : Theme.Dim);
+            var count = it.Count.ToString();
+            var sz = TextRenderer.MeasureText(count, Theme.Ui);
+            TextRenderer.DrawText(e.Graphics, count, Theme.Ui, new Point(r.Right - sz.Width - 6, r.Y + 12), Theme.Dim);
+        }
+
+        void RebuildSidebar()
+        {
+            var keep = _code;
+            _scripts.BeginUpdate();
+            _scripts.Items.Clear();
+            _scripts.Items.Add(new SideItem { Header = true, Title = "LIBRARY" });
+            _scripts.Items.Add(new SideItem { Code = null, Title = "All blueprints", Sub = "everything under local", Count = Entries.Count });
+            _scripts.Items.Add(new SideItem { Header = true, Title = "SCRIPTS (exact project codes)" });
+            foreach (var p in S.Projects.OrderBy(x => x.Code))
+            {
+                var n = Entries.Count(e => e.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase));
+                _scripts.Items.Add(new SideItem { Code = p.Code, Title = p.Code + "  " + p.Name, Sub = (HasRecipe(p.Code) ? "recipe.json" : "no recipe.json") + (LatestStamp(p.Code) != null ? " · build " + LatestStamp(p.Code).Substring(LatestStamp(p.Code).IndexOf(' ') + 1) : ""), Count = n });
+            }
+            _scripts.EndUpdate();
+            var idx = 1;
+            for (int i = 0; i < _scripts.Items.Count; i++) { var it = (SideItem)_scripts.Items[i]; if (!it.Header && it.Code == keep) idx = i; }
+            _scripts.SelectedIndex = idx;
+            _scripts.Height = Math.Min(420, Enumerable.Range(0, _scripts.Items.Count).Sum(i => ((SideItem)_scripts.Items[i]).Header ? 26 : 42) + 4);
+        }
+
+        void RebuildFolders()
+        {
+            var keep = _folder;
+            var expanded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (TreeNode n in AllNodes(_folders.Nodes)) if (n.IsExpanded) expanded.Add((string)n.Tag);
+            List<string> folders;
+            try { folders = LibraryScan.Folders(P.BlueprintsDir); } catch { folders = new List<string>(); }
+            _folders.BeginUpdate();
+            _folders.Nodes.Clear();
+            var all = new TreeNode("All folders  (" + Entries.Count + ")") { Tag = "*" };
+            var root = new TreeNode("local  (" + Entries.Count(e => LibraryScan.FolderOf(e.RelPath) == "") + " here)") { Tag = "" };
+            _folders.Nodes.Add(all);
+            _folders.Nodes.Add(root);
+            var map = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase) { { "", root } };
+            foreach (var f in folders)
+            {
+                var parent = LibraryScan.FolderOf(f);
+                TreeNode pn;
+                if (!map.TryGetValue(parent, out pn)) pn = root;
+                var count = Entries.Count(e => e.RelPath != null && e.RelPath.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase));
+                var n = new TreeNode(f.Substring(f.LastIndexOf('/') + 1) + "  (" + count + ")") { Tag = f };
+                pn.Nodes.Add(n);
+                map[f] = n;
+            }
+            root.Expand();
+            foreach (TreeNode n in AllNodes(_folders.Nodes)) if (expanded.Contains((string)n.Tag)) n.Expand();
+            var sel = AllNodes(_folders.Nodes).FirstOrDefault(n => (string)n.Tag == (keep ?? "*"));
+            _folders.SelectedNode = sel ?? all;
+            _folders.EndUpdate();
+        }
+
+        static IEnumerable<TreeNode> AllNodes(TreeNodeCollection nodes)
+        {
+            foreach (TreeNode n in nodes)
+            {
+                yield return n;
+                foreach (var c in AllNodes(n.Nodes)) yield return c;
+            }
+        }
+
+        internal IEnumerable<BpEntry> VisibleEntries()
+        {
+            IEnumerable<BpEntry> q = Entries;
+            if (_code != null) q = q.Where(e => e.Codes.Contains(_code, StringComparer.OrdinalIgnoreCase));
+            if (_folder != null)
+                q = _folder == "" ? q.Where(e => LibraryScan.FolderOf(e.RelPath) == "")
+                                  : q.Where(e => e.RelPath != null && e.RelPath.StartsWith(_folder + "/", StringComparison.OrdinalIgnoreCase));
+            if (_search.Length > 0)
+            {
+                var t = _search;
+                q = q.Where(e => Has(e.Name, t) || Has(e.Family, t) || Has(e.RelPath, t) || Has(e.TagsText, t) || e.Codes.Any(c => Has(c, t)) || Has(e.Notes, t));
+            }
+            return q;
+        }
+
+        static bool Has(string s, string t) { return s != null && s.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        class FamRow
+        {
+            public string Family;
+            public List<BpEntry> Members;
+        }
+
+        void RebuildGrid()
+        {
+            if (_grid == null) return;
+            var visible = VisibleEntries().ToList();
+            var scriptView = _code != null;
+            _grid.Columns["tick"].Visible = scriptView;
+            _scriptBar.Visible = scriptView;
+            _libHead.Height = scriptView ? 92 : 54;
+
+            if (scriptView)
+            {
+                var p = S.Find(_code);
+                _libTitle.Text = _code + (p != null ? "  " + p.Name : "") + "  ·  " + visible.Count + " blueprint(s) carry " + (p != null ? p.PbTag : _code);
+                var stamp = LatestStamp(_code);
+                _libSub.Text = (stamp != null ? "Local build " + stamp : "No local build found") + "  ·  " + (HasRecipe(_code) ? "recipe.json found" : "no recipe.json: recipe steps and INI defaults are skipped, not errors");
+            }
+            else
+            {
+                _libTitle.Text = _folder == null ? "All blueprints" : _folder == "" ? "local" : _folder;
+                _libSub.Text = visible.Count + " blueprint(s) in " + visible.Select(e => e.Family ?? e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() + " families" + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
+            }
+
+            var first = _grid.FirstDisplayedScrollingRowIndex;
+            _grid.SuspendLayout();
+            _grid.Rows.Clear();
+            var fams = visible.GroupBy(e => e.Family ?? e.Name, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+            var rows = new List<DataGridViewRow>();
+            foreach (var f in fams)
+            {
+                var members = f.OrderByDescending(e => e.Canonical).ThenByDescending(e => e.SbcTicks).ToList();
+                var fr = new FamRow { Family = f.Key, Members = members };
+                var exact = members.Count(m => DupStatus(m) == "EXACT DUPLICATE");
+                var near = members.Count(m => DupStatus(m).StartsWith("NEAR"));
+                var noRecipe = members.SelectMany(m => m.Codes).Distinct(StringComparer.OrdinalIgnoreCase).Where(c => S.Find(c) != null && !HasRecipe(c)).ToList();
+                var badges = new List<string>();
+                if (exact > 0) badges.Add(exact + " exact");
+                if (near > 0) badges.Add(near + " near");
+                if (noRecipe.Count > 0) badges.Add("no recipe.json: " + string.Join(",", noRecipe));
+                var collapsed = _collapsed.Contains(f.Key);
+                var hr = new DataGridViewRow();
+                hr.CreateCells(_grid, members.All(m => !_unticked.Contains(m.Path)),
+                    (collapsed ? "▸ " : "▾ ") + f.Key + "   " + members.Count + (members.Count == 1 ? " version" : " versions"),
+                    "", members.Sum(m => m.Blocks).ToString("N0"), string.Join(", ", members.SelectMany(m => m.Codes).Distinct(StringComparer.OrdinalIgnoreCase)), "", string.Join(" · ", badges), "");
+                hr.Tag = fr;
+                rows.Add(hr);
+                if (collapsed) continue;
+                foreach (var e in members)
+                {
+                    var r = new DataGridViewRow();
+                    r.CreateCells(_grid, !_unticked.Contains(e.Path),
+                        "     " + (e.Canonical ? "★ " : "") + e.Name + (e.Error != null ? "  (unreadable)" : ""),
+                        LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath),
+                        e.Blocks.ToString("N0"),
+                        ScriptsCell(e),
+                        e.Changed.ToString("yyyy-MM-dd HH:mm"),
+                        StatusCell(e),
+                        e.TagsText);
+                    r.Tag = e;
+                    rows.Add(r);
+                }
+            }
+            _grid.Rows.AddRange(rows.ToArray());
+            _grid.ResumeLayout();
+            if (first >= 0 && first < _grid.Rows.Count) try { _grid.FirstDisplayedScrollingRowIndex = first; } catch { }
+            UpdateTickCount();
+        }
+
+        string ScriptsCell(BpEntry e)
+        {
+            if (e.Codes.Count == 0) return e.HasPb ? "untagged PB" : "";
+            return string.Join(", ", e.Codes.Select(c =>
+            {
+                var latest = LatestStamp(c);
+                var pb = e.Pbs == null ? null : e.Pbs.FirstOrDefault(x => string.Equals(x.Code, c, StringComparison.OrdinalIgnoreCase));
+                if (pb == null || latest == null) return c;
+                return c + (pb.Stamp == latest ? " ✓" : " ↑");
+            }));
+        }
+
+        string StatusCell(BpEntry e)
+        {
+            if (e.Error != null) return "ERROR " + e.Error;
+            var parts = new List<string>();
+            var d = DupStatus(e);
+            if (d.Length > 0) parts.Add(d);
+            if (e.Canonical) parts.Add("CANONICAL");
+            if (e.SidecarError != null) parts.Add("BAD SIDECAR");
+            return string.Join(" · ", parts);
+        }
+
+        void GridFormatting(object sender, DataGridViewCellFormattingEventArgs e)
+        {
+            if (e.RowIndex < 0) return;
+            var row = _grid.Rows[e.RowIndex];
+            var col = _grid.Columns[e.ColumnIndex].Name;
+            if (row.Tag is FamRow)
+            {
+                e.CellStyle.BackColor = Theme.Panel;
+                e.CellStyle.Font = col == "name" ? new Font("Segoe UI Semibold", 9.5f) : Theme.Ui;
+                e.CellStyle.ForeColor = col == "status" ? Theme.Warn : col == "name" ? Theme.Txt : Theme.Dim;
+                return;
+            }
+            var s = e.Value as string ?? "";
+            if (col == "status")
+                e.CellStyle.ForeColor = s.StartsWith("ERROR") || s.Contains("EXACT") || s.Contains("BAD") ? Theme.Bad : s.Contains("NEAR") ? Theme.Warn : s.Contains("CANONICAL") ? Theme.Ok : Theme.Dim;
+            else if (col == "scripts")
+                e.CellStyle.ForeColor = s.Contains("↑") ? Theme.Warn : s.Contains("✓") ? Theme.Ok : Theme.Txt;
+            else if (col == "folder" || col == "changed" || col == "tags" || col == "blocks")
+                e.CellStyle.ForeColor = Theme.Dim;
+        }
+
+        internal static BpEntry RowEntry(DataGridView g, int row)
+        {
+            if (row < 0 || row >= g.Rows.Count) return null;
+            return g.Rows[row].Tag as BpEntry;
+        }
+
+        void GridClick(object sender, DataGridViewCellMouseEventArgs e)
+        {
+            if (e.RowIndex < 0 || e.Button != MouseButtons.Left) return;
+            var col = _grid.Columns[e.ColumnIndex].Name;
+            var tag = _grid.Rows[e.RowIndex].Tag;
+            if (col == "tick") { ToggleRow(e.RowIndex); return; }
+            var fr = tag as FamRow;
+            if (fr != null)
+            {
+                if (!_collapsed.Remove(fr.Family)) _collapsed.Add(fr.Family);
+                RebuildGrid();
+            }
+        }
+
+        void ToggleRow(int row)
+        {
+            if (row < 0 || _code == null) return;
+            var tag = _grid.Rows[row].Tag;
+            var fr = tag as FamRow;
+            if (fr != null)
+            {
+                var allOn = fr.Members.All(m => !_unticked.Contains(m.Path));
+                foreach (var m in fr.Members) { if (allOn) _unticked.Add(m.Path); else _unticked.Remove(m.Path); }
+                RebuildGrid();
+                return;
+            }
+            var en = tag as BpEntry;
+            if (en == null) return;
+            if (!_unticked.Remove(en.Path)) _unticked.Add(en.Path);
+            _grid.Rows[row].Cells["tick"].Value = !_unticked.Contains(en.Path);
+            for (int i = row - 1; i >= 0; i--)
+            {
+                var f = _grid.Rows[i].Tag as FamRow;
+                if (f == null) continue;
+                _grid.Rows[i].Cells["tick"].Value = f.Members.All(m => !_unticked.Contains(m.Path));
+                break;
+            }
+            UpdateTickCount();
+        }
+
+        List<BpEntry> Ticked() { return _code == null ? new List<BpEntry>() : VisibleEntries().Where(e => !_unticked.Contains(e.Path)).ToList(); }
+
+        void UpdateTickCount()
+        {
+            if (_code == null) return;
+            var all = VisibleEntries().Count();
+            var t = Ticked().Count;
+            _btnUpdateAll.Text = "Update all ticked (" + t + " of " + all + ")";
+            _btnUpdateAll.Enabled = t > 0;
+        }
+
+        ContextMenuStrip BuildRowMenu(Func<BpEntry> pick)
+        {
+            var m = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkColors()), BackColor = Theme.Panel, ForeColor = Theme.Txt };
+            m.Items.Add(Item("Open details", () => { var e = pick(); if (e != null) ShowDetail(e); }));
+            m.Items.Add(Item("Update scripts…", () => { var e = pick(); if (e != null) UpdateScripts(new List<BpEntry> { e }, _code); }));
+            m.Items.Add(Item("Static test…", () => { var e = pick(); if (e != null) OpenTests(e); }));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
+            m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));
+            m.Items.Add(Item("Delete (snapshot first)…", () => { var e = pick(); if (e != null) DeleteBlueprints(new List<BpEntry> { e }); }));
+            m.Items.Add(new ToolStripSeparator());
+            m.Items.Add(Item("Open folder in Explorer", () => { var e = pick(); if (e != null) OpenFolder(e.Path); }));
+            m.Opening += (o, e) => { if (pick() == null) e.Cancel = true; };
+            return m;
+        }
+
+        // ---------- actions shared by views ----------
+
+        internal void UpdateScripts(List<BpEntry> targets, string code)
+        {
+            targets = targets.Where(t => t != null).ToList();
+            if (targets.Count == 0) return;
+            using (var d = new UpdateDialog(this, targets, code))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                var o = d.Options;
+                var dirs = targets.Select(t => t.Path).ToList();
+                var n = 0;
+                Bg("Updating scripts in " + dirs.Count + " blueprint(s)",
+                    () => Up.UpdateAll(dirs, o, r => Progress("Updated " + (++n) + " of " + dirs.Count + ": " + r)),
+                    results =>
+                    {
+                        var ok = results.Count(r => r.Ok);
+                        SetStatus("Update scripts: " + ok + " of " + results.Count + " ok");
+                        using (var rd = new ResultsDialog(results)) rd.ShowDialog(this);
+                        RefreshIndex();
+                    });
+            }
+        }
+
+        void UpdateTicked() { UpdateScripts(Ticked(), _code); }
+
+        void StaticTicked()
+        {
+            var t = Ticked();
+            if (t.Count == 0) return;
+            var code = _code;
+            Bg("Static test on " + t.Count + " blueprint(s)",
+                () => t.Select(e => StaticTest.Run(S, e.Path, null, new[] { code })).ToList(),
+                reports =>
+                {
+                    SetStatus("Static test: " + reports.Count(r => r.Ok) + " of " + reports.Count + " passed");
+                    using (var f = new StaticSummaryDialog(reports)) f.ShowDialog(this);
+                });
+        }
+
+        internal void OpenTests(BpEntry e)
+        {
+            using (var d = new TestsDialog(this, e, _code)) d.ShowDialog(this);
+        }
+
+        internal void MoveBlueprint(BpEntry e)
+        {
+            List<string> folders;
+            try { folders = LibraryScan.Folders(P.BlueprintsDir); } catch { folders = new List<string>(); }
+            using (var d = new MoveDialog(e, folders))
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                var dest = d.Folder;
+                Bg("Moving " + e.Name, () => { int n; var to = LibraryOps.Move(P.BlueprintsDir, e.Path, dest, out n); return Tuple.Create(to, n); },
+                    r => { SetStatus("Moved to " + LibraryScan.RelPath(P.BlueprintsDir, r.Item1) + (r.Item2 > 0 ? ", " + r.Item2 + " sidecar source path(s) updated" : "")); if (_detailEntry != null) CloseDetail(); RefreshIndex(); });
+            }
+        }
+
+        internal void SnapshotNow(BpEntry e)
+        {
+            Bg("Snapshot of " + e.Name, () => H.Snapshot(e.Path, "Manual snapshot", e.Family),
+                s => SetStatus("Snapshot " + s.ArchiveName + " (" + FmtSize(s.PackedBytes) + ")"));
+        }
+
+        internal void DeleteBlueprints(List<BpEntry> list)
+        {
+            if (list.Count == 0) return;
+            var names = string.Join("\n", list.Take(12).Select(e => "  " + e.RelPath)) + (list.Count > 12 ? "\n  … and " + (list.Count - 12) + " more" : "");
+            if (MessageBox.Show(this, "Snapshot and delete " + list.Count + " blueprint(s)?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
+                AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            Bg("Deleting " + list.Count + " blueprint(s)", () =>
+            {
+                var done = 0;
+                foreach (var e in list) { LibraryOps.Delete(H, e.Path, e.Family); done++; Progress("Deleted " + done + " of " + list.Count); }
+                return done;
+            }, n => { SetStatus("Deleted " + n + " blueprint(s); snapshots in " + H.Root); if (_detailEntry != null && list.Any(x => x.Path == _detailEntry.Path)) CloseDetail(); RefreshIndex(); });
+        }
+
+        internal static string FmtSize(long b)
+        {
+            if (b >= 1L << 30) return (b / (double)(1L << 30)).ToString("0.0") + " GB";
+            if (b >= 1L << 20) return (b / (double)(1L << 20)).ToString("0.0") + " MB";
+            if (b >= 1L << 10) return (b / 1024.0).ToString("0") + " KB";
+            return b + " B";
+        }
+    }
+}

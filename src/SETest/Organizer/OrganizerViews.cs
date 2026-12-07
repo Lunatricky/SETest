@@ -1,0 +1,484 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using SETest.Core;
+
+namespace SETest
+{
+    /// <summary>Detail page, Duplicates, History and the Workshop stub.</summary>
+    partial class OrganizerForm
+    {
+        // ---------- detail ----------
+
+        BpEntry _detailEntry;
+        bool _detailDirty, _filling;
+        Label _dName, _dInfo, _dRecipeNote;
+        TextBox _dFamily, _dVersion, _dSource, _dScripts, _dTags, _dNotes, _dPath;
+        CheckBox _dCanonical;
+        Button _dSave, _dApply;
+        ComboBox _dSetup, _dApplyCode;
+        DataGridView _dPbs;
+
+        void BuildDetail()
+        {
+            _detailPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
+
+            var side = new FlowLayoutPanel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Side, Padding = new Padding(12, 10, 10, 10), FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
+            var back = new LinkLabel { Text = "← Back to library", AutoSize = true, LinkColor = Theme.Acc, ActiveLinkColor = Theme.Acc, Margin = new Padding(0, 0, 0, 14) };
+            back.LinkClicked += (o, e) => CloseDetail();
+            side.Controls.Add(back);
+            side.Controls.Add(new Label { Text = "THIS BLUEPRINT", AutoSize = true, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f) });
+            _dName = new Label { AutoSize = true, MaximumSize = new Size(220, 0), Font = new Font("Segoe UI Semibold", 11f), ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 2) };
+            _dInfo = new Label { AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 0, 0, 14) };
+            side.Controls.Add(_dName); side.Controls.Add(_dInfo);
+            side.Controls.Add(new Label { Text = "ACTIONS", AutoSize = true, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), Margin = new Padding(0, 0, 0, 6) });
+            Func<string, bool, Action, Button> act = (text, primary, a) =>
+            {
+                var b = Theme.Button(text, primary);
+                b.AutoSize = false; b.Size = new Size(220, 30); b.TextAlign = ContentAlignment.MiddleLeft; b.Margin = new Padding(0, 0, 0, 6);
+                b.Click += (o, e) => { if (_detailEntry != null) a(); };
+                side.Controls.Add(b);
+                return b;
+            };
+            act("Update scripts…", true, () => UpdateScripts(new List<BpEntry> { _detailEntry }, _code));
+            _dApply = act("Apply recipe…", false, () => ApplyRecipe());
+            act("Static test / Runtime test…", false, () => OpenTests(_detailEntry));
+            act("Snapshot now", false, () => SnapshotNow(_detailEntry));
+            act("Move to folder…", false, () => MoveBlueprint(_detailEntry));
+            act("Open folder in Explorer", false, () => OpenFolder(_detailEntry.Path));
+            var del = act("Delete (snapshot first)…", false, () => DeleteBlueprints(new List<BpEntry> { _detailEntry }));
+            del.ForeColor = Theme.Bad;
+            side.Controls.Add(new Label { Text = "Every change to bp.sbc snapshots the folder to .history first. Sidecar edits do not.", AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 10, 0, 0) });
+
+            var main = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Bg };
+            main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
+            main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
+
+            // sidecar editor
+            var sc = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = Theme.Panel, Padding = new Padding(12), Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
+            sc.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
+            sc.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var scTitle = new Label { Text = "Sidecar  setest-bp.json", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 10) };
+            sc.Controls.Add(scTitle, 0, 0); sc.SetColumnSpan(scTitle, 2);
+            Func<string, bool, TextBox> field = (label, multi) =>
+            {
+                var t = new TextBox { Dock = DockStyle.Fill, BackColor = Theme.Bg, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Multiline = multi, Height = multi ? 90 : 24, ScrollBars = multi ? ScrollBars.Vertical : ScrollBars.None, Margin = new Padding(0, 2, 0, 6) };
+                t.TextChanged += (o, e) => MarkDirty();
+                var r = sc.RowCount++;
+                sc.Controls.Add(new Label { Text = label, AutoSize = true, ForeColor = Theme.Dim, Margin = new Padding(0, 6, 6, 0) }, 0, r);
+                sc.Controls.Add(t, 1, r);
+                return t;
+            };
+            sc.RowCount = 1;
+            _dPath = field("Path", false); _dPath.ReadOnly = true; _dPath.ForeColor = Theme.Dim;
+            _dFamily = field("Family", false);
+            _dVersion = field("Version", false);
+            _dSource = field("Source", false);
+            SetCue(_dSource, "blueprint this was copied from (path relative to local)");
+            _dScripts = field("Scripts", false);
+            SetCue(_dScripts, "project codes, comma separated (FS, GM)");
+            _dTags = field("Tags", false);
+            SetCue(_dTags, "free text, comma separated (display and search only)");
+            _dNotes = field("Notes", true);
+            _dCanonical = new CheckBox { Text = "Canonical version of the family (★)", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 8) };
+            _dCanonical.CheckedChanged += (o, e) => MarkDirty();
+            var rr = sc.RowCount++;
+            sc.Controls.Add(_dCanonical, 1, rr);
+            _dSave = Theme.Button("Save sidecar", true);
+            _dSave.Click += (o, e) => SaveSidecar();
+            var rs = sc.RowCount++;
+            sc.Controls.Add(_dSave, 1, rs);
+
+            // right side
+            var right = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, BackColor = Theme.Bg, Margin = new Padding(0) };
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            right.Controls.Add(new Label { Text = "Scripts on this grid", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 6) }, 0, 0);
+            _dPbs = new DataGridView();
+            Theme.StyleGrid(_dPbs);
+            _dPbs.Dock = DockStyle.Fill;
+            AddCol(_dPbs, "block", "Programmable block", 220, fill: true);
+            AddCol(_dPbs, "code", "Script", 70);
+            AddCol(_dPbs, "stamp", "Stamp", 110);
+            AddCol(_dPbs, "state", "vs local build", 120);
+            AddCol(_dPbs, "proj", "Where", 110);
+            _dPbs.CellFormatting += (o, e) =>
+            {
+                if (e.RowIndex < 0 || _dPbs.Columns[e.ColumnIndex].Name != "state") return;
+                var s = e.Value as string ?? "";
+                e.CellStyle.ForeColor = s == "current" ? Theme.Ok : s == "behind" ? Theme.Warn : Theme.Dim;
+            };
+            right.Controls.Add(_dPbs, 0, 1);
+            var recipe = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Top, BackColor = Theme.Panel, Padding = new Padding(10), Margin = new Padding(0, 10, 0, 0), WrapContents = true };
+            recipe.Controls.Add(Theme.Label("Recipe setup", Theme.Txt, Theme.UiBold));
+            _dApplyCode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 80, BackColor = Theme.Bg, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 3, 8, 0) };
+            _dSetup = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 150, BackColor = Theme.Bg, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 3, 8, 0) };
+            _dApplyCode.SelectedIndexChanged += (o, e) => FillSetups();
+            var bApply = Theme.Button("Apply recipe");
+            bApply.Click += (o, e) => ApplyRecipe();
+            _dRecipeNote = new Label { AutoSize = true, MaximumSize = new Size(560, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 8, 0, 0) };
+            recipe.Controls.AddRange(new Control[] { _dApplyCode, _dSetup, bApply });
+            recipe.SetFlowBreak(bApply, true);
+            recipe.Controls.Add(_dRecipeNote);
+            right.Controls.Add(recipe, 0, 2);
+
+            main.Controls.Add(sc, 0, 0);
+            main.Controls.Add(right, 1, 0);
+            _detailPanel.Controls.Add(main);
+            _detailPanel.Controls.Add(side);
+        }
+
+        void MarkDirty() { if (!_filling) { _detailDirty = true; if (_dSave != null) _dSave.Text = "Save sidecar *"; } }
+
+        internal void ShowDetail(BpEntry e)
+        {
+            if (_detailEntry != null && _detailDirty && !string.Equals(_detailEntry.Path, e.Path, StringComparison.OrdinalIgnoreCase) &&
+                MessageBox.Show(this, "Discard the unsaved sidecar changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _detailEntry = e;
+            _filling = true;
+            _dName.Text = (e.Canonical ? "★ " : "") + e.Name;
+            _dInfo.Text = e.RelPath + "\n" + e.Blocks.ToString("N0") + " blocks · " + e.Grids + " grid(s) · " + e.GridSize + "\n" + FmtSize(e.FolderBytes) + " · changed " + e.Changed.ToString("yyyy-MM-dd HH:mm") +
+                (DupStatus(e).Length > 0 ? "\n" + DupStatus(e) : "") + (e.Error != null ? "\nERROR " + e.Error : "") + (e.SidecarError != null ? "\nSidecar: " + e.SidecarError : "");
+            _dPath.Text = e.RelPath;
+            _dFamily.Text = e.Family ?? "";
+            _dVersion.Text = e.Version ?? "";
+            _dSource.Text = e.Source ?? "";
+            _dScripts.Text = string.Join(", ", e.SidecarScripts ?? new List<string>());
+            _dTags.Text = e.TagsText;
+            _dNotes.Text = (e.Notes ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+            _dCanonical.Checked = e.Canonical;
+            _dSave.Text = e.HasSidecar ? "Save sidecar" : "Create sidecar";
+            _detailDirty = false;
+            _filling = false;
+
+            _dPbs.Rows.Clear();
+            foreach (var pb in e.Pbs ?? new List<BpPb>())
+            {
+                var latest = LatestStamp(pb.Code);
+                var state = pb.Code == null ? (pb.HasProgram ? "untagged" : "empty") : latest == null ? "no local build" : pb.Stamp == latest ? "current" : !pb.HasProgram ? "empty" : "behind";
+                _dPbs.Rows.Add(pb.Name, pb.Code ?? "", pb.Sha ?? "", state, pb.Projected ? "projection " + pb.Projection : "grid");
+            }
+            if (_dPbs.Rows.Count == 0) _dPbs.Rows.Add("(no programmable blocks)", "", "", "", "");
+
+            var codes = e.Codes.Where(c => S.Find(c) != null).ToList();
+            _dApplyCode.Items.Clear();
+            foreach (var c in codes) _dApplyCode.Items.Add(c);
+            if (_dApplyCode.Items.Count > 0) _dApplyCode.SelectedIndex = codes.FindIndex(c => c == _code) >= 0 ? codes.FindIndex(c => c == _code) : 0;
+            else FillSetups();
+            _dApply.Enabled = codes.Any(HasRecipe);
+
+            if (_tab == "lib")
+            {
+                _content.Controls.Clear();
+                _content.Controls.Add(_detailPanel);
+            }
+            SetStatus(e.Path);
+        }
+
+        void FillSetups()
+        {
+            _dSetup.Items.Clear();
+            var code = _dApplyCode.SelectedItem as string;
+            var p = S.Find(code);
+            if (p == null)
+            {
+                _dRecipeNote.Text = "No project code on this grid. Tag a PB or add the code to Scripts.";
+                _dSetup.Enabled = false;
+                return;
+            }
+            var rd = RecipeDefaults.For(p);
+            if (!rd.HasRecipe)
+            {
+                _dRecipeNote.Text = "Skipped: " + p.Code + " has no recipe.json (not an error). Update scripts still pushes the script; the script fills its own defaults in game.";
+                _dRecipeNote.ForeColor = Theme.Warn;
+                _dSetup.Enabled = false;
+                return;
+            }
+            _dSetup.Enabled = true;
+            foreach (var s in rd.SetupNames) _dSetup.Items.Add(s);
+            var full = rd.SetupNames.FindIndex(s => string.Equals(s, "Full", StringComparison.OrdinalIgnoreCase));
+            if (_dSetup.Items.Count > 0) _dSetup.SelectedIndex = full >= 0 ? full : 0;
+            _dRecipeNote.ForeColor = Theme.Dim;
+            _dRecipeNote.Text = rd.Error != null ? "recipe.json: " + rd.Error : "Apply adds the recipe's groups, tags and missing Custom Data keys (snapshot first). " + rd.Items.Count + " Custom Data item(s) in the recipe.";
+        }
+
+        void ApplyRecipe()
+        {
+            var e = _detailEntry;
+            var code = _dApplyCode.SelectedItem as string;
+            var setup = _dSetup.SelectedItem as string;
+            if (e == null || code == null || !HasRecipe(code)) { MessageBox.Show(this, "This grid has no project with a recipe.json.", AppTitle); return; }
+            Bg("Checking recipe " + code + "/" + setup + " on " + e.Name, () => P.ApplySetup(e.Path, new SetupOptions { Code = code, Setup = setup }, true), plan =>
+            {
+                var b = plan.Before;
+                if (plan.Error != null) { MessageBox.Show(this, plan.Error, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
+                var lines = new List<string>();
+                foreach (var t in b.Tags) lines.Add("tag " + t.Tag + " on " + t.PbName);
+                foreach (var c in b.CustomData) lines.Add("Custom Data [" + c.Section + "] on " + c.BlockName);
+                foreach (var t in b.BlockTags) lines.Add("block tag " + t.Tag + " on " + t.BlockName + " (" + t.Where + ")");
+                if (b.SidecarChanges) lines.Add("sidecar");
+                foreach (var i in b.Items.Where(x => !x.Ok && !x.Fixable)) lines.Add((i.Required ? "MISSING " : "missing (optional) ") + i.What + (string.IsNullOrEmpty(i.Note) ? "" : ": " + i.Note));
+                if (!b.HasWrites) { MessageBox.Show(this, "Nothing to write for " + code + "/" + setup + ".\n\n" + string.Join("\n", lines.Take(25)), AppTitle); return; }
+                if (MessageBox.Show(this, "Apply recipe " + code + "/" + setup + " to " + e.Name + "?\n\n" + string.Join("\n", lines.Take(25)) + (lines.Count > 25 ? "\n…" : "") + "\n\nA snapshot is taken first.",
+                    AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                Bg("Applying recipe", () => P.ApplySetup(e.Path, new SetupOptions { Code = code, Setup = setup }, false), r =>
+                {
+                    SetStatus(r.Ok ? "Recipe applied" + (P.LastSnapshot != null ? "; snapshot " + P.LastSnapshot.ArchiveName : "") : "Recipe applied with problems: " + (r.Error ?? (r.After == null ? "" : r.After.RequiredMissing + " required item(s) missing")));
+                    if (!r.Ok) MessageBox.Show(this, r.Error ?? "Required items still missing after apply. Check the Static test.", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    RefreshIndex();
+                });
+            });
+        }
+
+        static List<string> SplitList(string s)
+        {
+            return (s ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        void SaveSidecar()
+        {
+            var e = _detailEntry;
+            if (e == null) return;
+            try
+            {
+                string err;
+                var sc = Sidecar.TryLoad(e.Path, out err);
+                if (err != null && MessageBox.Show(this, "The current sidecar cannot be read (" + err + "). Overwrite it?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                if (sc == null) sc = Sidecar.New(e.Name, null, null, null);
+                sc.Family = _dFamily.Text.Trim().Length == 0 ? null : _dFamily.Text.Trim();
+                sc.Version = _dVersion.Text.Trim().Length == 0 ? null : _dVersion.Text.Trim();
+                var src = _dSource.Text.Trim().Replace('\\', '/');
+                if (src.Length > 0 && !Directory.Exists(LibraryScan.FullPath(P.BlueprintsDir, src)) &&
+                    MessageBox.Show(this, "Source '" + src + "' is not a folder under local. Save anyway?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                sc.Source = src.Length == 0 ? null : src;
+                sc.Scripts = SplitList(_dScripts.Text).Select(x => x.ToUpperInvariant()).ToList();
+                sc.Tags = SplitList(_dTags.Text);
+                sc.Notes = _dNotes.Text.Replace("\r\n", "\n").Trim();
+                if (sc.Notes.Length == 0) sc.Notes = null;
+                var makeCanonical = _dCanonical.Checked && !sc.Canonical;
+                if (!_dCanonical.Checked) sc.Canonical = false;
+                P.SaveSidecar(e.Path, sc);
+                if (makeCanonical && Idx != null) P.SetCanonical(Idx, e.Path);
+                _detailDirty = false;
+                _dSave.Text = "Save sidecar";
+                SetStatus("Saved " + Sidecar.PathIn(e.Path));
+                RefreshIndex();
+            }
+            catch (Exception ex) { Error(ex); }
+        }
+
+        void CloseDetail()
+        {
+            if (_detailEntry != null && _detailDirty &&
+                MessageBox.Show(this, "Discard the unsaved sidecar changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            _detailEntry = null;
+            _detailDirty = false;
+            if (_tab == "lib") { _content.Controls.Clear(); _content.Controls.Add(_libPanel); }
+        }
+
+        // ---------- duplicates ----------
+
+        DataGridView _dupGrid;
+        Label _dupTitle;
+        Button _dupDelete;
+        readonly HashSet<string> _dupTicked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void BuildDuplicates()
+        {
+            _dupPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 8) };
+            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 84, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            _dupTitle = new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Duplicates" };
+            head.Controls.Add(_dupTitle);
+            head.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = "Exact: same blocks, positions, orientation and paint (any name). Near: similar names (V2, dates, copy, _1) and block count within 10 % of the baseline (canonical, else newest)." });
+            var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 6, 0, 0) };
+            _dupDelete = Theme.Button("Snapshot and delete ticked (0)");
+            _dupDelete.ForeColor = Theme.Bad;
+            _dupDelete.Click += (o, e) =>
+            {
+                var list = Entries.Where(x => _dupTicked.Contains(x.Path)).ToList();
+                DeleteBlueprints(list);
+                _dupTicked.Clear();
+            };
+            var tickExact = Theme.Button("Tick all exact copies");
+            tickExact.Click += (o, e) => { foreach (var g in Dups.Where(x => x.Exact)) foreach (var m in g.Members.Where(m => !m.Baseline)) _dupTicked.Add(m.E.Path); RebuildDups(); };
+            var keepAll = Theme.Button("Keep all (clear ticks)");
+            keepAll.Click += (o, e) => { _dupTicked.Clear(); RebuildDups(); };
+            bar.Controls.AddRange(new Control[] { _dupDelete, tickExact, keepAll, Theme.Label("Nothing is deleted without a snapshot in .history. No other guards.", Theme.Dim) });
+            head.Controls.Add(bar);
+
+            _dupGrid = new DataGridView();
+            Theme.StyleGrid(_dupGrid);
+            _dupGrid.Dock = DockStyle.Fill;
+            _dupGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            _dupGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "Delete", Width = 54 });
+            AddCol(_dupGrid, "name", "Blueprint", 300);
+            AddCol(_dupGrid, "folder", "Folder", 170);
+            AddCol(_dupGrid, "blocks", "Blocks", 80, DataGridViewContentAlignment.MiddleRight);
+            AddCol(_dupGrid, "delta", "vs baseline", 90, DataGridViewContentAlignment.MiddleRight);
+            AddCol(_dupGrid, "changed", "Changed", 120);
+            AddCol(_dupGrid, "why", "Why", 260, fill: true);
+            _dupGrid.CellFormatting += (o, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                var row = _dupGrid.Rows[e.RowIndex];
+                if (row.Tag is DupGroup) { e.CellStyle.BackColor = Theme.Panel; e.CellStyle.ForeColor = ((DupGroup)row.Tag).Exact ? Theme.Bad : Theme.Warn; e.CellStyle.Font = new Font("Segoe UI Semibold", 9.5f); return; }
+                var col = _dupGrid.Columns[e.ColumnIndex].Name;
+                if (col != "name") e.CellStyle.ForeColor = Theme.Dim;
+            };
+            _dupGrid.CellMouseClick += (o, e) =>
+            {
+                if (e.RowIndex < 0 || _dupGrid.Columns[e.ColumnIndex].Name != "tick") return;
+                var m = _dupGrid.Rows[e.RowIndex].Tag as DupMember;
+                if (m == null) return;
+                if (!_dupTicked.Remove(m.E.Path)) _dupTicked.Add(m.E.Path);
+                _dupGrid.Rows[e.RowIndex].Cells["tick"].Value = _dupTicked.Contains(m.E.Path);
+                UpdateDupButton();
+            };
+            _dupGrid.CellDoubleClick += (o, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                var m = _dupGrid.Rows[e.RowIndex].Tag as DupMember;
+                if (m == null) return;
+                ShowTab("lib"); ShowDetail(m.E);
+            };
+            _dupPanel.Controls.Add(_dupGrid);
+            _dupPanel.Controls.Add(head);
+        }
+
+        void UpdateDupButton() { _dupDelete.Text = "Snapshot and delete ticked (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0; }
+
+        void RebuildDups()
+        {
+            if (_dupGrid == null) return;
+            _dupTicked.RemoveWhere(p => !Entries.Any(e => string.Equals(e.Path, p, StringComparison.OrdinalIgnoreCase)));
+            var ex = Dups.Count(g => g.Exact);
+            _dupTitle.Text = "Duplicates  ·  " + ex + " exact group(s), " + (Dups.Count - ex) + " near group(s)";
+            _dupGrid.Rows.Clear();
+            foreach (var g in Dups.OrderByDescending(x => x.Exact).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase))
+            {
+                var i = _dupGrid.Rows.Add(false, (g.Exact ? "EXACT  " : "NEAR  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints");
+                _dupGrid.Rows[i].Tag = g;
+                foreach (var m in g.Members.OrderByDescending(x => x.Baseline).ThenByDescending(x => x.E.SbcTicks))
+                {
+                    var r = _dupGrid.Rows.Add(_dupTicked.Contains(m.E.Path), "     " + (m.Baseline ? "◆ " : "") + m.E.Name,
+                        LibraryScan.FolderOf(m.E.RelPath) == "" ? "local" : LibraryScan.FolderOf(m.E.RelPath),
+                        m.E.Blocks.ToString("N0"), m.Baseline ? "baseline" : m.DeltaPct.ToString("+0.0;-0.0;0") + " %",
+                        m.E.Changed.ToString("yyyy-MM-dd HH:mm"), m.Baseline ? (m.E.Canonical ? "canonical (keep)" : "newest (baseline)") : m.Why);
+                    _dupGrid.Rows[r].Tag = m;
+                }
+            }
+            if (Dups.Count == 0) _dupGrid.Rows.Add(false, "No duplicates found.", "", "", "", "", "");
+            UpdateDupButton();
+        }
+
+        // ---------- history ----------
+
+        DataGridView _histGrid;
+        ComboBox _histFamily;
+        Label _histInfo;
+        bool _histLoading;
+
+        void BuildHistory()
+        {
+            _histPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 8) };
+            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 90, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            head.Controls.Add(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "History  ·  snapshots" });
+            _histInfo = new Label { AutoSize = true, ForeColor = Theme.Dim };
+            head.Controls.Add(_histInfo);
+            var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 6, 0, 0) };
+            _histFamily = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, Margin = new Padding(0, 3, 8, 0) };
+            _histFamily.SelectedIndexChanged += (o, e) => { if (!_histLoading) LoadHistory(); };
+            var restore = Theme.Button("Restore selected…", true);
+            restore.Click += (o, e) => RestoreSelected(false);
+            var restoreTo = Theme.Button("Restore as a copy…");
+            restoreTo.Click += (o, e) => RestoreSelected(true);
+            var open = Theme.Button("Open .history folder");
+            open.Click += (o, e) => OpenFolder(H == null ? null : H.Root);
+            var refresh = Theme.Button("Refresh");
+            refresh.Click += (o, e) => LoadHistory();
+            bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, open, refresh });
+            head.Controls.Add(bar);
+
+            _histGrid = new DataGridView();
+            Theme.StyleGrid(_histGrid);
+            _histGrid.Dock = DockStyle.Fill;
+            _histGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            AddCol(_histGrid, "when", "When", 140);
+            AddCol(_histGrid, "family", "Family", 170);
+            AddCol(_histGrid, "bp", "Blueprint (path when taken)", 260);
+            AddCol(_histGrid, "trigger", "Trigger", 240, fill: true);
+            AddCol(_histGrid, "fmt", "Format", 60);
+            AddCol(_histGrid, "size", "Packed / original", 140, DataGridViewContentAlignment.MiddleRight);
+            AddCol(_histGrid, "cd", "Saved Custom Data", 120);
+            _histGrid.CellFormatting += (o, e) => { if (e.RowIndex >= 0 && _histGrid.Columns[e.ColumnIndex].Name != "bp" && _histGrid.Columns[e.ColumnIndex].Name != "trigger") e.CellStyle.ForeColor = Theme.Dim; };
+            _histGrid.CellDoubleClick += (o, e) => { if (e.RowIndex >= 0) RestoreSelected(false); };
+            _histPanel.Controls.Add(_histGrid);
+            _histPanel.Controls.Add(head);
+        }
+
+        void LoadHistory()
+        {
+            if (H == null || _histGrid == null) return;
+            _histInfo.Text = H.Root + "  ·  " + H.FormatText + "  ·  newest " + H.KeepPerFamily + " per family kept  ·  restore snapshots the current folder first";
+            var fam = _histFamily.SelectedIndex > 0 ? _histFamily.SelectedItem as string : null;
+            Bg("Reading snapshots", () => H.List(), all =>
+            {
+                _histLoading = true;
+                var fams = all.Select(s => s.Family).Where(f => f != null).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(f => f, StringComparer.OrdinalIgnoreCase).ToList();
+                _histFamily.Items.Clear();
+                _histFamily.Items.Add("All families (" + all.Count + ")");
+                foreach (var f in fams) _histFamily.Items.Add(f);
+                var keep = fam == null ? 0 : _histFamily.Items.IndexOf(fam);
+                _histFamily.SelectedIndex = keep < 0 ? 0 : keep;
+                _histLoading = false;
+                var shown = _histFamily.SelectedIndex > 0 ? all.Where(s => string.Equals(s.Family, (string)_histFamily.SelectedItem, StringComparison.OrdinalIgnoreCase)).ToList() : all;
+                _histGrid.Rows.Clear();
+                foreach (var s in shown)
+                {
+                    var i = _histGrid.Rows.Add(s.CreatedLocal.ToString("yyyy-MM-dd HH:mm:ss"), s.Family, s.RelPath ?? s.Blueprint, s.Trigger, s.Format,
+                        FmtSize(s.PackedBytes) + " / " + FmtSize(s.OriginalBytes), s.OwnedCustomData == null || s.OwnedCustomData.Count == 0 ? "" : s.OwnedCustomData.Count + " section(s)");
+                    _histGrid.Rows[i].Tag = s;
+                }
+                SetStatus(shown.Count + " snapshot(s)");
+            });
+        }
+
+        void RestoreSelected(bool asCopy)
+        {
+            var s = _histGrid.CurrentRow == null ? null : _histGrid.CurrentRow.Tag as SnapshotInfo;
+            if (s == null) return;
+            string target = null;
+            if (asCopy)
+            {
+                var name = (s.Blueprint ?? "restored") + " (restored " + s.CreatedLocal.ToString("yyyy-MM-dd HHmm") + ")";
+                var rel = LibraryScan.FolderOf(s.RelPath ?? "");
+                target = LibraryScan.FullPath(P.BlueprintsDir, rel.Length == 0 ? name : rel + "/" + name);
+                if (Directory.Exists(target)) { MessageBox.Show(this, target + " already exists.", AppTitle); return; }
+                if (MessageBox.Show(this, "Restore " + s.ArchiveName + " as a new blueprint?\n\n" + target, AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            }
+            else if (MessageBox.Show(this, "Restore " + (s.RelPath ?? s.Blueprint) + " from " + s.CreatedLocal.ToString("yyyy-MM-dd HH:mm:ss") + " (" + s.Trigger + ")?\n\nThe current folder is snapshotted first, then its contents are replaced.",
+                AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+            Bg("Restoring " + s.ArchiveName, () => H.Restore(s, target, !asCopy), dir => { SetStatus("Restored to " + dir); RefreshIndex(); LoadHistory(); });
+        }
+
+        // ---------- workshop ----------
+
+        void BuildWorkshop()
+        {
+            _workPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(24, 18, 24, 18) };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            flow.Controls.Add(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Workshop prep" });
+            flow.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 6, 0, 14),
+                Text = "Coming in a later version. The plan: pick the canonical blueprint of a family, check it passed Update scripts, Static test and the runtime checklist, " +
+                       "strip test-only Custom Data, set the thumbnail and description, and copy it to a ready folder. Nothing is uploaded from here; publishing stays in the game." });
+            foreach (var step in new[] { "1. Choose the canonical version", "2. Confirm scripts are current and tested", "3. Clean test Custom Data (snapshot first)", "4. Thumbnail and description", "5. Copy to a ready folder" })
+                flow.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = step, Margin = new Padding(0, 2, 0, 2) });
+            _workPanel.Controls.Add(flow);
+        }
+    }
+}

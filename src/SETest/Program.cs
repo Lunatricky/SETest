@@ -25,7 +25,7 @@ namespace SETest
             {
                 var msg = "Could not read " + SettingsPath + ": " + ex.Message;
                 Log.Error(msg);
-                if (args.Length == 0) MessageBox.Show(msg, "SETest", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                if (args.Length == 0) MessageBox.Show(msg, OrganizerForm.AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Error);
                 else Console.Error.WriteLine(msg);
                 return 1;
             }
@@ -37,8 +37,8 @@ namespace SETest
             try { if (GetConsoleProcessList(new uint[4], 4) <= 1) FreeConsole(); } catch { }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.ThreadException += (o, e) => { Log.Error("Unhandled: " + e.Exception); MessageBox.Show(e.Exception.Message, "SETest error", MessageBoxButtons.OK, MessageBoxIcon.Error); };
-            Application.Run(new MainForm(s));
+            Application.ThreadException += (o, e) => { Log.Error("Unhandled: " + e.Exception); MessageBox.Show(e.Exception.Message, OrganizerForm.AppTitle + " error", MessageBoxButtons.OK, MessageBoxIcon.Error); };
+            Application.Run(new OrganizerForm(s));
             return 0;
         }
     }
