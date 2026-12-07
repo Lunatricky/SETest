@@ -136,6 +136,15 @@ namespace SETest.Core
         /// <summary>Compresses the whole blueprint folder into the store, then applies the family's retention. Returns the snapshot.</summary>
         public SnapshotInfo Snapshot(string dir, string trigger, string family = null, List<SavedSection> owned = null, ICollection<string> protectIds = null)
         {
+            return SnapshotAs(dir, trigger, family, owned, protectIds, null, null, null);
+        }
+
+        /// <summary>
+        /// Snapshot with the recorded blueprint name, relative path and creation time given by the caller (used to import a legacy
+        /// _setest-backup copy under its original name and date). null = from the folder / now.
+        /// </summary>
+        public SnapshotInfo SnapshotAs(string dir, string trigger, string family, List<SavedSection> owned, ICollection<string> protectIds, string relPath, string blueprintName, DateTime? createdUtc)
+        {
             dir = Path.GetFullPath(dir).TrimEnd('\\', '/');
             if (!File.Exists(Path.Combine(dir, "bp.sbc"))) throw new FileNotFoundException("no bp.sbc in " + dir);
             if (dir.StartsWith(Root + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("cannot snapshot a folder inside the history store");
@@ -145,8 +154,8 @@ namespace SETest.Core
             {
                 var famDir = Path.Combine(Root, SafeName(family));
                 Directory.CreateDirectory(famDir);
-                var name = Path.GetFileName(dir);
-                var stem = DateTime.Now.ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "_" + SafeName(name);
+                var name = string.IsNullOrWhiteSpace(blueprintName) ? Path.GetFileName(dir) : blueprintName;
+                var stem = (createdUtc.HasValue ? createdUtc.Value.ToLocalTime() : DateTime.Now).ToString("yyyyMMdd-HHmmss-fff", CultureInfo.InvariantCulture) + "_" + SafeName(name);
                 var ext = Uses7z ? ".7z" : ".zip";
                 var archive = Path.Combine(famDir, stem + ext);
                 for (int i = 2; File.Exists(archive); i++) archive = Path.Combine(famDir, stem + "-" + i + ext);
@@ -165,8 +174,8 @@ namespace SETest.Core
                 catch { try { if (File.Exists(tmp)) File.Delete(tmp); } catch { } throw; }
                 var info = new SnapshotInfo
                 {
-                    Id = SafeName(family) + "/" + stem, Family = family, Blueprint = name, RelPath = LibraryScan.RelPath(LocalRoot, dir), Trigger = trigger ?? "",
-                    Created = Sidecar.NowIso(), Format = Uses7z ? "7z" : "zip", OriginalBytes = orig, PackedBytes = new FileInfo(archive).Length, Files = files.Length,
+                    Id = SafeName(family) + "/" + stem, Family = family, Blueprint = name, RelPath = relPath ?? LibraryScan.RelPath(LocalRoot, dir), Trigger = trigger ?? "",
+                    Created = createdUtc.HasValue ? createdUtc.Value.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture) : Sidecar.NowIso(), Format = Uses7z ? "7z" : "zip", OriginalBytes = orig, PackedBytes = new FileInfo(archive).Length, Files = files.Length,
                     OwnedCustomData = owned != null && owned.Count > 0 ? owned : null, ArchivePath = archive, MetaPath = Path.Combine(famDir, stem + ".json"),
                 };
                 WriteMeta(info);
@@ -276,6 +285,41 @@ namespace SETest.Core
                 catch (Exception ex) { Log.Warn("Could not prune " + i.Id + ": " + ex.Message); }
             }
             return removed;
+        }
+
+        /// <summary>Reads one top-level file (for example the sidecar) out of a snapshot without unpacking the rest. null if it is not in there.</summary>
+        public string ReadText(SnapshotInfo s, string fileName)
+        {
+            var b = ReadBytes(s, fileName);
+            if (b == null) return null;
+            using (var r = new StreamReader(new MemoryStream(b))) return r.ReadToEnd();
+        }
+
+        /// <summary>One top-level file of a snapshot as bytes (thumb.png, the sidecar ...), or null.</summary>
+        public byte[] ReadBytes(SnapshotInfo s, string fileName)
+        {
+            if (s == null || s.ArchivePath == null || !File.Exists(s.ArchivePath)) return null;
+            if (s.ArchivePath.EndsWith(".7z", StringComparison.OrdinalIgnoreCase))
+            {
+                if (SevenZip == null) return null;
+                var tmp = Path.Combine(Path.GetTempPath(), "bpo-restore", Guid.NewGuid().ToString("N").Substring(0, 12));
+                Directory.CreateDirectory(tmp);
+                try
+                {
+                    Run7z("e -bd -y -o\"" + tmp + "\" \"" + s.ArchivePath + "\" \"" + fileName + "\"", Root, null, false);
+                    var p = Path.Combine(tmp, fileName);
+                    return File.Exists(p) ? File.ReadAllBytes(p) : null;
+                }
+                catch { return null; }
+                finally { try { Directory.Delete(tmp, true); } catch { } }
+            }
+            using (var z = ZipFile.OpenRead(s.ArchivePath))
+            {
+                var e = z.Entries.FirstOrDefault(x => string.Equals(x.FullName, fileName, StringComparison.OrdinalIgnoreCase));
+                if (e == null) return null;
+                using (var st = e.Open())
+                using (var ms = new MemoryStream()) { st.CopyTo(ms); return ms.ToArray(); }
+            }
         }
 
         /// <summary>Unpacks a snapshot into a new temp folder and returns it.</summary>

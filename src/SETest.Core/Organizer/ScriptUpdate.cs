@@ -108,7 +108,8 @@ namespace SETest.Core
     /// </summary>
     public class ScriptUpdater
     {
-        static readonly object WriteLock = new object();
+        /// <summary>One write at a time to any blueprint (Update scripts, tagging, projection cleaner, thumbnails).</summary>
+        internal static readonly object WriteLock = new object();
         public readonly AppSettings S;
         public readonly HistoryStore History;
         readonly Pusher _pusher;

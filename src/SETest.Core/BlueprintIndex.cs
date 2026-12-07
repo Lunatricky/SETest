@@ -72,6 +72,10 @@ namespace SETest.Core
         public DateTime Created { get { return new DateTime(CreatedTicks, DateTimeKind.Utc).ToLocalTime(); } }
         public DateTime Changed { get { return new DateTime(SbcTicks, DateTimeKind.Utc).ToLocalTime(); } }
         public bool HasPb { get { return Pbs != null && Pbs.Count > 0; } }
+        bool? _thumb;
+        /// <summary>The folder has a thumb.png (checked once per entry; ResetThumb after changing it).</summary>
+        public bool HasThumb { get { if (_thumb == null) _thumb = Path != null && Thumbs.Has(Path); return _thumb.Value; } }
+        public void ResetThumb() { _thumb = null; }
 
         /// <summary>"FS 45adcf1, FS 41af58e; +2 untagged PB". A PB counts as tagged when its name contains an open project's pbTag.</summary>
         public string ScriptsText(IList<Project> projects, out int tagged, out int untagged)
@@ -474,7 +478,7 @@ namespace SETest.Core
             public string Hash() { return GridHash.OfGrid(Size, Projected, Blocks); }
         }
 
-        class BlockFields
+        internal class BlockFields
         {
             public string Subtype, Min, Orientation, Color, Skin;
             public string Name, Program;
@@ -482,7 +486,7 @@ namespace SETest.Core
         }
 
         /// <summary>Reads the fields the index and the grid hash need from one block element. Names, owners and entity ids are not read.</summary>
-        static BlockFields ReadBlock(XmlReader r, bool isPb)
+        internal static BlockFields ReadBlock(XmlReader r, bool isPb)
         {
             var f = new BlockFields();
             using (var sub = r.ReadSubtree())
@@ -516,7 +520,7 @@ namespace SETest.Core
             return f;
         }
 
-        static BpPb MakePb(BlockFields f)
+        internal static BpPb MakePb(BlockFields f)
         {
             var pb = new BpPb { Name = string.IsNullOrEmpty(f.Name) ? "Programmable Block" + (f.Number > 1 ? " " + f.Number : "") : f.Name };
             var prog = f.Program;
