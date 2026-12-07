@@ -38,4 +38,26 @@ $d = [Activator]::CreateInstance($exe.GetType('SETest.TestsDialog'), @($f, $bush
 Call $f 'ShowTab' @('dup'); Pump 800; Shot $f '07-duplicates'
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '08-history'
 Call $f 'ShowTab' @('work'); Pump 500; Shot $f '09-workshop'
+# ---- v2 ----
+function Find($name) { foreach ($e in (Get $f 'Entries')) { if ($e.Name -eq $name) { return $e.psobject.BaseObject } }; $null }
+Call $f 'ShowTab' @('lib'); Pump 500
+$v2 = Find 'Bushy v2test'
+Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '10-detail-thumb-actions'
+$fresh = Find 'Bushy fresh'
+$d = [Activator]::CreateInstance($exe.GetType('SETest.AssignScriptDialog'), @($f, $fresh, 'FS')); $d.Show($f); Pump 3000; Shot $d '11-assign-script'; $d.Close(); $d.Dispose()
+$c2 = Find 'Carrier 2'
+$d = [Activator]::CreateInstance($exe.GetType('SETest.ProjectionsDialog'), @($f, $c2)); $d.Show($f); Pump 2500; Shot $d '12-projections'; $d.Close(); $d.Dispose()
+$survey = Find 'Survey Drone'
+$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $bushy, $survey, $null)); $d.Show($f); Pump 3500; Shot $d '13-compare-same'; $d.Close(); $d.Dispose()
+$chip = Find 'chip_1'
+$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $bushy, $chip, $null)); $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
+$carrier = Find 'Carrier'
+$hs = Get $f 'H'; $snaps = $hs.GetType().GetMethod('List').Invoke($hs, [object[]]@($null))
+$snap = $null; foreach ($s in $snaps) { if ($s.Trigger -like 'Before Clear projections*' -and $snap -eq $null) { $snap = $s } }
+$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
+Call $f 'CloseDetail' @(); Pump 300
+Call $f 'ToggleThumbs' @($true); Pump 1500; Shot $f '16-library-thumbnails'
+Call $f 'ToggleThumbs' @($false); Pump 300
+$d = [Activator]::CreateInstance($exe.GetType('SETest.LegacyImportDialog'), @($f)); $d.Show($f); Pump 3000; Shot $d '17-legacy-import'; $d.Close(); $d.Dispose()
+Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '18-history-v2'
 $f.Close(); Pump 500

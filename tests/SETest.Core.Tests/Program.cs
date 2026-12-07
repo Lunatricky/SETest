@@ -44,6 +44,11 @@ namespace SETest.Core.Tests
                 new KeyValuePair<string, Action>("Move", MoveTests),
                 new KeyValuePair<string, Action>("Manifest", ManifestTests),
                 new KeyValuePair<string, Action>("IndexLoad", IndexLoadTests),
+                new KeyValuePair<string, Action>("PbTagging", PbTaggingTests),
+                new KeyValuePair<string, Action>("Projections", ProjectionTests),
+                new KeyValuePair<string, Action>("Compare", CompareTests),
+                new KeyValuePair<string, Action>("Thumbs", ThumbTests),
+                new KeyValuePair<string, Action>("LegacyBackups", LegacyTests),
             };
             foreach (var t in tests)
             {
@@ -305,6 +310,235 @@ namespace SETest.Core.Tests
             bool threw = false;
             try { int m; LibraryOps.Move(local, copy, "..\\..", out m); } catch (ArgumentException) { threw = true; }
             Check("cannot move outside local", threw);
+        }
+
+        // ---------- v2 ----------
+        static string Pb(string name, int x, string program = null)
+        {
+            return "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_MyProgrammableBlock\"><SubtypeName>LargeProgrammableBlock</SubtypeName><Min x=\"" + x + "\" y=\"0\" z=\"0\" />"
+                + "<BlockOrientation Forward=\"Forward\" Up=\"Up\" /><ColorMaskHSV x=\"0\" y=\"0\" z=\"0\" />" + (name != null ? "<CustomName>" + name + "</CustomName>" : "")
+                + "<ShowOnHUD>false</ShowOnHUD><Enabled>true</Enabled>" + (program != null ? "<Program>" + program + "</Program>" : "") + "</MyObjectBuilder_CubeBlock>";
+        }
+
+        static string Projector(string name, int x, params string[] projectedGrids)
+        {
+            return "<MyObjectBuilder_CubeBlock xsi:type=\"MyObjectBuilder_Projector\"><SubtypeName>LargeProjector</SubtypeName><Min x=\"" + x + "\" y=\"5\" z=\"0\" /><CustomName>" + name + "</CustomName>"
+                + (projectedGrids.Length > 0 ? "<ProjectedGrids>" + string.Concat(projectedGrids.Select(g => g.Replace("<CubeGrid>", "<MyObjectBuilder_CubeGrid>").Replace("</CubeGrid>", "</MyObjectBuilder_CubeGrid>"))) + "</ProjectedGrids>" : "")
+                + "<KeepProjection>true</KeepProjection></MyObjectBuilder_CubeBlock>";
+        }
+
+        static Project Proj(string code)
+        {
+            var d = Path.Combine(Tmp, "projects", code);
+            Directory.CreateDirectory(d);
+            return new Project(new AppSettings(), d, new Manifest { Code = code, Name = code + " script", PbTag = "[" + code + "]" });
+        }
+
+        static HistoryStore Store(string root) { return new HistoryStore(Path.Combine(root, "Blueprints", ".history"), Path.Combine(root, "Blueprints", "local"), 2, "zip"); }
+
+        static void PbTaggingTests()
+        {
+            var root = Path.Combine(Tmp, "tag");
+            var h = Store(root);
+            var dir = WriteBp(Path.Combine(h.LocalRoot, "Ships", "Miner"), Grid("Miner", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0),
+                Pb(null, 1), Pb("Helm [CS]", 2, "// CS 1111111 main\nvoid Main(){}"), Projector("Bay", 3, Grid("Drone", "0", Pb("Drone PB", 0)))));
+            File.WriteAllText(Path.Combine(dir, "bp.sbcB5"), "stale");
+            new Sidecar { Family = "Miner", Scripts = new List<string> { "CS" } }.Save(dir, null);
+            var fs = Proj("FS"); var cs = Proj("CS");
+            var all = new List<Project> { fs, cs };
+            var rows = PbTagging.List(dir, all);
+            Eq("3 PBs listed (projection included)", 3, rows.Count);
+            Check("#0 untagged, #1 CS, #2 in projection", rows[0].Untagged && rows[1].CodesText == "CS" && rows[2].Projected && rows[2].Untagged);
+            Eq("ParsePicks", "0,2,3", string.Join(",", PbTagging.ParsePicks("#0, 2;#3")));
+            var before = File.ReadAllBytes(Path.Combine(dir, "bp.sbc"));
+            var dry = PbTagging.Tag(h, dir, fs, new[] { 0 }, all, true);
+            Check("dry run: preview, file unchanged", dry.Status == "Preview" && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), dry.ToString());
+            var bad = PbTagging.Tag(h, dir, fs, new[] { 1 }, all);
+            Check("PB with another project's tag refused, nothing written", !bad.Ok && bad.Message.Contains("[CS]") && bad.Snapshot == null && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), bad.ToString());
+            var none = PbTagging.Tag(h, dir, fs, new[] { 7 }, all);
+            Check("missing PB number refused", !none.Ok && none.Message.Contains("#7"), none.ToString());
+            var r = PbTagging.Tag(h, dir, fs, new[] { 0, 2 }, all);
+            Check("tagged", r.Status == "Written" && r.Snapshot != null && File.Exists(r.Snapshot.ArchivePath), r.ToString());
+            Check("bp.sbcB5 deleted", r.B5Deleted && !File.Exists(Path.Combine(dir, "bp.sbcB5")));
+            var bp = BlueprintFile.Load(dir);
+            Check("#0 now named 'Programmable Block [FS]'", bp.Pbs[0].DisplayName == "Programmable Block [FS]", bp.Pbs[0].DisplayName);
+            Check("#2 (projected) tagged", bp.Pbs[2].DisplayName == "Drone PB [FS]", bp.Pbs[2].DisplayName);
+            Check("#1 untouched", bp.Pbs[1].DisplayName == "Helm [CS]" && bp.Pbs[1].Program.StartsWith("// CS 1111111"));
+            Eq("block count unchanged", 5, bp.AllBlocks().Count());
+            bp.Release();
+            Check("sidecar records FS", Sidecar.Load(dir).Scripts.Contains("FS") && Sidecar.Load(dir).Scripts.Contains("CS"));
+            Check("snapshot holds the old file", h.Find(r.Snapshot.Id) != null && h.Find(r.Snapshot.Id).Trigger == "Before Assign script FS");
+            var again = PbTagging.Tag(h, dir, fs, new[] { 0 }, all);
+            Eq("tagging again changes nothing", "Unchanged", again.Status);
+            Check("index sees FS on the grid now", Library.CodesOf(BlueprintIndex.Parse(dir), all).Contains("FS"));
+        }
+
+        static void ProjectionTests()
+        {
+            var root = Path.Combine(Tmp, "proj");
+            var h = Store(root);
+            Func<string, string> make = name => WriteBp(Path.Combine(h.LocalRoot, name), Grid("Carrier", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0),
+                Projector("Printer", 1, Grid("Missile", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0), Projector("Inner printer", 1, Grid("Bomblet", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0), Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 1, 0, 0))))),
+                Projector("Spare", 2)));
+            var dir = make("Carrier");
+            var rows = Projections.List(dir);
+            Eq("3 projectors (nested one included)", 3, rows.Count);
+            var outer = rows.First(x => x.Name == "Printer"); var inner = rows.First(x => x.Name == "Inner printer"); var spare = rows.First(x => x.Name == "Spare");
+            Check("depths 0 / 1", outer.Depth == 0 && inner.Depth == 1 && inner.Nested && !outer.Nested);
+            Check("outer holds 1 grid, 4 blocks, 1 nested projector", outer.ProjectedGrids == 1 && outer.ProjectedBlocks == 4 && outer.NestedProjectors == 1, outer.ProjectedGrids + "/" + outer.ProjectedBlocks + "/" + outer.NestedProjectors);
+            Check("inner holds 2 blocks; spare empty", inner.ProjectedBlocks == 2 && !spare.HasProjection && outer.Bytes > inner.Bytes && inner.Bytes > 0);
+            Eq("nested plan = inner only", "Inner printer", string.Join(",", Projections.Plan(rows, ProjectionClean.Nested).Select(x => x.Name)));
+            Eq("all plan = outermost only", "Printer", string.Join(",", Projections.Plan(rows, ProjectionClean.All).Select(x => x.Name)));
+            var hash0 = BlueprintIndex.Parse(dir).GridHash;
+            var before = File.ReadAllBytes(Path.Combine(dir, "bp.sbc"));
+            var dry = Projections.Clean(h, dir, ProjectionClean.Nested, null, true);
+            Check("dry run leaves the file", dry.Status == "Preview" && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), dry.ToString());
+            var r = Projections.Clean(h, dir, ProjectionClean.Nested);
+            Check("nested cleared", r.Status == "Written" && r.Snapshot != null, r.ToString());
+            var after = Projections.List(dir);
+            Check("outer projection kept, inner emptied", after.First(x => x.Name == "Printer").ProjectedBlocks == 2 && !after.First(x => x.Name == "Inner printer").HasProjection);
+            Check("projector blocks and settings stay", after.Count == 3 && File.ReadAllText(Path.Combine(dir, "bp.sbc")).Contains("<KeepProjection>true</KeepProjection>"));
+            Check("grid hash changed", BlueprintIndex.Parse(dir).GridHash != hash0);
+            Eq("second nested clean: nothing to do", "Unchanged", Projections.Clean(h, dir, ProjectionClean.Nested).Status);
+            var all = Projections.Clean(h, dir, ProjectionClean.All);
+            Check("all cleared", all.Ok && Projections.List(dir).All(x => !x.HasProjection) && Projections.List(dir).Count == 2, all.ToString());
+            var dir2 = make("Carrier 2");
+            var sel = Projections.Clean(h, dir2, ProjectionClean.Selected, new[] { 0 });
+            Check("selected #0 cleared (its nested projector went with it)", sel.Ok && Projections.List(dir2).Count == 2 && Projections.List(dir2).All(x => !x.HasProjection), sel.ToString());
+            Check("bad projector number refused", !Projections.Clean(h, dir2, ProjectionClean.Selected, new[] { 9 }).Ok);
+            Check("restore from the snapshot brings the projection back", h.Restore(r.Snapshot, dir) != null && Projections.List(dir).Count(x => x.HasProjection) == 2);
+        }
+
+        static void CompareTests()
+        {
+            var root = Path.Combine(Tmp, "cmp");
+            Func<string, string[], string> bp = (n, g) => WriteBp(Path.Combine(root, n), g);
+            var armor = Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0, null, "111", 1);
+            var thr = Block("MyObjectBuilder_Thrust", "LargeBlockLargeThrust", 0, 1, 0, "Thruster", "111", 2);
+            var pb = Pb("Brain [FS]", 3, "// FS 1234567 main\nx");
+            var a = bp("A", new[] { Grid("Ship", "0", armor, thr, pb), Grid("Rover", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)) });
+            var b = bp("B", new[] { Grid("Rover", "50", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)), Grid("Ship", "9", Block("MyObjectBuilder_Thrust", "LargeBlockLargeThrust", 0, 1, 0, "Main", "222", 9), Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0, null, "222", 8), pb) });
+            var r = BlueprintCompare.Compare(a, b);
+            Check("same build: hashes equal", r.SameHash && r.HashA == BlueprintIndex.Parse(a).GridHash, r.HashA + " / " + r.HashB);
+            Check("grids matched by name, no differences", r.Grids.Count == 2 && r.Grids.All(g => g.Identical), string.Join(" | ", r.Lines()));
+            var c = bp("C", new[] { Grid("Ship", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorSlope", 0, 0, 0), thr.Replace("Forward=\"Forward\"", "Forward=\"Left\""),
+                Pb("Brain [FS]", 3, "// FS 7654321 main\nx"), Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 5, 5, 5, null, null, 0, "0.5,0,0")) });
+            var d = BlueprintCompare.Compare(a, c);
+            var ship = d.Grids.First(g => g.Label == "Ship");
+            Check("different hash", !d.SameHash);
+            Check("replaced 1, turned 1, added 1, same 1", ship.Replaced == 1 && ship.Reoriented == 1 && ship.Added == 1 && ship.Removed == 0 && ship.Same == 1, ship.Replaced + "/" + ship.Reoriented + "/" + ship.Added + "/" + ship.Removed + "/" + ship.Same);
+            Check("Rover only in A", d.Grids.Any(g => g.OnlyInA && g.Label == "Rover"));
+            Check("PB script change reported", d.Pbs.Any(p => p.Change == "script FS 1234567 -> FS 7654321"), string.Join(";", d.Pbs.Select(p => p.Change)));
+            var slope = d.Subtypes.FirstOrDefault(s => s.Subtype == "CubeBlock/LargeBlockArmorSlope");
+            Check("subtype count delta", slope != null && slope.Delta == 1 && d.Subtypes.First(s => s.Subtype == "CubeBlock/SmallBlockArmorBlock").Delta == -1);
+            var e = bp("E", new[] { Grid("Ship", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0, null, "111", 1, "0.5,0,0"), thr, pb), Grid("Rover", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)) });
+            Eq("repaint counted", 1, BlueprintCompare.Compare(a, e).Repainted);
+            Check("summary text", BlueprintCompare.Compare(a, e).Summary.Contains("1 repainted"));
+            // projected grids matched by label
+            var p1 = bp("P1", new[] { Grid("Carrier", "0", Projector("Bay", 1, Grid("Missile", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)))) });
+            var p2 = bp("P2", new[] { Grid("Carrier", "0", Projector("Bay", 1, Grid("Missile", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0), Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 1, 0, 0)))) });
+            var pr = BlueprintCompare.Compare(p1, p2);
+            var pg = pr.Grids.FirstOrDefault(g => g.Projected);
+            Check("projection compared by label", pg != null && pg.Label == "Projector \"Bay\" > grid Missile" && pg.Added == 1 && pr.ProjectedBlocksB == 2, pg == null ? "none" : pg.Label + " +" + pg.Added);
+            // with a snapshot
+            var h = Store(root);
+            var live = WriteBp(Path.Combine(h.LocalRoot, "Live"), Grid("Ship", "0", armor, thr));
+            var snap = h.Snapshot(live, "t", "Live");
+            WriteBp(live, Grid("Ship", "0", armor, thr, Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 2, 0)));
+            var sr = BlueprintCompare.CompareWithSnapshot(h, snap, live);
+            Check("snapshot (A) vs now (B): 1 added", sr.Added == 1 && sr.LabelA.StartsWith("snapshot ") && sr.LabelB == "Live", sr.Summary);
+            Check("unreadable side reported", BlueprintCompare.Compare(a, Path.Combine(root, "missing")).ErrorB != null);
+        }
+
+        static void ThumbTests()
+        {
+            var root = Path.Combine(Tmp, "thumb");
+            var h = Store(root);
+            var dir = WriteBp(Path.Combine(h.LocalRoot, "Pic"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var e = BlueprintIndex.Parse(dir);
+            Check("no thumb yet", !e.HasThumb && !Thumbs.Has(dir));
+            var notPng = Path.Combine(root, "x.png"); File.WriteAllText(notPng, "not a picture");
+            Check("non-PNG refused", !Thumbs.Set(h, dir, notPng).Ok && !Thumbs.Has(dir));
+            var png = Path.Combine(root, "p.png");
+            File.WriteAllBytes(png, new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }.Concat(Enumerable.Range(0, 300).Select(i => (byte)i)).ToArray());
+            var r = Thumbs.Set(h, dir, png);
+            Check("thumb set with a snapshot", r.Status == "Written" && r.Snapshot != null && File.ReadAllBytes(Thumbs.PathIn(dir)).SequenceEqual(File.ReadAllBytes(png)), r.ToString());
+            Eq("same picture again: unchanged", "Unchanged", Thumbs.Set(h, dir, png).Status);
+            e.ResetThumb();
+            Check("HasThumb after reset", e.HasThumb);
+            Check("snapshot thumb readable", h.ReadBytes(h.Snapshot(dir, "x", "Pic"), Thumbs.FileName).Length == 308);
+        }
+
+        static string TreeHash(string dir)
+        {
+            var sb = new StringBuilder();
+            foreach (var f in Directory.GetFiles(dir, "*", SearchOption.AllDirectories).OrderBy(x => x, StringComparer.Ordinal))
+                sb.Append(f.Substring(dir.Length)).Append('|').Append(GridHash.Sha(Convert.ToBase64String(File.ReadAllBytes(f)))).Append('|').Append(File.GetLastWriteTimeUtc(f).Ticks).Append('\n');
+            return GridHash.Sha(sb.ToString());
+        }
+
+        static void LegacyTests()
+        {
+            var root = Path.Combine(Tmp, "legacy");
+            var h = Store(root);
+            var backup = Path.Combine(root, "Blueprints", "_setest-backup");
+            WriteBp(Path.Combine(backup, "Nau", "20261101-101010"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            WriteBp(Path.Combine(backup, "Nau", "20261102-101010"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            File.WriteAllText(Path.Combine(backup, "Nau", "setest-bp-20261101-101010.json"), "{\"family\":\"Nau\"}");
+            var oldSrc = WriteBp(Path.Combine(root, "tmp-old", "Old ship"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)));
+            Directory.CreateDirectory(DeletedCatalog.Folder(backup));
+            var zip = Path.Combine(DeletedCatalog.Folder(backup), "Old ship-20261103-111111.zip");
+            System.IO.Compression.ZipFile.CreateFromDirectory(oldSrc, zip);
+            var cat = DeletedCatalog.Load(backup);
+            cat.Records.Add(new DeletedRecord { Name = "Old ship", Path = Path.Combine(h.LocalRoot, "Old ship"), Zip = zip, DeletedAt = "2026-11-03T11:11:11Z", ExpiresAt = "2026-11-04T00:00:00Z", Bytes = 100, ZipBytes = 50, Files = 1 });
+            cat.Save();
+            // the live library: Nau exists, Old ship is gone; a full family "Full" already has 2 snapshots
+            var nau = WriteBp(Path.Combine(h.LocalRoot, "Nau"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var full = WriteBp(Path.Combine(h.LocalRoot, "Full"), Grid("g", "0"));
+            h.Snapshot(full, "a", "Full"); h.Snapshot(full, "b", "Full");
+            WriteBp(Path.Combine(backup, "Full", "20261101-090000"), Grid("g", "0"));
+            var tree0 = TreeHash(backup);
+
+            var items = LegacyBackups.Scan(backup);
+            Check("scan: 3 folder copies, 1 deleted zip, 1 sidecar", items.Count(i => i.Kind == "folder") == 3 && items.Count(i => i.Kind == "deleted") == 1 && items.Count(i => i.Kind == "sidecar") == 1, string.Join(",", items.Select(i => i.Kind)));
+            var plan = LegacyBackups.Import(h, backup, true);
+            Check("plan: deleted blueprint first", plan[0].Kind == "deleted" && plan[0].Status == "import");
+            Check("plan: full family skipped", plan.First(i => i.Blueprint == "Full").Status.StartsWith("skipped"));
+            Eq("plan writes nothing", 0, h.List("Nau").Count);
+            var res = LegacyBackups.Import(h, backup, false);
+            Eq("3 imported", 3, res.Count(i => i.Status == "imported"));
+            var nauSnaps = h.List("Nau");
+            Check("Nau: both copies imported with their dates", nauSnaps.Count == 2 && nauSnaps[0].CreatedLocal == new DateTime(2026, 11, 2, 10, 10, 10) && nauSnaps[0].RelPath == "Nau" && nauSnaps[0].Trigger.StartsWith(LegacyBackups.MarkerPrefix),
+                string.Join(",", nauSnaps.Select(s => s.CreatedLocal + " " + s.RelPath)));
+            var old = h.List().FirstOrDefault(s => s.Blueprint == "Old ship");
+            Check("deleted blueprint imported to its old path", old != null && old.RelPath == "Old ship" && old.CreatedLocal == new DateTime(2026, 11, 3, 11, 11, 11, DateTimeKind.Utc).ToLocalTime());
+            Eq("full family still has its 2 own snapshots", "b,a", string.Join(",", h.List("Full").Select(s => s.Trigger)));
+            Check("second import: all already imported or skipped", LegacyBackups.Import(h, backup, false).All(i => i.Status == "already imported" || i.Status.StartsWith("skipped")));
+            Eq("_setest-backup untouched", tree0, TreeHash(backup));
+            Check("import log written", File.Exists(Path.Combine(h.Root, "legacy-import.log")));
+
+            // legacy window paths: delete -> .history, restore deleted (snapshot, then legacy zip kept), purge deletes nothing, sidecar restore from a snapshot
+            var st = new AppSettings { BlueprintsDir = h.LocalRoot, BackupDir = backup };
+            var p = new Pusher(st) { History = h };
+            var victim = WriteBp(Path.Combine(h.LocalRoot, "Victim"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            new Sidecar { Family = "Victim", Notes = "keep me" }.Save(victim, null);
+            var tree1 = TreeHash(backup);
+            var done = p.DeleteBlueprints(new[] { BlueprintIndex.Parse(victim) }.Select(x => { x.Family = "Victim"; return x; }).ToList());
+            Check("legacy delete snapshots to .history", done.Count == 1 && done[0].SnapshotId != null && h.Find(done[0].SnapshotId) != null && !Directory.Exists(victim));
+            Eq("legacy delete wrote nothing to _setest-backup", tree1, TreeHash(backup));
+            Check("deleted list has the snapshot and the legacy zip", p.DeletedList().Any(x => !x.Legacy && x.Name == "Victim") && p.DeletedList().Any(x => x.Legacy && x.Name == "Old ship"));
+            var back = p.RestoreDeleted("Victim");
+            Check("restored from the snapshot", File.Exists(Path.Combine(back, "bp.sbc")) && Sidecar.Load(back).Notes == "keep me");
+            bool threw = false; try { p.RestoreDeleted("Victim"); } catch (IOException) { threw = true; }
+            Check("never restores over an existing folder", threw);
+            var oldBack = p.RestoreDeleted("Old ship");
+            Check("legacy zip restore works and keeps the zip", File.Exists(Path.Combine(oldBack, "bp.sbc")) && File.Exists(zip));
+            Check("purge deletes nothing (record past its old expiry)", p.PurgeExpired(false).Count == 1 && File.Exists(zip));
+            Eq("_setest-backup still untouched", tree1, TreeHash(backup));
+            File.Delete(Sidecar.PathIn(back));
+            string from;
+            p.RestoreSidecar(null, back, out from);
+            Check("sidecar restored from the newest snapshot", from.StartsWith("snapshot ") && Sidecar.Load(back).Notes == "keep me", from);
         }
 
         static void ManifestTests()

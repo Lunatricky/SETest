@@ -166,6 +166,95 @@ Check "delete without --yes only plans" ($r.Code -eq 2 -and (Test-Path "$local\W
 $r = Run @('delete', 'Weapons/Old/chip copy', '--yes')
 Check "delete with snapshot" ($r.Code -eq 0 -and -not (Test-Path "$local\Weapons\Old\chip copy") -and $r.Out -match 'snapshot') $r.Out
 
+# ---------------- v2: Assign script (untagged PBs) ----------------
+Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy v2test" -Recurse
+$v2 = "$local\Ships\Bushy v2test\bp.sbc"
+$r = Run @('pbs', 'Ships/Bushy v2test')
+Check "pbs lists an untagged PB" ($r.Code -eq 0 -and $r.Out -match '#0\s' -and $r.Out -match 'untagged') $r.Out
+$hv = Hash $v2
+$r = Run @('tag', 'Ships/Bushy v2test', '--code', 'FS', '--pb', '#0', '--dry-run')
+Check "tag --dry-run previews, writes nothing" ($r.Code -eq 0 -and $r.Out -match 'PREVIEW' -and (Hash $v2) -eq $hv) $r.Out
+$r = Run @('tag', 'Ships/Bushy v2test', '--code', 'FS', '--pb', '#0')
+Check "tag writes [FS] with a snapshot" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $r.Out -match 'snapshot' -and ([IO.File]::ReadAllText($v2) -match '\[FS\]')) $r.Out
+$r = Run @('pbs', 'Ships/Bushy v2test')
+Check "pbs shows FS on #0" ($r.Out -match '#0\s.*FS') $r.Out
+$r = Run @('tag', 'Ships/Bushy v2test', '--code', 'CS', '--pb', '#0')
+Check "a PB with another project's tag is refused" ($r.Code -eq 1 -and $r.Out -match 'already carries') $r.Out
+$r = Run @('update', 'Ships/Bushy v2test')
+Check "Update scripts finds the newly tagged PB" ($r.Code -eq 0 -and $r.Out -match 'UPDATED') $r.Out
+
+# ---------------- v2: projection cleaner ----------------
+New-Item -ItemType Directory "$local\Synthetic\Carrier" -Force | Out-Null
+$blk = { param($t, $s, $x) "<MyObjectBuilder_CubeBlock xsi:type=`"$t`"><SubtypeName>$s</SubtypeName><Min x=`"$x`" y=`"0`" z=`"0`" /><BlockOrientation Forward=`"Forward`" Up=`"Up`" /><ColorMaskHSV x=`"0`" y=`"0`" z=`"0`" /></MyObjectBuilder_CubeBlock>" }
+$grid = { param($tag, $name, $blocks) "<$tag><SubtypeName /><EntityId>1</EntityId><GridSizeEnum>Small</GridSizeEnum><CubeBlocks>$blocks</CubeBlocks><DisplayName>$name</DisplayName></$tag>" }
+$proj = { param($name, $x, $inner) "<MyObjectBuilder_CubeBlock xsi:type=`"MyObjectBuilder_Projector`"><SubtypeName>LargeProjector</SubtypeName><Min x=`"$x`" y=`"1`" z=`"0`" /><CustomName>$name</CustomName><ProjectedGrids>$inner</ProjectedGrids><KeepProjection>true</KeepProjection></MyObjectBuilder_CubeBlock>" }
+$bomblet = & $grid 'MyObjectBuilder_CubeGrid' 'Bomblet' ((& $blk 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 0) + (& $blk 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 1))
+$missile = & $grid 'MyObjectBuilder_CubeGrid' 'Missile' ((& $blk 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 0) + (& $proj 'Inner printer' 1 $bomblet))
+$carrier = & $grid 'CubeGrid' 'Carrier' ((& $blk 'MyObjectBuilder_CubeBlock' 'LargeBlockArmorBlock' 0) + (& $proj 'Printer' 2 $missile))
+$xml = "<?xml version=`"1.0`"?>`n<Definitions xmlns:xsd=`"http://www.w3.org/2001/XMLSchema`" xmlns:xsi=`"http://www.w3.org/2001/XMLSchema-instance`"><ShipBlueprints><ShipBlueprint xsi:type=`"MyObjectBuilder_ShipBlueprintDefinition`"><Id Type=`"MyObjectBuilder_ShipBlueprintDefinition`" Subtype=`"Carrier`" /><DisplayName>Morto</DisplayName><CubeGrids>$carrier</CubeGrids></ShipBlueprint></ShipBlueprints></Definitions>"
+[IO.File]::WriteAllText("$local\Synthetic\Carrier\bp.sbc", $xml, (New-Object Text.UTF8Encoding $false))
+New-Item -ItemType Directory "$local\Synthetic\Carrier 2" -Force | Out-Null
+[IO.File]::WriteAllText("$local\Synthetic\Carrier 2\bp.sbc", $xml, (New-Object Text.UTF8Encoding $false))
+$r = Run @('projections', 'Synthetic/Carrier')
+Check "projections lists the nested projector" ($r.Code -eq 0 -and $r.Out -match '2 projector\(s\), 2 holding a projection, 1 nested') $r.Out
+$hc = Hash "$local\Synthetic\Carrier\bp.sbc"
+$r = Run @('clean-projections', 'Synthetic/Carrier', '--dry-run')
+Check "clean-projections --dry-run writes nothing" ($r.Code -eq 0 -and $r.Out -match 'PREVIEW' -and (Hash "$local\Synthetic\Carrier\bp.sbc") -eq $hc) $r.Out
+$r = Run @('clean-projections', 'Synthetic/Carrier')
+Check "nested projection cleared with a snapshot" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $r.Out -match 'snapshot') $r.Out
+$r = Run @('projections', 'Synthetic/Carrier')
+Check "outer projection kept, nested gone" ($r.Out -match '2 projector\(s\), 1 holding a projection, 0 nested') $r.Out
+
+# ---------------- v2: compare ----------------
+$r = Run @('compare', 'Ships/Bushy', 'Drones/Survey Drone')
+Check "compare: Bushy and Survey Drone are the same build" ($r.Code -eq 0 -and $r.Out -match 'same build') $r.Out
+$r = Run @('compare', 'Ships/Bushy', 'Weapons/chip_1')
+Check "compare: different blueprints reported (exit 2)" ($r.Code -eq 2 -and $r.Out -match 'different:' -and $r.Out -match 'Grids:') $r.Out
+$snapLine = (Run @('history')).Out -split "`n" | Where-Object { $_ -match 'Before Clear projections' } | Select-Object -First 1
+$sid = ([regex]::Match($snapLine, '\s(\S+/\S+)\s')).Groups[1].Value
+$r = Run @('compare', 'Synthetic/Carrier', '--snapshot', $sid)
+Check "compare with a snapshot shows the removed projection" ($r.Code -eq 2 -and $r.Out -match 'only in A' -and $r.Out -match 'Bomblet') $r.Out
+
+# ---------------- v2: thumbnails ----------------
+Add-Type -AssemblyName System.Drawing
+$png = "$sb\thumb-test.png"
+$bmp = New-Object System.Drawing.Bitmap 64, 36; $g = [System.Drawing.Graphics]::FromImage($bmp); $g.Clear([System.Drawing.Color]::SteelBlue); $g.Dispose(); $bmp.Save($png, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+$r = Run @('thumb', 'Ships/Bushy v2test', '--set', $png)
+Check "thumb --set replaces thumb.png with a snapshot" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and (Hash "$local\Ships\Bushy v2test\thumb.png") -eq (Hash $png)) $r.Out
+$r = Run @('thumb', 'Synthetic/Carrier')
+Check "thumb reports a missing thumb.png (exit 2)" ($r.Code -eq 2) $r.Out
+$r = Run @('lib', '--no-thumb')
+Check "lib --no-thumb lists Synthetic/Carrier" ($r.Out -match 'Synthetic/Carrier') $r.Out
+
+# ---------------- v2: legacy _setest-backup (read only) and import ----------------
+$lb = "$sb\Blueprints\_setest-backup"
+New-Item -ItemType Directory "$lb\chip\20261101-101010", "$lb\_deleted" -Force | Out-Null
+Copy-Item "$realBp\chip\bp.sbc" "$lb\chip\20261101-101010\bp.sbc"
+Set-Content "$lb\chip\setest-bp-20261101-101010.json" '{"family":"chip"}' -Encoding ASCII
+$gone = "$sb\gone\Retired ship"; New-Item -ItemType Directory $gone -Force | Out-Null; Copy-Item "$realBp\chip_1\bp.sbc" "$gone\bp.sbc"
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+[IO.Compression.ZipFile]::CreateFromDirectory($gone, "$lb\_deleted\Retired ship-20261103-111111.zip")
+WriteJson ([ordered]@{ deleted = @([ordered]@{ name = 'Retired ship'; path = "$local\Retired ship"; zip = "$lb\_deleted\Retired ship-20261103-111111.zip"; deletedAt = '2026-11-03T11:11:11Z'; expiresAt = '2026-11-10T00:00:00Z'; bytes = 1; zipBytes = 1; files = 1 }) }) "$lb\_deleted\deleted.json"
+$tree = { (Get-ChildItem $lb -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + '|' + (Hash $_.FullName) + '|' + $_.LastWriteTimeUtc.Ticks }) -join "`n" }
+$t0 = & $tree
+$r = Run @('legacy')
+Check "legacy lists folder copy, deleted zip and sidecar copy" ($r.Code -eq 0 -and $r.Out -match '1 folder copies, 1 deleted-blueprint zips, 1 sidecar copies') $r.Out
+$r = Run @('legacy', 'import')
+Check "legacy import without --yes only plans (exit 2)" ($r.Code -eq 2 -and $r.Out -match 'would be imported') $r.Out
+$r = Run @('legacy', 'import', '--yes')
+Check "legacy import adds the deleted blueprint" ($r.Code -eq 0 -and $r.Out -match 'imported\s+deleted\s+_deleted\\Retired ship') $r.Out
+$r = Run @('history')
+Check "history shows the imported snapshot under its original date" ($r.Out -match '2026-11-03 \d\d:11:11\s+Retired ship/.*Imported from _setest-backup') $r.Out
+$r = Run @('legacy', 'import', '--yes')
+Check "second import imports nothing again" ($r.Out -match '0 backup\(s\) imported') $r.Out
+$r = Run @('deleted', 'purge')
+Check "deleted purge is off" ($r.Code -eq 0 -and $r.Out -match 'Purge is off') $r.Out
+$r = Run @('deleted', 'restore', 'Retired ship')
+Check "deleted restore from the legacy zip keeps the zip" ($r.Code -eq 0 -and (Test-Path "$local\Retired ship\bp.sbc") -and (Test-Path "$lb\_deleted\Retired ship-20261103-111111.zip")) $r.Out
+Check "_setest-backup unchanged by list, import, purge and restore" ((& $tree) -eq $t0)
+# left untagged for the GUI shots (Assign script dialog)
+Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy fresh" -Recurse
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same
