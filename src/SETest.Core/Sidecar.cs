@@ -21,6 +21,8 @@ namespace SETest.Core
         [DataMember(Name = "pushedAt", Order = 4)] public string PushedAt;
         /// <summary>true / false after a test in game, null = not tested yet. A new push resets it to null.</summary>
         [DataMember(Name = "tested", Order = 5)] public bool? Tested;
+        /// <summary>Owned Custom Data sections this push created from scratch (a fresh install). Static test checks INI defaults only for these.</summary>
+        [DataMember(Name = "freshSections", Order = 6, EmitDefaultValue = false)] public List<string> FreshSections;
 
         public DateTime? PushedAtLocal
         {
@@ -50,7 +52,7 @@ namespace SETest.Core
         [DataMember(Name = "notes", Order = 6)] public string Notes;
         /// <summary>ISO 8601 UTC.</summary>
         [DataMember(Name = "created", Order = 7)] public string Created;
-        /// <summary>Blueprint this one was copied from (folder name), or null.</summary>
+        /// <summary>Blueprint this one was copied from: folder path relative to local with '/' (older sidecars: just the folder name), or null.</summary>
         [DataMember(Name = "source", Order = 8)] public string Source;
         [DataMember(Name = "lastPushed", Order = 9)] public Dictionary<string, LastPush> LastPushed;
 

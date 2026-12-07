@@ -106,6 +106,36 @@ namespace SETest.Core
             return keys;
         }
 
+        /// <summary>Key/value pairs of one section in file order (values trimmed), or null if the section is not there.</summary>
+        public static List<KeyValuePair<string, string>> Pairs(string text, string section)
+        {
+            List<KeyValuePair<string, string>> res = null;
+            bool inside = false;
+            foreach (var line in SplitKeepEnds(text ?? ""))
+            {
+                var c = line.TrimEnd('\r', '\n');
+                if (c.Trim() == "---") break;
+                var m = Header.Match(c);
+                if (m.Success) { inside = string.Equals(m.Groups["n"].Value.Trim(), section, StringComparison.OrdinalIgnoreCase); if (inside && res == null) res = new List<KeyValuePair<string, string>>(); continue; }
+                if (!inside) continue;
+                var k = KeyLine.Match(c);
+                if (k.Success) res.Add(new KeyValuePair<string, string>(k.Groups["k"].Value.Trim(), c.Substring(c.IndexOf('=') + 1).Trim()));
+            }
+            return res;
+        }
+
+        /// <summary>Key/value pairs of an INI body without a header (a recipe customData text).</summary>
+        public static List<KeyValuePair<string, string>> BodyPairs(string body)
+        {
+            var res = new List<KeyValuePair<string, string>>();
+            foreach (var line in (body ?? "").Replace("\r\n", "\n").Replace("\r", "\n").Split('\n'))
+            {
+                var k = KeyLine.Match(line);
+                if (k.Success) res.Add(new KeyValuePair<string, string>(k.Groups["k"].Value.Trim(), line.Substring(line.IndexOf('=') + 1).Trim()));
+            }
+            return res;
+        }
+
         public enum MergeResult { Unchanged, Added, KeysAdded, Replaced }
 
         /// <summary>

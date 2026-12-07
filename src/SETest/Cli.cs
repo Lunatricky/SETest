@@ -11,9 +11,9 @@ namespace SETest
     /// <summary>Command line front end. Exit codes: 0 ok, 1 error, 2 needs a decision (--pick / --all / --force), 3 nothing to push to.</summary>
     static partial class Cli
     {
-        const string Usage = @"SETest - Space Engineers script test runner
+        const string Usage = @"SE Blueprint Organizer (setest) - Space Engineers blueprints and script updates
 
-  SETest.exe                       open the window (the watcher runs while it is open)
+  SETest.exe                       open the SE Blueprint Organizer window (the legacy SETest window with the watcher: Tools menu)
   setest list [--code FS] [--blueprint NAME]
                                    TEST-* blueprints (or one) and their programmable blocks
   setest list --name TEXT [--since 2026-12-01|7d] [--sort name|created|changed|size|grids|blocks] [--reverse]
@@ -65,7 +65,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 var t = list[i];
                 if (!t.StartsWith("--")) { a.Pos.Add(t); continue; }
-                if (ValueFlags.Contains(t) || MoreValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase))
+                if (ValueFlags.Contains(t) || MoreValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase) || OrgValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase))
                 {
                     if (i + 1 >= list.Count) throw new ArgumentException(t + " needs a value");
                     var v = list[++i];
@@ -108,7 +108,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 switch (argv[0].ToLowerInvariant())
                 {
-                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore); return 0;
+                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore + UsageOrganizer); return 0;
                     case "config": return Config(s);
                     case "project": return ProjectCmd(s, a);
                     case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
@@ -122,7 +122,9 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                             bool handled;
                             var rc = MoreCommand(argv[0].ToLowerInvariant(), p, a, out handled);
                             if (handled) return rc;
-                            Console.Error.WriteLine("Unknown command '" + argv[0] + "'.\n\n" + Usage + UsageMore); return 1;
+                            rc = OrganizerCommand(argv[0].ToLowerInvariant(), p, a, out handled);
+                            if (handled) return rc;
+                            Console.Error.WriteLine("Unknown command '" + argv[0] + "'.\n\n" + Usage + UsageMore + UsageOrganizer); return 1;
                         }
                 }
             }
@@ -177,14 +179,14 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                         if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: setest project add <folder> [--create ...]"); return 1; }
                         var folder = Path.GetFullPath(AppSettings.Expand(a.Pos[1]));
                         if (!Directory.Exists(folder)) { Console.Error.WriteLine("Folder not found: " + folder); return 1; }
-                        var mp = Path.Combine(folder, "setest.json");
+                        var mp = Manifest.PathIn(folder);
                         if (!File.Exists(mp))
                         {
                             if (!a.Has("--create"))
                             {
                                 bool found;
                                 var g = Manifest.Guess(folder, s, out found);
-                                Console.Error.WriteLine("No setest.json in " + folder + ".");
+                                Console.Error.WriteLine("No " + Manifest.FileName + " (or " + Manifest.LegacyFileName + ") in " + folder + ".");
                                 Console.Error.WriteLine("Create one with: setest project add \"" + folder + "\" --create   (guess: code " + g.Code + ", name '" + g.Name + "', deploy '" + g.Deploy + "'" + (found ? "" : ", deploy not found yet") + ")");
                                 return 1;
                             }
@@ -197,7 +199,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                             if (a.Get("--sections") != null) m.CustomData = a.Get("--sections").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
                             m.OwnsWholePbCustomData = a.Has("--owns-pb-data");
                             var err = m.Validate();
-                            if (err != null) { Console.Error.WriteLine("Cannot create setest.json: " + err); return 1; }
+                            if (err != null) { Console.Error.WriteLine("Cannot create " + Manifest.FileName + ": " + err); return 1; }
                             m.Save(mp);
                             Console.WriteLine("Wrote " + mp + " (not committed; commit it in the project's repo when you are happy with it)");
                         }
