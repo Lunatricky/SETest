@@ -22,6 +22,10 @@ namespace SETest.Core
         public int PbIndex = -1;
         /// <summary>Custom Data text (only for blocks that have one).</summary>
         public string CustomData;
+        /// <summary>Position among all blocks in document order (projector blocks and blocks inside projections included); the same order as BlueprintFile.AllBlocks(), so Apply setup can find the block in the DOM.</summary>
+        public int Ordinal = -1;
+        /// <summary>True for a projector block: the scan does not read its Custom Data (CustomData stays null).</summary>
+        public bool CustomDataNotScanned;
         public string Label { get { return !string.IsNullOrEmpty(Name) ? Name : Subtype ?? Type; } }
     }
 
@@ -94,7 +98,7 @@ namespace SETest.Core
         {
             public BlueprintScanResult Res;
             public List<KeyValuePair<GridInfo, GridCtx>> Ctx = new List<KeyValuePair<GridInfo, GridCtx>>();
-            int _pbs;
+            int _pbs, _ord;
             GridInfo G(GridCtx g) { return (GridInfo)g.Tag; }
             public override void GridStart(GridCtx g)
             {
@@ -114,12 +118,12 @@ namespace SETest.Core
             }
             public override void ProjectorBlock(GridCtx g, string type, string subtype, string name, int x, int y, int z)
             {
-                G(g).Blocks.Add(new BlockInfo { Type = ShortType(type), Subtype = subtype, Name = string.IsNullOrEmpty(name) ? null : name, X = x, Y = y, Z = z, Grid = G(g).Index });
+                G(g).Blocks.Add(new BlockInfo { Type = ShortType(type), Subtype = subtype, Name = string.IsNullOrEmpty(name) ? null : name, X = x, Y = y, Z = z, Grid = G(g).Index, Ordinal = _ord++, CustomDataNotScanned = true });
             }
             public override void Block(GridCtx g, XmlReader r, string type)
             {
                 var gi = G(g);
-                var b = new BlockInfo { Type = ShortType(type), Grid = gi.Index };
+                var b = new BlockInfo { Type = ShortType(type), Grid = gi.Index, Ordinal = _ord++ };
                 if (type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock")) b.PbIndex = _pbs++;
                 gi.Blocks.Add(b);
                 if (r.IsEmptyElement) { r.Read(); return; }

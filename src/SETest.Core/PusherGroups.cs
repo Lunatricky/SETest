@@ -226,6 +226,42 @@ namespace SETest.Core
                                 ar.Wrote.Add(BlueprintFile.BlockLabel(el) + ": [" + cd.Section + "] " + (mr == IniSections.MergeResult.Added ? "added" : mr == IniSections.MergeResult.KeysAdded ? "missing keys added" : "replaced"));
                             }
                         }
+                        if (plan.BlockTags.Count > 0)
+                        {
+                            // tags for existing non-PB blocks (also blocks inside projector projections): the block is found by its position
+                            // in document order and double-checked by type and name; the name gets " TAG" appended, the Custom Data gets the
+                            // tag as a new last line. Nothing else in either is touched, and a tag already there is left alone.
+                            var all = bp.AllBlocks().ToList();
+                            var touched = new HashSet<int>();
+                            foreach (var t in plan.BlockTags)
+                            {
+                                if (t.Ordinal < 0 || t.Ordinal >= all.Count) throw new InvalidDataException("block " + t.Label + " is not in " + bp.Name + " any more");
+                                var el = all[t.Ordinal];
+                                var cn = BlueprintFile.ChildEl(el, "CustomName");
+                                var curName = cn == null ? "" : cn.InnerText;
+                                if (!touched.Contains(t.Ordinal) && (BlueprintScan.ShortType(el.GetAttribute("type", BlueprintFile.XsiNs) ?? "") != t.BlockType || !string.Equals(curName, t.BlockName ?? "", StringComparison.Ordinal)))
+                                    throw new InvalidDataException("block " + t.Label + " changed since the check; run check setup again");
+                                touched.Add(t.Ordinal);
+                                if (t.WriteName)
+                                {
+                                    if (cn == null || curName.Length == 0) throw new InvalidDataException(t.Label + " has no custom name to add " + t.Tag + " to");
+                                    if (curName.IndexOf(t.Tag, StringComparison.OrdinalIgnoreCase) < 0)
+                                    {
+                                        cn.InnerText = curName + " " + t.Tag;
+                                        ar.Wrote.Add("renamed '" + curName + "' to '" + cn.InnerText + "'" + (t.Label.Contains("Projector \"") ? " (inside a projection)" : ""));
+                                    }
+                                }
+                                if (t.WriteCd)
+                                {
+                                    var cur = BlueprintFile.GetCustomData(el) ?? "";
+                                    if (!CdTags.Has(cur, t.Tag, t.Match))
+                                    {
+                                        BlueprintFile.SetCustomData(el, CdTags.AppendLine(cur, t.Tag));
+                                        ar.Wrote.Add(BlueprintFile.BlockLabel(el) + ": added the line " + t.Tag + " to its Custom Data" + (t.Label.Contains("Projector \"") ? " (inside a projection)" : ""));
+                                    }
+                                }
+                            }
+                        }
                         written = true;
                         bp.Save();
                         if (File.Exists(bp.B5Path)) { File.Delete(bp.B5Path); ar.Wrote.Add("bp.sbcB5 deleted (the game rebuilds it)"); }
@@ -255,6 +291,14 @@ namespace SETest.Core
             }
             ar.After = SetupChecker.Check(S, dir, o);
             if (ar.After.Error != null) { ar.Error = "re-check failed: " + ar.After.Error; if (plan.WritesSbc && ar.BackupDir != null) RestoreSbc(ar, sbc); return ar; }
+            var healed = ar.Before.Items.Where(i => i.Kind == CheckKind.Block && i.Fixable).Select(i => i.What).ToList();
+            var stillOpen = ar.After.Items.Where(i => i.Kind == CheckKind.Block && !i.Ok && healed.Contains(i.What)).Select(i => i.What).ToList();
+            if (plan.WritesSbc && (ar.After.BlockTags.Count > 0 || stillOpen.Count > 0))
+            {
+                ar.Error = "verify failed: " + (stillOpen.Count > 0 ? string.Join(", ", stillOpen) : string.Join(", ", ar.After.BlockTags.Select(c => c.Tag + " in " + c.Label))) + " still not satisfied after the write";
+                RestoreSbc(ar, sbc);
+                return ar;
+            }
             var notWritten = ar.After.CustomData.Where(c => c.Result == IniSections.MergeResult.Added).ToList();
             if (plan.WritesSbc && notWritten.Count > 0)
             {

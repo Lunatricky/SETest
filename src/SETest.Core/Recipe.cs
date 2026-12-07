@@ -33,8 +33,18 @@ namespace SETest.Core
         /// <summary>Exact block name (case-insensitive).</summary>
         [DataMember(Name = "name", Order = 3, EmitDefaultValue = false)] public string Name;
         [DataMember(Name = "nameContains", Order = 4, EmitDefaultValue = false)] public string NameContains;
-        /// <summary>Text in the block name, e.g. [FS_home].</summary>
+        /// <summary>Text the block carries, e.g. [FS_home]. Where it is looked for is tagIn (default: the block name).</summary>
         [DataMember(Name = "tag", Order = 5, EmitDefaultValue = false)] public string Tag;
+        /// <summary>
+        /// Where the script reads the tag: "name" (default: text in the block name), "customData" (a whole line of the Custom Data, exact, like
+        /// FS StaticConnectorStamp.HasExactLine), "either" (name or Custom Data passes) or "both" (both must pass). Match where the script reads it.
+        /// When set, Apply setup writes a missing tag into the existing block (required items only; never creates a block).
+        /// </summary>
+        [DataMember(Name = "tagIn", Order = 9, EmitDefaultValue = false)] public string TagIn;
+        /// <summary>For tagIn "either": where Apply setup writes a missing tag, "name" (default) or "customData".</summary>
+        [DataMember(Name = "tagPrefer", Order = 10, EmitDefaultValue = false)] public string TagPrefer;
+        /// <summary>How the Custom Data tag is matched: "line" (default, a whole line) or "contains" (text anywhere, for scripts that use string.Contains).</summary>
+        [DataMember(Name = "cdMatch", Order = 11, EmitDefaultValue = false)] public string CdMatchMode;
         /// <summary>Block group the block must be in.</summary>
         [DataMember(Name = "group", Order = 6, EmitDefaultValue = false)] public string Group;
         /// <summary>Grid (DisplayName) the block must be on.</summary>
@@ -314,6 +324,16 @@ namespace SETest.Core
     }
 
     public class PlannedTag { public string Code, Tag; public int PbIndex; public string PbName; }
+    /// <summary>A tag Apply setup writes into one existing block (not a PB tag): into its name, its Custom Data, or both.</summary>
+    public class PlannedBlockTag
+    {
+        public string Code, Tag, Label, BlockType, BlockName;
+        public int Ordinal;               // BlockInfo.Ordinal = index in BlueprintFile.AllBlocks()
+        public bool WriteName, WriteCd;
+        public CdMatch Match;
+        public string Where { get { return (WriteName ? "name" : "") + (WriteName && WriteCd ? " + " : "") + (WriteCd ? "Custom Data line" : ""); } }
+    }
+
     public class PlannedCd
     {
         public string Code, Section, Body, Label;
@@ -332,11 +352,12 @@ namespace SETest.Core
         public List<CheckItem> Items = new List<CheckItem>();
         public List<PlannedTag> Tags = new List<PlannedTag>();
         public List<PlannedCd> CustomData = new List<PlannedCd>();
+        public List<PlannedBlockTag> BlockTags = new List<PlannedBlockTag>();
         public Sidecar SidecarBefore, SidecarAfter;
         public bool SidecarChanges;
         public int RequiredMissing { get { return Items.Count(i => i.Required && !i.Ok && !i.Fixable); } }
         public int OptionalMissing { get { return Items.Count(i => !i.Required && !i.Ok && !i.Fixable); } }
-        public bool WritesSbc { get { return Tags.Count > 0 || CustomData.Count > 0; } }
+        public bool WritesSbc { get { return Tags.Count > 0 || CustomData.Count > 0 || BlockTags.Count > 0; } }
         public bool HasWrites { get { return WritesSbc || SidecarChanges; } }
     }
 
@@ -387,11 +408,39 @@ namespace SETest.Core
             if (!string.IsNullOrWhiteSpace(b.Subtype)) parts.Add("subtype " + b.Subtype);
             if (!string.IsNullOrWhiteSpace(b.Name)) parts.Add("“" + b.Name + "”");
             if (!string.IsNullOrWhiteSpace(b.NameContains)) parts.Add("name containing “" + b.NameContains + "”");
-            if (!string.IsNullOrWhiteSpace(b.Tag)) parts.Add("tagged " + b.Tag);
+            if (!string.IsNullOrWhiteSpace(b.Tag))
+            {
+                TagLocation l; CdTags.TryParseLocation(b.TagIn, out l);
+                parts.Add("tagged " + b.Tag.Trim() + (b.TagIn == null || l == TagLocation.Name ? "" : l == TagLocation.CustomData ? " (in Custom Data)" : l == TagLocation.Either ? " (in name or Custom Data)" : " (in name and Custom Data)"));
+            }
             if (!string.IsNullOrWhiteSpace(b.Group)) parts.Add("in group " + b.Group);
             if (!string.IsNullOrWhiteSpace(b.Grid)) parts.Add("on grid “" + b.Grid + "”");
             var n = b.Count > 1 ? b.Count + " × " : "";
             return n + string.Join(" ", parts);
+        }
+
+        /// <summary>
+        /// Exact name match (case-insensitive). When the item has a tag, the name with that tag taken out also matches, so an item
+        /// { name: "Foo", tag: "[X]" } still finds the block after Apply setup renamed it "Foo [X]".
+        /// </summary>
+        static bool NameIs(string blockName, string want, string tag)
+        {
+            var n = (blockName ?? "").Trim(); var w = want.Trim();
+            if (string.Equals(n, w, StringComparison.OrdinalIgnoreCase)) return true;
+            if (string.IsNullOrEmpty(tag)) return false;
+            int i = n.IndexOf(tag, StringComparison.OrdinalIgnoreCase);
+            if (i < 0) return false;
+            var stripped = System.Text.RegularExpressions.Regex.Replace(n.Remove(i, tag.Length), @"\s+", " ").Trim();
+            return string.Equals(stripped, System.Text.RegularExpressions.Regex.Replace(w, @"\s+", " "), StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>Which tag locations a block has, for the report: "tag in name: no; line in Custom Data: yes".</summary>
+        static string TagState(BlockInfo b, TagLocation loc, CdMatch cdm, bool inName, bool inCd)
+        {
+            var cdWord = cdm == CdMatch.Contains ? "text in Custom Data" : "line in Custom Data";
+            var cd = b.CustomDataNotScanned ? cdWord + ": not scanned (projector)" : cdWord + ": " + (inCd ? "yes" : "no");
+            var nm = "tag in name: " + (inName ? "yes" : "no");
+            return loc == TagLocation.Name ? nm : loc == TagLocation.CustomData ? cd : nm + "; " + cd;
         }
 
         static string Where(BlueprintScanResult scan, BlockInfo b) { var g = scan.Grids[b.Grid]; return b.Label + (b.PbIndex >= 0 ? " (#" + b.PbIndex + ")" : "") + " · " + (g.Label ?? g.Name); }
@@ -490,19 +539,88 @@ namespace SETest.Core
             foreach (var rb in st.Blocks)
             {
                 var ci = new CheckItem { Kind = CheckKind.Block, Code = rb.Code, Required = rb.IsRequired, Note = rb.Note, What = Describe(rb) };
-                var tagCode = rb.Tag;
-                var hits = blocks.Where(b =>
+                var tagCode = string.IsNullOrWhiteSpace(rb.Tag) ? null : rb.Tag.Trim();
+                TagLocation loc, prefer; CdMatch cdm; string bad = null;
+                if (!CdTags.TryParseLocation(rb.TagIn, out loc)) bad = "tagIn “" + rb.TagIn + "” is not one of name, customData, either, both";
+                else if (!CdTags.TryParseLocation(rb.TagPrefer, out prefer) || prefer == TagLocation.Either || prefer == TagLocation.Both) bad = "tagPrefer “" + rb.TagPrefer + "” is not name or customData";
+                else if (!CdTags.TryParseMatch(rb.CdMatchMode, out cdm)) bad = "cdMatch “" + rb.CdMatchMode + "” is not line or contains";
+                else if (tagCode == null && (rb.TagIn != null || rb.TagPrefer != null || rb.CdMatchMode != null)) bad = "tagIn / tagPrefer / cdMatch need a tag";
+                if (bad != null) { ci.Found = bad; rep.Problems.Add((rb.Code ?? "?") + ": " + bad + " (" + ci.What + ")"); rep.Items.Add(ci); continue; }
+                CdTags.TryParseLocation(rb.TagPrefer, out prefer); CdTags.TryParseMatch(rb.CdMatchMode, out cdm);
+                var cands = blocks.Where(b =>
                     (rb.LooksInProjection || !scan.Grids[b.Grid].Projected)
                     && TypeMatches(b.Type, rb.Type)
                     && (string.IsNullOrWhiteSpace(rb.Subtype) || Has(b.Subtype, rb.Subtype.Trim()))
-                    && (string.IsNullOrWhiteSpace(rb.Name) || string.Equals((b.Name ?? "").Trim(), rb.Name.Trim(), StringComparison.OrdinalIgnoreCase))
-                    && (string.IsNullOrWhiteSpace(rb.NameContains) || Has(b.Name, rb.NameContains.Trim()))
-                    && (string.IsNullOrWhiteSpace(tagCode) || Has(b.Name, tagCode.Trim()) || (b.PbIndex >= 0 && rep.Tags.Any(pt => pt.PbIndex == b.PbIndex && string.Equals(pt.Tag, tagCode.Trim(), StringComparison.OrdinalIgnoreCase))))
+                    && (string.IsNullOrWhiteSpace(rb.Name) || NameIs(b.Name, rb.Name, tagCode))
+                    && (string.IsNullOrWhiteSpace(rb.NameContains) || Has(b.Name, rb.NameContains.Trim()) || (b.PbIndex >= 0 && rep.Tags.Any(pt => pt.PbIndex == b.PbIndex && Has(pt.Tag, rb.NameContains.Trim()))))
                     && (string.IsNullOrWhiteSpace(rb.Group) || scan.InGroup(b, rb.Group.Trim()))
                     && (string.IsNullOrWhiteSpace(rb.Grid) || string.Equals(scan.Grids[b.Grid].Name, rb.Grid.Trim(), StringComparison.OrdinalIgnoreCase))).ToList();
+                // where the tag is: the name (a PB that Apply will tag counts), the Custom Data (whole line, or text for cdMatch contains)
+                Func<BlockInfo, bool> inName = b => tagCode != null && (Has(b.Name, tagCode) || (b.PbIndex >= 0 && rep.Tags.Any(pt => pt.PbIndex == b.PbIndex && string.Equals(pt.Tag, tagCode, StringComparison.OrdinalIgnoreCase))));
+                Func<BlockInfo, bool> inCd = b => tagCode != null && !b.CustomDataNotScanned && CdTags.Has(b.CustomData, tagCode, cdm);
+                Func<BlockInfo, bool> passes = b => tagCode == null
+                    || (loc == TagLocation.Name ? inName(b) : loc == TagLocation.CustomData ? inCd(b) : loc == TagLocation.Either ? inName(b) || inCd(b) : inName(b) && inCd(b));
+                var hits = cands.Where(passes).ToList();
+                var misses = cands.Where(b => !passes(b)).ToList();
                 int need = Math.Max(1, rb.Count);
                 if (hits.Count >= need) { ci.Ok = true; ci.Found = string.Join(", ", hits.Take(3).Select(b => Where(scan, b))) + (hits.Count > 3 ? " +" + (hits.Count - 3) + " more" : ""); }
-                else ci.Found = hits.Count == 0 ? "not found" : "only " + hits.Count + " of " + need + ": " + string.Join(", ", hits.Select(b => Where(scan, b)));
+                else
+                {
+                    var found = hits.Count == 0 ? "" : "only " + hits.Count + " of " + need + ": " + string.Join(", ", hits.Select(b => Where(scan, b)));
+                    if (tagCode != null && misses.Count > 0 && rb.TagIn != null && !rb.IsRequired && misses.Count > 3)
+                        found += (found.Length > 0 ? "; " : "") + "none of the " + misses.Count + " candidate blocks has the tag (" + (loc == TagLocation.Name ? "name" : loc == TagLocation.CustomData ? (cdm == CdMatch.Contains ? "text in Custom Data" : "line in Custom Data") : loc == TagLocation.Either ? "name or Custom Data" : "name and Custom Data") + ")";
+                    else if (tagCode != null && misses.Count > 0 && rb.TagIn != null)
+                    {
+                        var m = string.Join(", ", misses.Take(4).Select(b => Where(scan, b) + " [" + TagState(b, loc, cdm, inName(b), inCd(b)) + "]")) + (misses.Count > 4 ? " +" + (misses.Count - 4) + " more" : "");
+                        found += (found.Length > 0 ? "; " : "") + "without the tag: " + m;
+                    }
+                    else if (hits.Count == 0) found = "not found";
+                    ci.Found = found;
+                    // plan the write: only for an item that says where its tag goes (tagIn), is required, and only into blocks that exist
+                    if (rb.TagIn != null && rb.IsRequired && tagCode != null && misses.Count > 0)
+                    {
+                        int deficit = need - hits.Count;
+                        var partial = misses.Where(b => inName(b) || inCd(b)).ToList();
+                        List<BlockInfo> pick = misses.Count == deficit ? misses : partial.Count == deficit ? partial : null;
+                        if (pick == null) ci.Found += "; " + (misses.Count < deficit ? "not enough blocks to tag (SETest never creates blocks)" : misses.Count + " blocks could take it, so SETest will not guess: tag " + deficit + " yourself (or narrow the item with name / group / grid)");
+                        else
+                        {
+                            var plan = new List<PlannedBlockTag>(); string why = null;
+                            foreach (var b in pick)
+                            {
+                                bool canName = !string.IsNullOrEmpty(b.Name), canCd = !b.CustomDataNotScanned;
+                                bool wName = false, wCd = false;
+                                if (loc == TagLocation.Name) { wName = !inName(b); if (wName && !canName) why = Where(scan, b) + " has no custom name (name it in the game once)"; }
+                                else if (loc == TagLocation.CustomData) { wCd = !inCd(b); if (wCd && !canCd) why = Where(scan, b) + " is a projector (its Custom Data is not scanned)"; }
+                                else if (loc == TagLocation.Both)
+                                {
+                                    wName = !inName(b); wCd = !inCd(b);
+                                    if (wName && !canName) why = Where(scan, b) + " has no custom name (name it in the game once)";
+                                    else if (wCd && !canCd) why = Where(scan, b) + " is a projector (its Custom Data is not scanned)";
+                                }
+                                else // either: the preferred place, else the name, else the other one
+                                {
+                                    var order = prefer == TagLocation.CustomData ? new[] { true, false } : new[] { false, true };
+                                    bool done = false;
+                                    foreach (var cdFirst in order)
+                                    {
+                                        if (cdFirst && canCd) { wCd = true; done = true; break; }
+                                        if (!cdFirst && canName) { wName = true; done = true; break; }
+                                    }
+                                    if (!done) why = Where(scan, b) + " has no custom name and its Custom Data is not scanned";
+                                }
+                                plan.Add(new PlannedBlockTag { Code = rb.Code, Tag = tagCode, Label = Where(scan, b), BlockType = b.Type, BlockName = b.Name, Ordinal = b.Ordinal, WriteName = wName, WriteCd = wCd, Match = cdm });
+                            }
+                            if (why != null) ci.Found += "; cannot write: " + why;
+                            else
+                            {
+                                ci.Fixable = true;
+                                rep.BlockTags.AddRange(plan);
+                                ci.Found += "; will write " + string.Join(", ", plan.Select(p => tagCode + " into the " + p.Where + " of " + p.Label));
+                            }
+                        }
+                    }
+                }
                 rep.Items.Add(ci);
             }
             // Custom Data sections

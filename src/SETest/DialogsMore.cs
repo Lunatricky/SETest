@@ -465,6 +465,7 @@ namespace SETest
                 w.Add("Still to write now:");
             }
             foreach (var t in r.Tags) w.Add("PB tag   #" + t.PbIndex + " '" + t.PbName + "'  +  " + t.Tag);
+            foreach (var t in r.BlockTags) w.Add("Block tag  " + t.Tag + "  →  " + t.Label + "  (" + t.Where + ")");
             foreach (var c in r.CustomData) w.Add("Custom Data [" + c.Section + "] → " + c.Label + ": " + (c.Result == IniSections.MergeResult.Added ? "add section" : c.Result == IniSections.MergeResult.KeysAdded ? "add keys " + string.Join(", ", c.Keys) : "replace section"));
             if (r.SidecarChanges && r.SidecarAfter != null) w.Add("Sidecar  " + Sidecar.FileName + (r.SidecarBefore == null ? " (new)" : " (update)") + ": family " + r.SidecarAfter.Family + ", scripts [" + string.Join(", ", r.SidecarAfter.Scripts) + "]" + (r.SidecarAfter.Tags.Count > 0 ? ", tags [" + string.Join(", ", r.SidecarAfter.Tags) + "]" : "") + (r.SidecarAfter.Canonical ? ", canonical kept" : ""));
             if (!r.HasWrites) w.Add("(nothing to write)");

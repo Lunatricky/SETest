@@ -843,6 +843,164 @@ if (Test-Path "$realBp\$ProjSource\bp.sbc") {
   }
 } else { Write-Host "SKIP  projector tests: $ProjSource not found" -ForegroundColor Yellow }
 
+# 18. recipe tag locations (tagIn: name | customData | either | both): check says which place is missing, apply writes only that place
+#     (name appended / Custom Data line appended, nothing else touched), idempotent, never creates blocks, works inside projections
+function BlkNodes($sbc, $type) { $nd = NsDoc $sbc; ,@($nd[0].SelectNodes("//*[@xsi:type='MyObjectBuilder_$type']", $nd[1])) }
+function BlkCd($n) { $v = $n.SelectSingleNode(".//item[Key='$CdKey']/Value"); if ($v) { [string]$v.InnerText } else { $null } }
+function SetBlkCd($n, [string]$text) {
+  $v = $n.SelectSingleNode(".//item[Key='$CdKey']/Value")
+  if (-not $v) {
+    $frag = "<ComponentData><TypeId>MyModStorageComponent</TypeId><Component xsi:type=`"MyObjectBuilder_ModStorageComponent`"><Storage><dictionary><item><Key>$CdKey</Key><Value></Value></item></dictionary></Storage></Component></ComponentData>"
+    $comps = $n.SelectSingleNode('ComponentContainer/Components')
+    if ($comps) { $comps.InnerXml = $comps.InnerXml + $frag } else { $n.InnerXml = $n.InnerXml + "<ComponentContainer><Components>$frag</Components></ComponentContainer>" }
+    $v = $n.SelectSingleNode(".//item[Key='$CdKey']/Value")
+  }
+  $v.InnerText = $text
+}
+function TgCopy($name, [scriptblock]$edit) {   # MakeCd copy (3 PBs, 2 timers, 2 batteries, 1 LCD), then optional edits through the XML
+  $f = MakeCd $name "[Params]`nA=1`n" ''
+  if ($edit) { $nd = NsDoc $f; & $edit $nd[0] $nd[1]; SaveNoNl $nd[0] $f }
+  $f
+}
+$tgJson = '{ "code": "FS", "setups": {
+  "TgCd":     { "blocks": [ { "type": "Timer", "name": "TB Pulsar Clock KD Adv", "tag": "[T1]", "tagIn": "customData" } ] },
+  "TgName":   { "blocks": [ { "type": "Timer", "name": "TB Subsec Program Pulse", "tag": "[T2]", "tagIn": "name" } ] },
+  "TgDef":    { "blocks": [ { "type": "Timer", "name": "TB Subsec Program Pulse", "tag": "[T2d]" } ] },
+  "TgBoth":   { "blocks": [ { "type": "LCD", "name": "LCD Panel Instructions", "tag": "[T3]", "tagIn": "both" } ] },
+  "TgEither": { "blocks": [
+      { "type": "PB", "name": "Other PB", "tag": "[T5]", "tagIn": "either" },
+      { "type": "PB", "name": "PB Subsec Timer KD", "tag": "[T6]", "tagIn": "either", "tagPrefer": "customData" },
+      { "type": "Timer", "name": "TB Subsec Program Pulse", "tag": "[T7]", "tagIn": "either" },
+      { "type": "Battery", "count": 2, "tag": "[T4]", "tagIn": "either" } ] },
+  "TgNoName": { "blocks": [ { "type": "Battery", "count": 2, "tag": "[T4n]", "tagIn": "name" } ] },
+  "TgLine":   { "blocks": [
+      { "type": "Timer", "name": "TB Subsec Program Pulse", "tag": "[T8]", "tagIn": "customData" },
+      { "type": "Timer", "name": "TB Pulsar Clock KD Adv", "tag": "[T9]", "tagIn": "customData", "cdMatch": "contains" },
+      { "type": "LCD", "tag": "[T10]", "tagIn": "customData" } ] },
+  "TgAmb":    { "blocks": [ { "type": "Timer", "tag": "[T11]", "tagIn": "customData" } ] },
+  "TgOpt":    { "blocks": [ { "type": "Timer", "name": "TB Pulsar Clock KD Adv", "tag": "[T12]", "tagIn": "customData", "required": false } ] },
+  "TgBad":    { "blocks": [ { "type": "Timer", "tag": "[T13]", "tagIn": "sideways" } ] },
+  "TgProj":   { "blocks": [
+      { "type": "Remote", "count": 2, "tag": "[T20]", "tagIn": "customData", "inProjection": true },
+      { "type": "ShipConnector", "name": "Small Connector - Missile Bay", "count": 2, "tag": "[T21]", "tagIn": "name", "inProjection": true } ] },
+  "TgProjLive": { "blocks": [ { "type": "Remote", "tag": "[T22]", "tagIn": "customData" } ] }
+} }'
+Set-Content "$sb\proj\FS\recipe.json" $tgJson -Encoding UTF8
+
+# customData only: the tag is a line in the Custom Data of a block that has none yet
+$f = TgCopy 'TEST-FS-TgCd'; $h = Hash $f
+$r = Run $x @('check-setup', 'TEST-FS-TgCd')
+Check "tagIn customData: check-setup reports the missing Custom Data line and plans the write" ($r.Code -eq 0 -and $r.Out -match 'WRITE\s+\[FS\] Timer “TB Pulsar Clock KD Adv” tagged \[T1\] \(in Custom Data\)' -and $r.Out -match 'line in Custom Data: no' -and $r.Out -match 'tag \[T1\] into the Custom Data line of TB Pulsar Clock KD Adv' -and (Hash $f) -eq $h) $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgCd')
+$tm = BlkNodes $f 'TimerBlock'
+Check "tagIn customData: apply wrote the tag line into the timer's new Custom Data, name untouched, other timer untouched" ($r.Code -eq 0 -and (BlkCd $tm[1]) -ceq '[T1]' -and $tm[1].CustomName -eq 'TB Pulsar Clock KD Adv' -and (BlkCd $tm[0]) -eq $null) "$($r.Out) cd=$(BlkCd $tm[1])"
+$r2 = Run $x @('roundtrip', '--blueprint', 'TEST-FS-TgCd')
+Check "tagIn customData: the file still re-saves byte-identical" ($r2.Code -eq 0 -and $r2.Out -match 'identical') $r2.Out
+$h = Hash $f
+$r = Run $x @('apply-setup', 'TEST-FS-TgCd')
+Check "tagIn customData: second apply is idempotent (nothing to write, file unchanged), check says OK" ($r.Out -match 'Nothing to write' -and (Hash $f) -eq $h -and (Run $x @('check-setup', 'TEST-FS-TgCd')).Out -match 'OK\s+\[FS\] Timer “TB Pulsar Clock KD Adv” tagged \[T1\]') $r.Out
+
+# name only (explicit) appends to the name; without tagIn nothing is ever written to a block
+$f = TgCopy 'TEST-FS-TgName'
+$r = Run $x @('apply-setup', 'TEST-FS-TgName')
+$tm = BlkNodes $f 'TimerBlock'
+Check "tagIn name: apply appended the tag to the name only, no Custom Data created" ($r.Code -eq 0 -and $tm[0].CustomName -ceq 'TB Subsec Program Pulse [T2]' -and (BlkCd $tm[0]) -eq $null -and $tm[1].CustomName -eq 'TB Pulsar Clock KD Adv') $r.Out
+$h = Hash $f; $r = Run $x @('apply-setup', 'TEST-FS-TgName')
+Check "tagIn name: second apply leaves the name alone (no double tag)" ($r.Out -match 'Nothing to write' -and (Hash $f) -eq $h)
+$f = TgCopy 'TEST-FS-TgDef'; $h = Hash $f
+$r = Run $x @('check-setup', 'TEST-FS-TgDef')
+Check "no tagIn = name only: a missing name tag is MISSING (exit 2), as before" ($r.Code -eq 2 -and $r.Out -match 'MISSING\s+\[FS\] Timer “TB Subsec Program Pulse” tagged \[T2d\]') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgDef')
+Check "no tagIn: apply does not touch any block (bp.sbc byte for byte)" ((Hash $f) -eq $h) $r.Out
+
+# both: the report says which place is missing, apply writes only that place, existing Custom Data (CRLF, no trailing newline) kept
+$f = TgCopy 'TEST-FS-TgBoth' { param($d, $n) $l = $d.SelectSingleNode("//*[@xsi:type='MyObjectBuilder_TextPanel']", $n); $l.SelectSingleNode('CustomName').InnerText = 'LCD Panel Instructions [T3]'; SetBlkCd $l "Line A`r`nLine B" }
+$r = Run $x @('check-setup', 'TEST-FS-TgBoth')
+Check "tagIn both: name has the tag, Custom Data does not -> report names exactly the missing place" ($r.Out -match 'tagged \[T3\] \(in name and Custom Data\)' -and $r.Out -match 'tag in name: yes; line in Custom Data: no' -and $r.Out -match 'tag \[T3\] into the Custom Data line of LCD Panel Instructions \[T3\]') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgBoth')
+$raw = [IO.File]::ReadAllText($f); $lc = (BlkNodes $f 'TextPanel')[0]
+Check "tagIn both: apply appended the line, kept the CRLF text byte for byte, name not touched again" ($r.Code -eq 0 -and $raw.Contains("<Value>Line A`r`nLine B`n[T3]</Value>") -and $lc.CustomName -ceq 'LCD Panel Instructions [T3]') "$($r.Out)"
+$f2 = TgCopy 'TEST-FS-TgBoth2' { param($d, $n) $l = $d.SelectSingleNode("//*[@xsi:type='MyObjectBuilder_TextPanel']", $n); SetBlkCd $l "Keep=1`n" }
+$r = Run $x @('check-setup', 'TEST-FS-TgBoth2', '--setup', 'TgBoth')
+Check "tagIn both, neither place has it: report says both are missing" ($r.Out -match 'tag in name: no; line in Custom Data: no' -and $r.Out -match 'name \+ Custom Data line') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgBoth2', '--setup', 'TgBoth'); $lc = (BlkNodes $f2 'TextPanel')[0]
+Check "tagIn both: apply wrote both (name appended, Custom Data line after the existing text)" ($r.Code -eq 0 -and $lc.CustomName -ceq 'LCD Panel Instructions [T3]' -and (BlkCd $lc) -ceq "Keep=1`n[T3]") "$($r.Out) cd=$(BlkCd $lc)"
+$h = Hash $f2; $r = Run $x @('apply-setup', 'TEST-FS-TgBoth2', '--setup', 'TgBoth')
+Check "tagIn both: second apply idempotent" ($r.Out -match 'Nothing to write' -and (Hash $f2) -eq $h)
+
+# either: one place is enough; the write goes to the preferred place (default: the name), falls back when that place cannot take it
+$f = TgCopy 'TEST-FS-TgEither' { param($d, $n) $t = @($d.SelectNodes("//*[@xsi:type='MyObjectBuilder_TimerBlock']", $n))[0]; SetBlkCd $t "x`n[T7]`ny" }
+$r = Run $x @('check-setup', 'TEST-FS-TgEither')
+Check "tagIn either: a tag already in the Custom Data passes (no write planned for it)" ($r.Code -eq 0 -and $r.Out -match 'OK\s+\[FS\] Timer “TB Subsec Program Pulse” tagged \[T7\] \(in name or Custom Data\)' -and $r.Out -notmatch 'tag \[T7\]') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgEither')
+$pb = Pbs $f; $cdp = CdValues $f; $tm = BlkNodes $f 'TimerBlock'; $bt = BlkNodes $f 'BatteryBlock'
+Check "tagIn either: default preference is the name (Other PB renamed, its Custom Data untouched)" ($r.Code -eq 0 -and $pb[1].CustomName -ceq 'Other PB [T5]' -and $cdp[1] -ceq '') $r.Out
+Check "tagIn either + tagPrefer customData: the line went into the Custom Data, name untouched" ($cdp[2] -ceq "[T6]`n" -or $cdp[2] -ceq '[T6]') "got '$($cdp[2])' name '$($pb[2].CustomName)'"
+Check "tagIn either + tagPrefer customData: PB name unchanged" ($pb[2].CustomName -ceq 'PB Subsec Timer KD')
+Check "tagIn either: the timer that already had the line in Custom Data is byte for byte as it was" ((BlkCd $tm[0]) -ceq "x`n[T7]`ny" -and $tm[0].CustomName -ceq 'TB Subsec Program Pulse')
+Check "tagIn either: unnamed batteries (no custom name) fall back to the Custom Data line; both written" ((BlkCd $bt[0]) -ceq '[T4]' -and (BlkCd $bt[1]) -ceq '[T4]' -and -not $bt[0].SelectSingleNode('CustomName')) "$(BlkCd $bt[0]) / $(BlkCd $bt[1])"
+$r2 = Run $x @('roundtrip', '--blueprint', 'TEST-FS-TgEither')
+Check "tagIn either: file re-saves byte-identical after the writes" ($r2.Code -eq 0 -and $r2.Out -match 'identical') $r2.Out
+$h = Hash $f; $r = Run $x @('apply-setup', 'TEST-FS-TgEither')
+Check "tagIn either: second apply idempotent" ($r.Out -match 'Nothing to write' -and (Hash $f) -eq $h) $r.Out
+
+# a name tag cannot go on a block that has no custom name; blocks are never created
+$f = TgCopy 'TEST-FS-TgNoName'; $h = Hash $f
+$r = Run $x @('check-setup', 'TEST-FS-TgNoName')
+Check "tagIn name on unnamed blocks: MISSING, says why it cannot write (no custom name)" ($r.Code -eq 2 -and $r.Out -match 'MISSING\s+\[FS\] 2 × Battery' -and $r.Out -match 'cannot write: .* has no custom name') $r.Out
+$null = Run $x @('apply-setup', 'TEST-FS-TgNoName')
+Check "unwritable tag: apply leaves the blueprint byte for byte" ((Hash $f) -eq $h)
+
+# line semantics = FS HasExactLine (whole line, CR dropped, case/space exact); cdMatch contains = string.Contains
+$f = TgCopy 'TEST-FS-TgLine' { param($d, $n)
+  $t = @($d.SelectNodes("//*[@xsi:type='MyObjectBuilder_TimerBlock']", $n)); SetBlkCd $t[0] 'pre [T8] post'; SetBlkCd $t[1] 'pre [T9] post'
+  $l = $d.SelectSingleNode("//*[@xsi:type='MyObjectBuilder_TextPanel']", $n); SetBlkCd $l "[T10]`r`nz" }
+$r = Run $x @('check-setup', 'TEST-FS-TgLine')
+Check "line match: '[T8]' inside a longer line is NOT the tag line (planned write); cdMatch contains and a CRLF-terminated line pass" ($r.Out -match 'WRITE\s+\[FS\] Timer “TB Subsec Program Pulse” tagged \[T8\]' -and $r.Out -match 'OK\s+\[FS\] Timer “TB Pulsar Clock KD Adv” tagged \[T9\]' -and $r.Out -match 'OK\s+\[FS\] LCD tagged \[T10\]') $r.Out
+$r = Run $x @('apply-setup', 'TEST-FS-TgLine'); $tm = BlkNodes $f 'TimerBlock'
+Check "line match: apply appended the exact line after the existing text; the passing blocks are unchanged" ((BlkCd $tm[0]) -ceq "pre [T8] post`n[T8]" -and (BlkCd $tm[1]) -ceq 'pre [T9] post') "$(BlkCd $tm[0]) | $(BlkCd $tm[1])"
+
+# ambiguity, optional, bad value
+$f = TgCopy 'TEST-FS-TgAmb'; $h = Hash $f
+$r = Run $x @('check-setup', 'TEST-FS-TgAmb')
+Check "two timers could take the tag: SETest will not guess (MISSING, exit 2), says to narrow the item" ($r.Code -eq 2 -and $r.Out -match 'MISSING\s+\[FS\] Timer tagged \[T11\]' -and $r.Out -match 'will not guess') $r.Out
+$null = Run $x @('apply-setup', 'TEST-FS-TgAmb')
+Check "ambiguous tag: apply writes nothing to blocks" ((Hash $f) -eq $h)
+$f = TgCopy 'TEST-FS-TgOpt'; $h = Hash $f
+$r = Run $x @('apply-setup', 'TEST-FS-TgOpt')
+Check "optional item with tagIn is reported but never written" ($r.Out -match 'optional\s+\[FS\] Timer “TB Pulsar Clock KD Adv” tagged \[T12\]' -and (Hash $f) -eq $h) $r.Out
+$f = TgCopy 'TEST-FS-TgBad'
+$r = Run $x @('check-setup', 'TEST-FS-TgBad')
+Check "unknown tagIn value is a recipe problem and the item fails" ($r.Code -eq 2 -and $r.Out -match 'recipe problem: FS: tagIn “sideways” is not one of name, customData, either, both') $r.Out
+
+# projections: blocks inside a projector's projection get the tag too; blocks outside it are found by their position, the rest stays as it was
+if ((Test-Path "$realBp\$ProjSource\bp.sbc") -and -not (IsGzip "$realBp\$ProjSource\bp.sbc")) {
+  function StripTypes($file) {
+    $d = New-Object Xml.XmlDocument; $d.PreserveWhitespace = $true; $d.Load($file)
+    $n2 = New-Object Xml.XmlNamespaceManager $d.NameTable; $n2.AddNamespace('xsi', $XSI)
+    foreach ($p in @($d.SelectNodes("//*[@xsi:type='MyObjectBuilder_RemoteControl' or @xsi:type='MyObjectBuilder_ShipConnector']", $n2))) { $p.RemoveAll() }
+    $d.OuterXml
+  }
+  $pd = "$sb\bp\TEST-FS-TgProj"; Copy-Item "$realBp\$ProjSource" $pd -Recurse; $pf = "$pd\bp.sbc"
+  $before = StripTypes $pf; $hp = Hash $pf
+  $r = Run $x @('check-setup', 'TEST-FS-TgProj')
+  Check "projection: check-setup sees the tag missing on the live block and the one inside the projection (inProjection)" ($r.Code -eq 0 -and $r.Out -match 'WRITE\s+\[FS\] 2 × Remote tagged \[T20\]' -and $r.Out -match 'Projector "' -and $r.Out -match 'WRITE\s+\[FS\] 2 × ShipConnector “Small Connector - Missile Bay” tagged \[T21\]' -and (Hash $pf) -eq $hp) $r.Out
+  $r = Run $x @('apply-setup', 'TEST-FS-TgProj')
+  $rcs = BlkNodes $pf 'RemoteControl'; $scs = @((BlkNodes $pf 'ShipConnector') | Where-Object { $_.SelectSingleNode('CustomName') -and $_.CustomName -like 'Small Connector - Missile Bay*' })
+  $inP = @($rcs | Where-Object { $_.SelectSingleNode('ancestor::ProjectedGrids') -ne $null }).Count
+  Check "projection: both Remote Controls (live + inside the projection) got the exact line [T20] as last Custom Data line" ($r.Code -eq 0 -and $rcs.Count -eq 2 -and $inP -eq 1 -and @($rcs | Where-Object { (BlkCd $_) -cmatch '(^|\n)\[T20\]$' }).Count -eq 2) "$($r.Out)"
+  Check "projection: both 'Small Connector - Missile Bay' connectors renamed, once each" ($scs.Count -eq 2 -and @($scs | Where-Object { $_.CustomName -ceq 'Small Connector - Missile Bay [T21]' }).Count -eq 2) (($scs | ForEach-Object { $_.CustomName }) -join ' | ')
+  Check "projection: apply output says which were inside a projection" ($r.Out -match 'inside a projection')
+  Check "projection: everything except those blocks is unchanged" ((StripTypes $pf) -ceq $before)
+  $r2 = Run $x @('roundtrip', '--blueprint', 'TEST-FS-TgProj')
+  Check "projection: file re-saves byte-identical after the writes" ($r2.Code -eq 0 -and $r2.Out -match 'identical') $r2.Out
+  $h = Hash $pf; $r = Run $x @('apply-setup', 'TEST-FS-TgProj')
+  Check "projection: second apply idempotent" ($r.Out -match 'Nothing to write' -and (Hash $pf) -eq $h) $r.Out
+  $pd2 = "$sb\bp\TEST-FS-TgProjLive"; Copy-Item "$realBp\$ProjSource" $pd2 -Recurse; $pf2 = "$pd2\bp.sbc"
+  $r = Run $x @('apply-setup', 'TEST-FS-TgProjLive'); $rc2 = BlkNodes $pf2 'RemoteControl'
+  Check "projection: without inProjection only the live block is tagged, the projected copy is left alone" ($r.Code -eq 0 -and @($rc2 | Where-Object { (BlkCd $_) -cmatch '(^|\n)\[T22\]$' }).Count -eq 1 -and (@($rc2 | Where-Object { $_.SelectSingleNode('ancestor::ProjectedGrids') -ne $null } | Where-Object { (BlkCd $_) -match 'T22' }).Count -eq 0)) $r.Out
+} else { Write-Host "SKIP  projection tag tests: $ProjSource not found or gzip" -ForegroundColor Yellow }
+
 # ---------------- real blueprint folder (copy only) ----------------
 $realName = 'TEST-FS-SetestSelftest'
 $realDir = "$realBp\$realName"

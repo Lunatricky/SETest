@@ -414,6 +414,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             {
                 w.WriteLine("  Apply setup would write:");
                 foreach (var t in r.Tags) w.WriteLine("    tag PB #" + t.PbIndex + " '" + t.PbName + "' with " + t.Tag);
+                foreach (var t in r.BlockTags) w.WriteLine("    tag " + t.Tag + " into the " + t.Where + " of " + t.Label);
                 foreach (var c in r.CustomData) w.WriteLine("    [" + c.Section + "] in " + c.Label + ": " + (c.Result == IniSections.MergeResult.Added ? "add section" : c.Result == IniSections.MergeResult.KeysAdded ? "add keys " + string.Join(", ", c.Keys) : "replace section"));
                 if (r.SidecarChanges) w.WriteLine("    " + Sidecar.FileName + (r.SidecarBefore == null ? " (new)" : "") + ": family " + r.SidecarAfter.Family + ", scripts " + string.Join(", ", r.SidecarAfter.Scripts) + (r.SidecarAfter.Tags.Count > 0 ? ", tags " + string.Join(", ", r.SidecarAfter.Tags) : ""));
             }
