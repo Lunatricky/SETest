@@ -490,7 +490,7 @@ namespace SETest
                 if (Directory.Exists(repos)) fb.SelectedPath = repos;
                 if (fb.ShowDialog(this) != DialogResult.OK) return;
                 var folder = fb.SelectedPath;
-                var mp = Path.Combine(folder, "setest.json");
+                var mp = Manifest.PathIn(folder);
                 if (!File.Exists(mp))
                 {
                     if (Manifest.FindCsproj(folder) == null &&

@@ -28,7 +28,7 @@ namespace SETest.Core
                 bool created = sc == null;
                 if (created) sc = Sidecar.New(Path.GetFileName(dir.TrimEnd('\\', '/')), null, null, null);
                 sc.RecordPush(ps.Def.Code, ps.Git);
-                sc.Save(dir, BackupRoot);
+                sc.Save(dir, null);
                 return created ? ", sidecar created" : ", sidecar updated";
             }
             catch (Exception ex) { Log.Warn(Path.GetFileName(dir) + ": could not write " + Sidecar.FileName + ": " + ex.Message); return ", sidecar NOT written"; }
@@ -115,7 +115,7 @@ namespace SETest.Core
 
         // ---------------- sidecars ----------------
 
-        public string SaveSidecar(string dir, Sidecar sc) { return sc.Save(dir, BackupRoot); }
+        public string SaveSidecar(string dir, Sidecar sc) { return sc.Save(dir, null); }
 
         /// <summary>Sets canonical on one blueprint and clears it on every other blueprint of the family that has a sidecar.</summary>
         public List<string> SetCanonical(BlueprintIndex index, string dir)
@@ -201,6 +201,7 @@ namespace SETest.Core
                     try
                     {
                         bp = BlueprintFile.Load(dir);
+                        SnapshotTrigger = "Before Apply recipe" + (plan.SetupName != null ? " (" + plan.SetupName + ")" : "");
                         ar.BackupDir = Backup(bp);
                         foreach (var t in plan.Tags)
                         {

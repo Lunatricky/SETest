@@ -16,6 +16,24 @@ namespace SETest.Core
     [DataContract]
     public class Manifest
     {
+        /// <summary>Project manifest name since SE Blueprint Organizer (decided 2026-12-07).</summary>
+        public const string FileName = "blueprint-organizer.json";
+        /// <summary>Older name, still read when the folder has no blueprint-organizer.json.</summary>
+        public const string LegacyFileName = "setest.json";
+
+        /// <summary>The manifest in a folder: blueprint-organizer.json, else setest.json, else null.</summary>
+        public static string FindIn(string folder)
+        {
+            if (string.IsNullOrEmpty(folder)) return null;
+            var p = Path.Combine(folder, FileName);
+            if (File.Exists(p)) return p;
+            var l = Path.Combine(folder, LegacyFileName);
+            return File.Exists(l) ? l : null;
+        }
+
+        /// <summary>Where a manifest in this folder is read from or written to: the existing file, or blueprint-organizer.json for a new one.</summary>
+        public static string PathIn(string folder) { return FindIn(folder) ?? Path.Combine(folder, FileName); }
+
         /// <summary>Short code used in blueprint names (TEST-&lt;code&gt;-*) and in the build stamp, e.g. FS.</summary>
         [DataMember(Name = "code", Order = 1)] public string Code;
         [DataMember(Name = "name", Order = 2)] public string Name;
@@ -114,7 +132,7 @@ namespace SETest.Core
 
         public Project(AppSettings s, string folder, Manifest m)
         {
-            _s = s; Folder = folder.TrimEnd('\\', '/'); M = m; ManifestPath = Path.Combine(Folder, "setest.json");
+            _s = s; Folder = folder.TrimEnd('\\', '/'); M = m; ManifestPath = Manifest.PathIn(Folder);
         }
 
         public string Code { get { return M.Code.Trim().ToUpperInvariant(); } }

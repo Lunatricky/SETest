@@ -133,6 +133,7 @@ namespace SETest.Core
             Log.Info(ps.Def.Code + ": " + ps.SourcePath + " (" + ps.Chars.ToString("N0") + " chars), stamp " + ps.Stamp);
             if (ps.TooBig) Log.Warn(ps.Def.Code + ": script is " + ps.Chars.ToString("N0") + " chars, over the " + S.MaxScriptChars.ToString("N0") + " programmable block limit. The game will refuse to compile it. Pushing anyway.");
             var dirs = o.Blueprint != null ? new List<string> { ResolveBlueprintDir(o.Blueprint) } : TestBlueprintDirs(ps.Def.Code);
+            SnapshotTrigger = null;
             if (dirs.Count == 0) Log.Warn("No blueprints named " + S.TestPrefix + ps.Def.Code + "-* in " + BlueprintsDir);
             return dirs.Select(dir => PushOne(dir, ps, o, d)).ToList();
         }
@@ -202,6 +203,7 @@ namespace SETest.Core
                     r.Blocks = targets.Select(t => t.DisplayName + (t.HasTag(tag) ? "" : " " + tag) + (t.Projected ? " (in " + t.Grid + ")" : "")).ToList();
                     if (o.DryRun) { r.Status = PushStatus.DryRun; r.Message = "would push to " + string.Join(", ", r.Blocks); return Done(r, o); }
 
+                    SnapshotTrigger = "Before push " + code;
                     backup = Backup(bp);
                     r.BackupDir = backup;
 
@@ -331,12 +333,28 @@ namespace SETest.Core
             return r;
         }
 
+        HistoryStore _history;
+        /// <summary>Snapshot store (Blueprints\.history). Every write goes through Backup, which snapshots there first.</summary>
+        public HistoryStore History { get { return _history ?? (_history = HistoryStore.For(S)); } set { _history = value; } }
+        /// <summary>Label for the next snapshot ("Before Update scripts", "Before Apply recipe" ...). Reset after each Backup.</summary>
+        public string SnapshotTrigger;
+        /// <summary>The snapshot the last Backup made.</summary>
+        public SnapshotInfo LastSnapshot;
+
+        /// <summary>
+        /// Single backup policy: snapshots the blueprint folder into Blueprints\.history (compressed, per-family retention), then writes an
+        /// uncompressed working copy of exactly the bytes that were loaded to %TEMP%\bpo-restore for the immediate restore when the
+        /// post-write checks fail. Returns the working copy folder.
+        /// </summary>
         public string Backup(BlueprintFile bp)
         {
-            var root = Path.Combine(BackupRoot, bp.Name);
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            var dest = Path.Combine(root, stamp);
-            for (int i = 2; Directory.Exists(dest); i++) dest = Path.Combine(root, stamp + "-" + i);
+            LastSnapshot = History.Snapshot(bp.Dir, SnapshotTrigger ?? "Before write");
+            SnapshotTrigger = null;
+            var root = Path.Combine(Path.GetTempPath(), "bpo-restore");
+            CleanWorkCopies(root);
+            var baseDest = Path.Combine(root, "work-" + HistoryStore.SafeName(bp.Name) + "-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            var dest = baseDest;
+            for (int i = 2; Directory.Exists(dest); i++) dest = baseDest + "-" + i;
             Directory.CreateDirectory(dest);
             File.WriteAllBytes(Path.Combine(dest, "bp.sbc"), bp.OriginalBytes); // exactly what we loaded
             if (File.Exists(bp.B5Path)) File.Copy(bp.B5Path, Path.Combine(dest, "bp.sbcB5"));
@@ -344,6 +362,17 @@ namespace SETest.Core
             if (File.Exists(sc)) File.Copy(sc, Path.Combine(dest, Sidecar.FileName));
             if (new FileInfo(Path.Combine(dest, "bp.sbc")).Length != bp.OriginalBytes.Length) throw new IOException("backup size mismatch in " + dest);
             return dest;
+        }
+
+        static void CleanWorkCopies(string root)
+        {
+            try
+            {
+                if (!Directory.Exists(root)) return;
+                foreach (var d in Directory.GetDirectories(root))
+                    if (Directory.GetCreationTimeUtc(d) < DateTime.UtcNow.AddDays(-2)) { try { Directory.Delete(d, true); } catch { } }
+            }
+            catch { }
         }
 
         /// <summary>Read-only check: load and re-serialise without changes, compare with the file on disk.</summary>

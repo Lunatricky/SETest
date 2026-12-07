@@ -40,7 +40,7 @@ namespace SETest.Core
 
         static bool IsSetestFile(string statusLine)
         {
-            return statusLine.EndsWith("setest.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("recipe.json", StringComparison.OrdinalIgnoreCase);
+            return statusLine.EndsWith("setest.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("blueprint-organizer.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("recipe.json", StringComparison.OrdinalIgnoreCase);
         }
 
         public static int Run(string exe, string dir, string args, out string stdout, out string stderr)

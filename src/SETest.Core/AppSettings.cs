@@ -34,6 +34,25 @@ namespace SETest.Core
         [DataMember(Order = 11)] public List<GroupDef> Groups;
         /// <summary>Deleted blueprints are zipped into BackupDir\_deleted and removed after this many days.</summary>
         [DataMember(Order = 12)] public int DeletedBackupDays;
+        /// <summary>Snapshot store. Empty = ".history" beside the BlueprintsDir folder (Blueprints\.history next to local).</summary>
+        [DataMember(Order = 13, EmitDefaultValue = false)] public string HistoryDir;
+        /// <summary>Snapshots kept per family (1 or 2).</summary>
+        [DataMember(Order = 14)] public int SnapshotsPerFamily;
+        /// <summary>auto (7-Zip if 7z.exe is found, else Zip) | zip | 7z.</summary>
+        [DataMember(Order = 15)] public string SnapshotFormat;
+        /// <summary>Full path to 7z.exe; empty = look in Program Files and PATH.</summary>
+        [DataMember(Order = 16, EmitDefaultValue = false)] public string SevenZipExe;
+
+        public string HistoryRoot
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(HistoryDir)) return Path.GetFullPath(Expand(HistoryDir));
+                var local = Path.GetFullPath(Expand(BlueprintsDir)).TrimEnd('\\', '/');
+                var parent = Path.GetDirectoryName(local);
+                return Path.Combine(string.IsNullOrEmpty(parent) ? local : parent, ".history");
+            }
+        }
 
         /// <summary>Loaded from the manifests; not stored in settings.json.</summary>
         public List<Project> Projects = new List<Project>();
@@ -66,6 +85,8 @@ namespace SETest.Core
             ProjectFolders = new List<string>();
             Groups = new List<GroupDef>();
             DeletedBackupDays = 30;
+            SnapshotsPerFamily = 2;
+            SnapshotFormat = "auto";
         }
 
         [OnDeserialized]
@@ -74,6 +95,8 @@ namespace SETest.Core
             if (Groups == null) Groups = new List<GroupDef>();
             Groups.RemoveAll(g => g == null);
             if (DeletedBackupDays <= 0) DeletedBackupDays = 30;
+            if (SnapshotsPerFamily < 1 || SnapshotsPerFamily > 2) SnapshotsPerFamily = 2;
+            if (string.IsNullOrWhiteSpace(SnapshotFormat)) SnapshotFormat = "auto";
         }
 
         /// <summary>The projects SETest starts with. A folder without a setest.json is reported and skipped.</summary>
@@ -199,11 +222,11 @@ namespace SETest.Core
             foreach (var raw in ProjectFolders ?? new List<string>())
             {
                 var folder = Expand(raw);
-                var mp = Path.Combine(folder, "setest.json");
+                var mp = Manifest.FindIn(folder);
                 try
                 {
                     if (!Directory.Exists(folder)) throw new DirectoryNotFoundException("folder not found");
-                    if (!File.Exists(mp)) throw new FileNotFoundException("no setest.json in this folder");
+                    if (mp == null) throw new FileNotFoundException("no " + Manifest.FileName + " (or " + Manifest.LegacyFileName + ") in this folder");
                     var m = Manifest.Load(mp);
                     var err = m.Validate();
                     if (err != null) throw new InvalidDataException(err);
@@ -227,8 +250,8 @@ namespace SETest.Core
         {
             error = null;
             folder = Norm(folder);
-            var mp = Path.Combine(folder, "setest.json");
-            if (!File.Exists(mp)) { error = "No setest.json in " + folder; return null; }
+            var mp = Manifest.FindIn(folder);
+            if (mp == null) { error = "No " + Manifest.FileName + " (or " + Manifest.LegacyFileName + ") in " + folder; return null; }
             Manifest m;
             try { m = Manifest.Load(mp); } catch (Exception ex) { error = "Could not read " + mp + ": " + ex.Message; return null; }
             var v = m.Validate();

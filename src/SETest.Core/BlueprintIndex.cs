@@ -24,6 +24,8 @@ namespace SETest.Core
         [DataMember(Order = 3, EmitDefaultValue = false)] public string Sha;
         /// <summary>Set for a PB inside a projector's projection: 'Projector "X" > grid Y'.</summary>
         [DataMember(Order = 4, EmitDefaultValue = false)] public string Projection;
+        /// <summary>The block holds a (non-empty) script.</summary>
+        [DataMember(Order = 5, EmitDefaultValue = false)] public bool HasProgram;
         public bool Projected { get { return Projection != null; } }
         public string Stamp { get { return Code == null ? null : Code + " " + Sha; } }
     }
@@ -48,6 +50,13 @@ namespace SETest.Core
         [DataMember(Order = 13, EmitDefaultValue = false)] public long SidecarTicks;
         /// <summary>The folder had a sidecar before and does not now (for example the game re-saved the blueprint).</summary>
         [DataMember(Order = 14, EmitDefaultValue = false)] public bool SidecarMissing;
+        /// <summary>Grid hash for exact-duplicate detection (block names, ownership, entity ids and grid position are not part of it).</summary>
+        [DataMember(Order = 15, EmitDefaultValue = false)] public string GridHash;
+
+        /// <summary>Folder path relative to the index root with '/' (e.g. "Ships/Nau"); set on every refresh.</summary>
+        public string RelPath;
+        /// <summary>Exact project codes this blueprint carries (sidecar scripts, PB stamps, PB name tags); set by Library.AssignCodes.</summary>
+        public List<string> Codes = new List<string>();
 
         // filled on every refresh from the sidecar (or the name when there is none); not cached
         public bool HasSidecar;
@@ -85,6 +94,7 @@ namespace SETest.Core
         {
             var c = (BpEntry)MemberwiseClone();
             c.Tags = new List<string>(Tags ?? new List<string>()); c.SidecarScripts = new List<string>(SidecarScripts ?? new List<string>());
+            c.Codes = new List<string>(Codes ?? new List<string>());
             return c;
         }
 
@@ -117,7 +127,7 @@ namespace SETest.Core
     /// </summary>
     public class BlueprintIndex
     {
-        const int FormatVersion = 2; // 2: PBs inside projector projections are included
+        const int FormatVersion = 3; // 2: PBs inside projector projections are included; 3: nested folders, grid hash, HasProgram
         readonly object _gate = new object();
         public string CachePath { get; private set; }
         public string Root { get; private set; }
@@ -146,7 +156,10 @@ namespace SETest.Core
                     {
                         var f = (BpIndexFile)new DataContractJsonSerializer(typeof(BpIndexFile)).ReadObject(fs);
                         if (f != null && f.Version == FormatVersion && f.Entries != null && string.Equals(f.Root, root, StringComparison.OrdinalIgnoreCase))
+                        {
                             idx._entries = f.Entries.Where(e => e != null && e.Path != null).ToList();
+                            foreach (var e in idx._entries) { e.RelPath = LibraryScan.RelPath(root, e.Path); if (e.Codes == null) e.Codes = new List<string>(); if (e.Tags == null) e.Tags = new List<string>(); if (e.SidecarScripts == null) e.SidecarScripts = new List<string>(); }
+                        }
                     }
                 }
             }
@@ -191,9 +204,7 @@ namespace SETest.Core
             {
                 var old = new Dictionary<string, BpEntry>(StringComparer.OrdinalIgnoreCase);
                 foreach (var e in _entries) old[e.Path] = e;
-                var dirs = Directory.Exists(Root)
-                    ? Directory.EnumerateDirectories(Root).Where(d => File.Exists(System.IO.Path.Combine(d, "bp.sbc"))).ToList()
-                    : new List<string>();
+                var dirs = LibraryScan.BlueprintDirs(Root);
                 var result = new ConcurrentDictionary<string, BpEntry>(StringComparer.OrdinalIgnoreCase);
                 var todo = new List<string>();
                 foreach (var dir in dirs)
@@ -255,6 +266,7 @@ namespace SETest.Core
         public void UpdateSidecars()
         {
             var list = _entries.Select(e => e.Clone()).ToList();
+            foreach (var e in list) e.RelPath = LibraryScan.RelPath(Root, e.Path);
             ReadSidecars(list);
             _entries = list.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
             var u = Updated; if (u != null) u();
@@ -311,6 +323,7 @@ namespace SETest.Core
 
         void Publish(ConcurrentDictionary<string, BpEntry> result)
         {
+            foreach (var e in result.Values) e.RelPath = LibraryScan.RelPath(Root, e.Path);
             _entries = result.Values.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
             var u = Updated; if (u != null) u();
         }
@@ -345,6 +358,7 @@ namespace SETest.Core
                     {
                         var v = new IndexVisitor { E = e };
                         BlueprintWalk.Walk(r, v);
+                        e.GridHash = GridHash.Combine(v.GridHashes);
                         foreach (var kv in v.Where) kv.Key.Projection = kv.Value.Label;
                         small = v.Small; large = v.Large;
                     }
@@ -360,35 +374,60 @@ namespace SETest.Core
             public BpEntry E;
             public bool Small, Large;
             public List<KeyValuePair<BpPb, GridCtx>> Where = new List<KeyValuePair<BpPb, GridCtx>>();
-            public override void GridStart(GridCtx g) { if (!g.Projected) E.Grids++; }
+            // grid hash: one signature list per open grid (projections nest inside their projector's grid)
+            readonly Stack<GridHashSig> _open = new Stack<GridHashSig>();
+            public readonly List<string> GridHashes = new List<string>();
+
+            public override void GridStart(GridCtx g) { if (!g.Projected) E.Grids++; _open.Push(new GridHashSig { Projected = g.Projected }); }
+            public override void GridEnd(GridCtx g) { if (_open.Count > 0) GridHashes.Add(_open.Pop().Hash()); }
             public override bool GridField(GridCtx g, XmlReader r)
             {
                 if (r.LocalName != "GridSizeEnum") return false;
                 var val = r.ReadElementContentAsString();
+                if (_open.Count > 0) _open.Peek().Size = val;
                 if (!g.Projected) { if (val == "Small") Small = true; else if (val == "Large") Large = true; }
                 return true;
             }
-            public override void ProjectorBlock(GridCtx g, string t, string st, string n, int x, int y, int z) { if (!g.Projected) E.Blocks++; }
+            public override void ProjectorBlock(GridCtx g, string t, string st, string n, int x, int y, int z)
+            {
+                if (!g.Projected) E.Blocks++;
+                if (_open.Count > 0) _open.Peek().Blocks.Add(GridHash.Signature(t, st, x + "," + y + "," + z, null, null, null));
+            }
             public override void Block(GridCtx g, XmlReader r, string type)
             {
                 if (!g.Projected) E.Blocks++;
-                if (type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock"))
+                bool isPb = type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock");
+                var f = r.IsEmptyElement ? new BlockFields() : ReadBlock(r, isPb);
+                if (r.IsEmptyElement) r.Read();
+                if (_open.Count > 0) _open.Peek().Blocks.Add(GridHash.Signature(type, f.Subtype, f.Min, f.Orientation, f.Color, f.Skin));
+                if (isPb)
                 {
-                    BpPb pb;
-                    if (r.IsEmptyElement) { pb = new BpPb { Name = "Programmable Block" }; r.Read(); }
-                    else pb = ReadPb(r);
+                    var pb = MakePb(f);
                     E.Pbs.Add(pb);
                     if (g.Projected) Where.Add(new KeyValuePair<BpPb, GridCtx>(pb, g));
-                    return;
                 }
-                r.Skip();
             }
         }
 
-        static BpPb ReadPb(XmlReader r)
+        class GridHashSig
         {
-            string name = null, prog = null;
-            int number = 0;
+            public bool Projected;
+            public string Size = "";
+            public List<string> Blocks = new List<string>();
+            public string Hash() { return GridHash.OfGrid(Size, Projected, Blocks); }
+        }
+
+        class BlockFields
+        {
+            public string Subtype, Min, Orientation, Color, Skin;
+            public string Name, Program;
+            public int Number;
+        }
+
+        /// <summary>Reads the fields the index and the grid hash need from one block element. Names, owners and entity ids are not read.</summary>
+        static BlockFields ReadBlock(XmlReader r, bool isPb)
+        {
+            var f = new BlockFields();
             using (var sub = r.ReadSubtree())
             {
                 sub.Read();
@@ -398,17 +437,35 @@ namespace SETest.Core
                 {
                     if (sub.NodeType == XmlNodeType.Element && sub.Depth == d + 1)
                     {
-                        if (sub.LocalName == "CustomName") { name = sub.ReadElementContentAsString(); continue; }
-                        if (sub.LocalName == "Program") { prog = sub.ReadElementContentAsString(); continue; }
-                        if (sub.LocalName == "NumberInGrid") { int.TryParse(sub.ReadElementContentAsString(), out number); continue; }
+                        switch (sub.LocalName)
+                        {
+                            case "SubtypeName": f.Subtype = sub.ReadElementContentAsString(); continue;
+                            case "Min": f.Min = sub.GetAttribute("x") + "," + sub.GetAttribute("y") + "," + sub.GetAttribute("z"); sub.Skip(); continue;
+                            case "BlockOrientation": f.Orientation = sub.GetAttribute("Forward") + "/" + sub.GetAttribute("Up"); sub.Skip(); continue;
+                            case "ColorMaskHSV": f.Color = sub.GetAttribute("x") + "," + sub.GetAttribute("y") + "," + sub.GetAttribute("z"); sub.Skip(); continue;
+                            case "SkinSubtypeId": f.Skin = sub.ReadElementContentAsString(); continue;
+                        }
+                        if (isPb)
+                        {
+                            if (sub.LocalName == "CustomName") { f.Name = sub.ReadElementContentAsString(); continue; }
+                            if (sub.LocalName == "Program") { f.Program = sub.ReadElementContentAsString(); continue; }
+                            if (sub.LocalName == "NumberInGrid") { int.TryParse(sub.ReadElementContentAsString(), out f.Number); continue; }
+                        }
                         sub.Skip(); continue;
                     }
                     sub.Read();
                 }
             }
-            var pb = new BpPb { Name = string.IsNullOrEmpty(name) ? "Programmable Block" + (number > 1 ? " " + number : "") : name };
+            return f;
+        }
+
+        static BpPb MakePb(BlockFields f)
+        {
+            var pb = new BpPb { Name = string.IsNullOrEmpty(f.Name) ? "Programmable Block" + (f.Number > 1 ? " " + f.Number : "") : f.Name };
+            var prog = f.Program;
             if (!string.IsNullOrEmpty(prog))
             {
+                pb.HasProgram = prog.Trim().Length > 0;
                 int i = prog.IndexOf('\n');
                 var first = (i < 0 ? prog : prog.Substring(0, i)).TrimEnd('\r');
                 var m = PbBlock.StampRx.Match(first);
