@@ -44,6 +44,12 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 16, EmitDefaultValue = false)] public string SevenZipExe;
         /// <summary>Folder tree: false (default) = only the top-level folders under local; true = nested subfolders too.</summary>
         [DataMember(Order = 17)] public bool ShowSubfolders;
+        /// <summary>Project finder: the folder scanned for MDK projects (last used). Empty = %USERPROFILE%\source\repos.</summary>
+        [DataMember(Order = 18, EmitDefaultValue = false)] public string ProjectFinderRoot;
+        /// <summary>Workshop script folders (steamapps\workshop\content\244850). Empty = found from Steam (libraryfolders.vdf).</summary>
+        [DataMember(Order = 19, EmitDefaultValue = false)] public List<string> WorkshopContentDirs;
+        /// <summary>Scripts panel filter: all | local | workshop.</summary>
+        [DataMember(Order = 20, EmitDefaultValue = false)] public string ScriptsShow;
 
         public string HistoryRoot
         {

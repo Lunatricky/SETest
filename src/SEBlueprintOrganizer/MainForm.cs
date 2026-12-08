@@ -471,9 +471,9 @@ namespace SEBlueprintOrganizer
 
         void AddProject()
         {
-            var p = ProjectActions.Add(this, S);
-            if (p == null) return;
-            ReloadList(p);
+            var added = ProjectActions.Add(this, S);
+            if (added.Count == 0) return;
+            ReloadList(added[0]);
             RestartWatcherIfOn();
             RefreshAll();
         }
