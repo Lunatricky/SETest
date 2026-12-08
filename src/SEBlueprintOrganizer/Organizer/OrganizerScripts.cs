@@ -18,7 +18,7 @@ namespace SEBlueprintOrganizer
         readonly Dictionary<string, string> _wsHash = new Dictionary<string, string>();
         /// <summary>Exact program hash -> blueprints holding it (rebuilt with the sidebar).</summary>
         Dictionary<string, int> _hashBps = new Dictionary<string, int>();
-        TextBox _scriptSearch;
+        SearchBox _scriptSearch;
         RadioButton _showAll, _showLocal, _showWs;
         Button _btnFindGrids;
         string _scriptQuery = "";
@@ -44,17 +44,15 @@ namespace SEBlueprintOrganizer
             };
             _showAll.CheckedChanged += changed; _showLocal.CheckedChanged += changed; _showWs.CheckedChanged += changed;
             var tip = new ToolTip();
-            tip.SetToolTip(_showLocal, "Your script projects (MDK): tick to filter the library, update with recipe defaults and tests.");
-            tip.SetToolTip(_showWs, "Steam Workshop scripts you are subscribed to: no tag, recipe or tests; Find grids then update the script only.");
+            tip.SetToolTip(_showLocal, "Your script projects (MDK): select to filter the library, update with recipe defaults and tests.");
+            tip.SetToolTip(_showWs, "Steam Workshop scripts you are subscribed to: no tag, recipe or tests; Find blueprints then update the script only.");
             bar.Controls.AddRange(new Control[] { _showAll, _showLocal, _showWs });
 
             var sp = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Side, Padding = new Padding(0, 3, 0, 3) };
-            _scriptSearch = new TextBox { Dock = DockStyle.Fill, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, AccessibleName = "Search scripts" };
-            SetCue(_scriptSearch, "Search scripts (name, code, workshop id)");
+            _scriptSearch = new SearchBox("Search scripts (name, code, workshop id)", "Search scripts") { Dock = DockStyle.Fill };
             var t = new Timer { Interval = 200 };
             t.Tick += (o, e) => { t.Stop(); _scriptQuery = _scriptSearch.Text.Trim(); RebuildSidebar(); };
             _scriptSearch.TextChanged += (o, e) => { t.Stop(); t.Start(); };
-            _scriptSearch.KeyDown += (o, e) => { if (e.KeyCode == Keys.Escape) { _scriptSearch.Text = ""; e.SuppressKeyPress = true; } };
             sp.Controls.Add(_scriptSearch);
             return new Control[] { bar, sp };
         }
@@ -136,18 +134,18 @@ namespace SEBlueprintOrganizer
         void ScriptMenu(SideItem it, Point at)
         {
             var m = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkColors()), BackColor = Theme.Panel, ForeColor = Theme.Txt };
-            m.Items.Add(Item("Find grids using this script…", () => FindGrids(it)));
+            m.Items.Add(Item("Find blueprints using this script…", () => FindGrids(it)));
             if (it.Code != null)
             {
-                m.Items.Add(Item(_view.IsSelected(it.Code) ? "Untick (stop filtering)" : "Tick (list the grids that carry it)", () => ToggleScript(it.Code)));
+                m.Items.Add(Item(_view.IsSelected(it.Code) ? "Unselect (stop filtering)" : "Select (filter blueprints by it)", () => ToggleScript(it.Code)));
                 var p = S.Find(it.Code);
                 if (p != null) m.Items.Add(Item("Open project folder", () => OpenFolder(p.Folder)));
                 m.Items.Add(new ToolStripSeparator());
-                m.Items.Add(Item("Close project…", () => { HighlightScript(it.Code); CloseProject(); }));
+                m.Items.Add(Item("Remove from list…", () => { HighlightScript(it.Code); CloseProject(); }));
             }
             else if (it.Ws != null)
             {
-                m.Items.Add(Item("Update linked grids…", () => UpdateLinked(it.Ws)));
+                m.Items.Add(Item("Update linked blueprints…", () => UpdateLinked(it.Ws)));
                 m.Items.Add(Item("Open workshop folder", () => OpenFolder(it.Ws.Folder)));
                 m.Items.Add(Item("Open the Steam Workshop page", () => { try { System.Diagnostics.Process.Start("https://steamcommunity.com/sharedfiles/filedetails/?id=" + it.Ws.Id); } catch { } }));
                 m.Items.Add(new ToolStripSeparator());
@@ -179,20 +177,20 @@ namespace SEBlueprintOrganizer
             catch (Exception ex) { Error(ex); return; }
             if (links.Count == 0)
             {
-                MessageBox.Show(this, "No grid is linked to " + w.Title + " yet.\n\nUse Find grids using this script… to find the grids and press Update or Mark only.", "Update linked grids", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "No blueprint is linked to " + w.Title + " yet.\n\nUse Find blueprints using this script… to find the blueprints and press Update or Record link only.", "Update linked blueprints", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             var todo = links.Where(l => l.State == WsLinkState.ScriptUpdated).ToList();
             var same = links.Count(l => l.State == WsLinkState.Current);
             var changed = links.Where(l => l.State == WsLinkState.CodeChanged).ToList();
             var missing = links.Count(l => l.State == WsLinkState.PbMissing);
-            var sum = links.Count + " linked PB(s) in " + links.Select(l => l.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() + " blueprint(s): " + todo.Count + " to update, " + same + " up to date, " +
+            var sum = Plural.N(links.Count, "linked PB") + " in " + Plural.N(links.Select(l => l.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "blueprint") + ": " + todo.Count + " to update, " + same + " up to date, " +
                       changed.Count + " with changed code (left alone), " + missing + " PB missing";
-            if (todo.Count == 0) { MessageBox.Show(this, sum + ".", "Update linked grids", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (todo.Count == 0) { MessageBox.Show(this, sum + ".", "Update linked blueprints", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             var list = string.Join("\n", todo.Take(14).Select(l => "• " + (l.E.RelPath ?? l.E.Name) + "  #" + l.Pb + " " + (l.PbInfo != null ? l.PbInfo.Name : l.Link.Name)));
             var text = sum + ".\n\nWrite the current Script.cs of " + w.Title + " into:\n" + list + (todo.Count > 14 ? "\n… +" + (todo.Count - 14) + " more" : "") +
                        "\n\nEach blueprint gets one snapshot in .history first, is checked afterwards and restored if the check fails.";
-            if (MessageBox.Show(this, text, "Update linked grids", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (MessageBox.Show(this, text, "Update linked blueprints", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             var picks = todo.Select(l => new GridMatch { E = l.E, Pb = l.Pb }).ToList();
             RunFindUpdate(src, picks, false);
         }
@@ -204,12 +202,12 @@ namespace SEBlueprintOrganizer
         {
             if (it == null || (it.Code == null && it.Ws == null))
             {
-                MessageBox.Show(this, "Click a script in the list on the right first.", "Find grids", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Click a script in the list on the right first.", "Find blueprints", MessageBoxButtons.OK, MessageBoxIcon.Information);
                 return;
             }
             if (Idx != null && Idx.IsRefreshing && Entries.Any(e => !e.SigsCurrent))
-                SetStatus("The library is still being read: blueprints not fingerprinted yet are left out (run Find grids again when it is done)");
-            Bg("Finding grids using " + it.Title, () =>
+                SetStatus("The library is still being read: blueprints not fingerprinted yet are left out (run Find blueprints again when it is done)");
+            Bg("Finding blueprints using " + it.Title, () =>
             {
                 var src = it.Ws != null ? GridFinder.ForWorkshop(it.Ws) : GridFinder.ForProject(P, S.Find(it.Code));
                 var res = GridFinder.Find(Entries, src, S.Projects);
@@ -232,7 +230,7 @@ namespace SEBlueprintOrganizer
         {
             var groups = picks.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
             var n = 0;
-            Bg("Updating " + src.Title + " in " + groups.Count + " blueprint(s)", () =>
+            Bg("Updating " + src.Title + " in " + Plural.N(groups.Count, "blueprint"), () =>
             {
                 var results = new List<GridUpdateResult>();
                 foreach (var g in groups)
@@ -257,8 +255,8 @@ namespace SEBlueprintOrganizer
                 return results;
             }, results =>
             {
-                SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + results.Count + " blueprint(s) ok");
-                using (var rd = new ResultsDialog(results)) { rd.Text = "Find grids · " + src.Title + " · results"; rd.ShowDialog(this); }
+                SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + Plural.N(results.Count, "blueprint") + " ok");
+                using (var rd = new ResultsDialog(results)) { rd.Text = "Find blueprints · " + src.Title + " · results"; rd.ShowDialog(this); }
                 RefreshIndex();
             });
         }
@@ -276,14 +274,14 @@ namespace SEBlueprintOrganizer
                 var lc = unlink ? WorkshopLinks.Unlink(g.Key, src.Workshop.Id, pbs) : WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, pbs, "marked");
                 results.Add(new GridUpdateResult { Dir = g.Key, Name = g.First().E.Name, RelPath = g.First().E.RelPath, Status = lc.Status, Message = lc.Message });
             }
-            SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + results.Count + " blueprint(s) ok");
-            using (var rd = new ResultsDialog(results)) { rd.Text = (unlink ? "Unlink" : "Mark only") + " · " + src.Title + " · results"; rd.ShowDialog(this); }
+            SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + Plural.N(results.Count, "blueprint") + " ok");
+            using (var rd = new ResultsDialog(results)) { rd.Text = (unlink ? "Unlink" : "Record link only") + " · " + src.Title + " · results"; rd.ShowDialog(this); }
             RefreshIndex();
         }
     }
 
     /// <summary>Find grids results: every PB that runs (a version of) the script, with the confidence; tick and update.</summary>
-    class FindGridsDialog : Form
+    class FindGridsDialog : QuietForm
     {
         readonly OrganizerForm F;
         readonly FindResult R;
@@ -301,28 +299,33 @@ namespace SEBlueprintOrganizer
         {
             F = f; R = r;
             Dlg.Sizable(this, 1240, 700);
-            Text = "Find grids · " + r.Script.Label;
+            Text = "Find blueprints · " + r.Script.Label;
             foreach (var m in r.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m);
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
-            top.Controls.Add(Dlg.Title("Grids using " + r.Script.Label));
+            var back = Theme.Button("← Back to library", true);
+            back.Margin = new Padding(0, 0, 0, 8); back.AccessibleName = "Back to library";
+            new ToolTip().SetToolTip(back, "Close this list and go back to the library (Esc or Backspace).");
+            back.Click += (o, e) => DialogResult = DialogResult.Cancel;
+            top.Controls.Add(back);
+            top.Controls.Add(Dlg.Title("Blueprints using " + r.Script.Label));
             top.Controls.Add(Dlg.Note(r.Script.SourcePath + "  ·  " + r.Script.Text.Length.ToString("N0") + " characters", Theme.Dim, 1180));
             top.Controls.Add(Dlg.Note(Ws
-                ? "Workshop script: ticked PBs get Script.cs as their program, and the link is recorded in the blueprint's sidecar (setest-bp.json), not as a visible tag. \"Mark only, don't update\" records the link without changing bp.sbc. No tag, no Custom Data change, no recipe or tests. Each bp.sbc write is snapshotted first, checked afterwards and restored if the check fails."
-                : "Local project: ticked PBs get the " + r.Script.PbTag + " tag (name reset to the default block name + tag, like Assign script) and the current build, with the recipe's missing Custom Data defaults, in one pass. " +
+                ? "Workshop script: selected PBs get Script.cs as their program, and the link is recorded in the blueprint's notes file (bpo-notes.json), not as a visible tag. \"Record link only\" records the link without changing bp.sbc. No tag, no Custom Data change, no recipe or tests. Each bp.sbc write is snapshotted first, checked afterwards and restored if the check fails."
+                : "Local project: selected PBs get the " + r.Script.PbTag + " tag (name reset to the default block name + tag, like Assign script) and the current build, with the recipe's missing Custom Data defaults, in one pass. " +
                   "Older versions and untagged copies are listed too. One snapshot per blueprint first; a failed check restores it.", Theme.Dim, 1180));
-            top.Controls.Add(Dlg.Note("Exact = same code (whitespace ignored). Build stamp = the PB's first line names this project. Likely / possible = similar code, names and texts (older versions, edited copies; possible ones are not ticked). " +
+            top.Controls.Add(Dlg.Note("Exact = same code (whitespace ignored). Build stamp = the PB's first line names this project. Likely / possible = similar code, names and texts (older versions, edited copies; possible ones are not selected). " +
                                       "Confidence comes from fingerprints cached in the library index.", Theme.Dim, 1180));
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 2, 0, 4) };
             _possible = new CheckBox { Text = "Show possible matches", AutoSize = true, ForeColor = Theme.Txt, Checked = true, Margin = new Padding(0, 6, 14, 0), AccessibleName = "Show possible matches" };
             _possible.CheckedChanged += (o, e) => Fill();
-            var tLikely = Theme.Button("Tick the likely ones"); tLikely.Click += (o, e) => { _ticked.Clear(); foreach (var m in R.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m); Fill(); };
-            var tAll = Theme.Button("Tick all shown"); tAll.Click += (o, e) => { foreach (DataGridViewRow row in _g.Rows) { var m = row.Tag as GridMatch; if (m != null && !(Ws && m.Current)) _ticked.Add(m); } Fill(); };
-            var tNone = Theme.Button("Untick all"); tNone.Click += (o, e) => { _ticked.Clear(); Fill(); };
+            var tLikely = Theme.Button("Select all likely"); tLikely.Click += (o, e) => { _ticked.Clear(); foreach (var m in R.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m); Fill(); };
+            var tAll = Theme.Button("Select all"); tAll.Click += (o, e) => { foreach (DataGridViewRow row in _g.Rows) { var m = row.Tag as GridMatch; if (m != null && !(Ws && m.Current)) _ticked.Add(m); } Fill(); };
+            var tNone = Theme.Button("Select none"); tNone.Click += (o, e) => { _ticked.Clear(); Fill(); };
             bar.Controls.AddRange(new Control[] { _possible, tLikely, tAll, tNone });
             top.Controls.Add(bar);
 
             _g = Dlg.Grid();
-            _g.AccessibleName = "Grids using the script";
+            _g.AccessibleName = "Blueprints using the script";
             _g.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "", Width = 34 });
             OrganizerForm.AddCol(_g, "bp", "Blueprint", 270);
             OrganizerForm.AddCol(_g, "pb", "Programmable block", 240);
@@ -359,18 +362,18 @@ namespace SEBlueprintOrganizer
 
             _count = Dlg.Note("", Theme.Txt, 600);
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            _ok = Theme.Button("Update ticked", true);
+            _ok = Theme.Button("Update selected", true);
             _ok.Click += (o, e) => Confirm();
             var close = Theme.Button("Close"); close.Click += (o, e) => DialogResult = DialogResult.Cancel;
             bottom.Controls.Add(_ok); bottom.Controls.Add(close);
             if (Ws)
             {
                 // v7: record / remove the link in the sidecar only (no bp.sbc write, no snapshot)
-                _mark = Theme.Button("Mark only, don't update");
-                new ToolTip().SetToolTip(_mark, "Record in each blueprint's sidecar (setest-bp.json) that the ticked PBs use this workshop script. Nothing in bp.sbc changes.");
+                _mark = Theme.Button("Record link only");
+                new ToolTip().SetToolTip(_mark, "Record in each blueprint's notes file (bpo-notes.json) that the selected PBs use this workshop script. Nothing in bp.sbc changes.");
                 _mark.Click += (o, e) => ConfirmLink(false);
-                _unlink = Theme.Button("Unlink ticked");
-                new ToolTip().SetToolTip(_unlink, "Remove the recorded link of the ticked PBs from the sidecar. Nothing in bp.sbc changes.");
+                _unlink = Theme.Button("Unlink selected");
+                new ToolTip().SetToolTip(_unlink, "Remove the recorded link of the selected PBs from the notes file. Nothing in bp.sbc changes.");
                 _unlink.Click += (o, e) => ConfirmLink(true);
                 bottom.Controls.Add(_unlink); bottom.Controls.Add(_mark);
             }
@@ -378,6 +381,16 @@ namespace SEBlueprintOrganizer
             CancelButton = close;
             Controls.Add(_g); Controls.Add(bottom); Controls.Add(top);
             Fill();
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (keyData == Keys.Back && OrganizerForm.BackKeyApplies(keyData, OrganizerForm.FocusedControl(this)) && !_g.IsCurrentCellInEditMode)
+            {
+                DialogResult = DialogResult.Cancel;
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);   // Esc closes through CancelButton
         }
 
         string State(GridMatch m)
@@ -412,8 +425,8 @@ namespace SEBlueprintOrganizer
         {
             var t = _ticked.ToList();
             var bps = t.Select(m => m.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
-            _count.Text = R.Summary + "\n" + t.Count + " PB(s) ticked in " + bps + " blueprint(s)";
-            _ok.Text = t.Count == 0 ? "Update ticked" : "Update " + t.Count + " PB(s) in " + bps + " blueprint(s)…";
+            _count.Text = R.Summary + "\n" + Plural.N(t.Count, "PB") + " selected in " + Plural.N(bps, "blueprint");
+            _ok.Text = t.Count == 0 ? "Update selected" : "Update " + Plural.N(t.Count, "PB") + " in " + Plural.N(bps, "blueprint") + "…";
             _ok.Enabled = t.Count > 0;
             if (_mark != null)
             {
@@ -431,18 +444,18 @@ namespace SEBlueprintOrganizer
             if (other.Count > 0)
             {
                 var lines = other.Take(12).Select(m => "• " + (m.E.RelPath ?? m.E.Name) + "  #" + m.Pb + " '" + m.PbName + "' carries " + string.Join(", ", m.OtherTags) + " -> '" + "(default name) " + R.Script.PbTag + "'");
-                var msg = other.Count + " ticked PB(s) carry another project's tag. Replace it with " + R.Script.PbTag + "?\n\n" + string.Join("\n", lines) + (other.Count > 12 ? "\n… +" + (other.Count - 12) + " more" : "") + "\n\nNo = leave those PBs out.";
+                var msg = Plural.N(other.Count, "selected PB") + " carry another project's tag. Replace it with " + R.Script.PbTag + "?\n\n" + string.Join("\n", lines) + (other.Count > 12 ? "\n… +" + (other.Count - 12) + " more" : "") + "\n\nNo = leave those PBs out.";
                 var a = MessageBox.Show(this, msg, "Replace tags?", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
                 if (a == DialogResult.Cancel) return;
                 if (a == DialogResult.No) { t = t.Except(other).ToList(); bps = t.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList(); if (t.Count == 0) return; }
                 else ReplaceTags = true;
             }
             var list = string.Join("\n", bps.Take(14).Select(g => "• " + (g.First().E.RelPath ?? g.First().E.Name) + ": " + string.Join(", ", g.Select(m => "#" + m.Pb))));
-            var what = Ws ? "write " + R.Script.Title + " (Script.cs) into " + t.Count + " PB(s) and record the link in each blueprint's sidecar"
-                          : "tag " + t.Count(m => !m.Tagged) + " PB(s) with " + R.Script.PbTag + " and push the current " + R.Script.Code + " build to " + t.Count + " PB(s) (missing Custom Data defaults filled from recipe.json when there is one)";
-            var text = "Update " + bps.Count + " blueprint(s): " + what + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
+            var what = Ws ? "write " + R.Script.Title + " (Script.cs) into " + Plural.N(t.Count, "PB") + " and record the link in each blueprint's notes file"
+                          : "tag " + Plural.N(t.Count(m => !m.Tagged), "PB") + " with " + R.Script.PbTag + " and push the current " + R.Script.Code + " build to " + Plural.N(t.Count, "PB") + " (missing Custom Data defaults filled from recipe.json when there is one)";
+            var text = "Update " + Plural.N(bps.Count, "blueprint") + ": " + what + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
                        "\n\nEach blueprint gets one snapshot in .history before it is written, is checked afterwards and restored if the check fails.";
-            if (MessageBox.Show(this, text, "Update ticked", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (MessageBox.Show(this, text, "Update selected", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             Picks = t;
             DialogResult = DialogResult.OK;
         }
@@ -454,10 +467,10 @@ namespace SEBlueprintOrganizer
             if (t.Count == 0) return;
             var bps = t.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
             var list = string.Join("\n", bps.Take(14).Select(g => "• " + (g.First().E.RelPath ?? g.First().E.Name) + ": " + string.Join(", ", g.Select(m => "#" + m.Pb))));
-            var text = (unlink ? "Remove the recorded link to " : "Record in the sidecar that these PBs use ") + R.Script.Title + " (workshop " + R.Script.Workshop.Id + ")" + (unlink ? " from " : ": ") +
-                       t.Count + " PB(s) in " + bps.Count + " blueprint(s).\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
-                       "\n\nOnly setest-bp.json changes; bp.sbc, PB names and Custom Data stay as they are (no snapshot needed).";
-            if (MessageBox.Show(this, text, unlink ? "Unlink ticked" : "Mark only, don't update", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            var text = (unlink ? "Remove the recorded link to " : "Record in the notes file that these PBs use ") + R.Script.Title + " (workshop " + R.Script.Workshop.Id + ")" + (unlink ? " from " : ": ") +
+                       Plural.N(t.Count, "PB") + " in " + Plural.N(bps.Count, "blueprint") + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
+                       "\n\nOnly bpo-notes.json changes; bp.sbc, PB names and Custom Data stay as they are (no snapshot needed).";
+            if (MessageBox.Show(this, text, unlink ? "Unlink selected" : "Record link only", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             Picks = t;
             DialogResult = unlink ? DialogResult.No : DialogResult.Yes;
         }

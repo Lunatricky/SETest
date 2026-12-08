@@ -10,7 +10,7 @@ using SEBlueprintOrganizer.Core;
 namespace SEBlueprintOrganizer
 {
     /// <summary>The window from the HTML mock: scripts on the left, Push / Check / Unit / History tabs, log at the bottom.</summary>
-    partial class MainForm : Form
+    partial class MainForm : QuietForm
     {
         readonly AppSettings S;
         readonly Pusher P;
@@ -24,7 +24,7 @@ namespace SEBlueprintOrganizer
         Button _btnPushAll, _btnOther, _btnRefresh;
         CheckBox _chkCd, _chkWipe;
         Button _btnAdd, _btnClose, _btnSetup, _btnSidecar;
-        DataGridView _grid, _ggrid;
+        DataGridView _grid;
         LinkLabel _missingLink;
         ContextMenuStrip _rowMenu;
         TextBox _log;
@@ -33,13 +33,12 @@ namespace SEBlueprintOrganizer
         Action<string, string> _logHandler;
 
         Project Current { get { return _scripts.SelectedItem as Project; } }
-        GroupDef CurrentGroup { get { return _scripts.SelectedItem as GroupDef; } }
         class SideHeader { public string Text; public override string ToString() { return Text; } }
 
         public MainForm(AppSettings s)
         {
             S = s; P = new Pusher(s);
-            Text = "SE Blueprint Organizer - legacy push / watcher window";
+            Text = "SE Blueprint Organizer - push and watch window";
             ClientSize = new Size(1180, 760);
             MinimumSize = new Size(900, 560);
             StartPosition = FormStartPosition.CenterScreen;
@@ -59,10 +58,10 @@ namespace SEBlueprintOrganizer
             Log.Line += _logHandler;
             Load += (o, e) =>
             {
-                _index = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir);
+                _index = BlueprintIndex.LoadCache(AppPaths.IndexPath, P.BlueprintsDir);
                 _index.Done += st => { try { BeginInvoke((Action)(() => { if (!IsDisposed) { UpdateMissingLink(); RefreshPush(); } })); } catch { } };
                 _index.RefreshAsync();
-                Log.Info("Legacy push / watcher window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath);
+                Log.Info("Push and watch window opened. settings: " + Program.SettingsPath + "  log: " + Log.FilePath);
                 RefreshAll();
                 if (S.WatcherOnWithWindow) _watch.Checked = true;
                 // no purge any more: old _setest-backup files are kept; snapshots in Blueprints\.history follow the per-family retention
@@ -129,10 +128,10 @@ namespace SEBlueprintOrganizer
             };
             var btns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 74, Padding = new Padding(10, 6, 0, 0), WrapContents = true };
             _btnAdd = Theme.Button("Add project…");
-            _btnClose = Theme.Button("Close project");
+            _btnClose = Theme.Button("Remove from list");
             foreach (var b in new[] { _btnAdd, _btnClose }) b.Margin = new Padding(0, 0, 6, 6);
             var tip0 = new ToolTip();
-            tip0.SetToolTip(_btnAdd, "Open an MDK project folder. If it has no setest.json you can create one.");
+            tip0.SetToolTip(_btnAdd, "Open an MDK project folder. If it has no blueprint-organizer.json you can create one.");
             tip0.SetToolTip(_btnClose, "Remove the selected project from this list. Nothing is deleted.");
             _btnAdd.Click += (o, e) => AddProject();
             _btnClose.Click += (o, e) => CloseProject();
@@ -152,17 +151,6 @@ namespace SEBlueprintOrganizer
             {
                 using (var bg = new SolidBrush(Theme.Side)) g.FillRectangle(bg, e.Bounds);
                 TextRenderer.DrawText(g, hdr.Text, new Font("Segoe UI", 8f), new Point(e.Bounds.X + 14, e.Bounds.Y + 9), Theme.Dim);
-                return;
-            }
-            var grp = item as GroupDef;
-            if (grp != null)
-            {
-                using (var bg = new SolidBrush(sel ? Theme.Sel : Theme.Side)) g.FillRectangle(bg, e.Bounds);
-                if (sel) using (var acc = new SolidBrush(Theme.Acc)) g.FillRectangle(acc, e.Bounds.X, e.Bounds.Y, 3, e.Bounds.Height);
-                TextRenderer.DrawText(g, grp.CodeU + " · " + grp.DisplayName, Theme.Ui, new Point(e.Bounds.X + 14, e.Bounds.Y + 7), Theme.Txt);
-                var missing = new List<string>(); S.Members(grp, missing);
-                using (var dot = new SolidBrush(missing.Count == 0 ? Theme.Dim : Theme.Warn)) g.FillEllipse(dot, e.Bounds.Right - 22, e.Bounds.Y + 11, 8, 8);
-                TextRenderer.DrawText(g, string.Join(" · ", grp.Members) + (missing.Count > 0 ? "  (" + string.Join(", ", missing) + " not open)" : ""), Theme.Mono, new Point(e.Bounds.X + 14, e.Bounds.Y + 26), missing.Count == 0 ? Theme.Dim : Theme.Warn);
                 return;
             }
             var d = (Project)item;
@@ -257,7 +245,7 @@ namespace SEBlueprintOrganizer
             var row2 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 36, WrapContents = false, Padding = new Padding(0, 4, 0, 0) };
             _btnPushAll = Theme.Button("Push to all blueprints", true);
             _btnPushAll.Click += (o, e) => PushInteractive(null);
-            _chkCd = new CheckBox { Text = "Clear this script's Custom Data (from setest.json)", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 6, 18, 0) };
+            _chkCd = new CheckBox { Text = "Clear this script's Custom Data (from blueprint-organizer.json)", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 6, 18, 0) };
             _chkCd.CheckedChanged += (o, e) => SyncWatcherCd();
             _chkWipe = new CheckBox { Text = "Wipe ALL Custom Data (every block, every script)", AutoSize = true, ForeColor = Theme.Warn, Margin = new Padding(0, 6, 10, 0) };
             _chkWipe.CheckedChanged += (o, e) => { if (_chkWipe.Checked) _chkCd.Checked = true; };
@@ -273,15 +261,15 @@ namespace SEBlueprintOrganizer
             _btnRefresh = Theme.Button("Refresh");
             _btnRefresh.Click += (o, e) => RefreshAll();
             _btnSetup = Theme.Button("Check setup…");
-            tip.SetToolTip(_btnSetup, "Compare the selected blueprint with the recipe (recipe.json next to setest.json): blocks, groups, PB tags, Custom Data. Apply setup writes tags, the scripts' own Custom Data sections and the sidecar.");
+            tip.SetToolTip(_btnSetup, "Compare the selected blueprint with the recipe (recipe.json next to blueprint-organizer.json): blocks, groups, PB tags, Custom Data. Apply setup writes tags, the scripts' own Custom Data sections and the notes file.");
             _btnSetup.Click += (o, e) => OpenSetup(SelectedDir());
-            _btnSidecar = Theme.Button("Edit sidecar…");
-            tip.SetToolTip(_btnSidecar, "Edit setest-bp.json of the selected blueprint: family, version, canonical, scripts, tags, notes, tested.");
+            _btnSidecar = Theme.Button("Edit notes…");
+            tip.SetToolTip(_btnSidecar, "Edit bpo-notes.json of the selected blueprint: family, version, canonical, scripts, tags, notes, tested.");
             _btnSidecar.Click += (o, e) => EditSidecar(SelectedDir());
             row2.Controls.AddRange(new Control[] { _btnPushAll, _btnSetup, _btnSidecar, _btnOther, _btnRefresh, chkBackup, chkB5 });
             var row3 = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false };
             row3.Controls.AddRange(new Control[] { _chkCd, _chkWipe });
-            tip.SetToolTip(_chkCd, "Removes only the INI sections listed in this script's setest.json, from every block. Other scripts' sections stay untouched.\nIf the manifest says the script owns its whole PB Custom Data, the target block is emptied instead.");
+            tip.SetToolTip(_chkCd, "Removes only the INI sections listed in this script's blueprint-organizer.json, from every block. Other scripts' sections stay untouched.\nIf the manifest says the script owns its whole PB Custom Data, the target block is emptied instead.");
             tip.SetToolTip(_chkWipe, "Empties the Custom Data of EVERY block in the blueprint, including other scripts' settings. Applies to the next push only; the watcher never does this.");
             card.Controls.Add(row3); card.Controls.Add(row2); card.Controls.Add(row1);
 
@@ -293,7 +281,7 @@ namespace SEBlueprintOrganizer
             _grid.Columns.Add("grid", "Grid / location");
             _grid.Columns.Add("script", "Script in block");
             _grid.Columns.Add("cd", "Custom Data");
-            _grid.Columns.Add("sc", "Sidecar");
+            _grid.Columns.Add("sc", "Notes file");
             _grid.Columns.Add("time", "Last saved");
             var btnCol = new DataGridViewButtonColumn { Name = "act", HeaderText = "", FlatStyle = FlatStyle.Flat };
             btnCol.DefaultCellStyle.BackColor = Theme.Btn; btnCol.DefaultCellStyle.ForeColor = Theme.Txt;
@@ -308,20 +296,10 @@ namespace SEBlueprintOrganizer
                 PushInteractive((string)_grid.Rows[e.RowIndex].Tag);
             };
 
-            // group view: one column per member, filled in RefreshGroup
-            _ggrid = new DataGridView { Dock = DockStyle.Fill, Visible = false };
-            Theme.StyleGrid(_ggrid);
-            GridSort.Enable(_ggrid);
-            _ggrid.CellContentClick += (o, e) =>
-            {
-                if (e.RowIndex < 0 || _ggrid.Columns[e.ColumnIndex].Name != "act" || !(_ggrid.Rows[e.RowIndex].Tag is string)) return;
-                PushGroupInteractive((string)_ggrid.Rows[e.RowIndex].Tag);
-            };
-
             _rowMenu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Txt, ShowImageMargin = false };
             _rowMenu.Items.Add("Check / apply setup…").Click += (o, e) => OpenSetup(SelectedDir());
-            _rowMenu.Items.Add("Edit sidecar…").Click += (o, e) => EditSidecar(SelectedDir());
-            var restoreItem = _rowMenu.Items.Add("Restore missing sidecar");
+            _rowMenu.Items.Add("Edit notes…").Click += (o, e) => EditSidecar(SelectedDir());
+            var restoreItem = _rowMenu.Items.Add("Restore missing notes file");
             restoreItem.Click += (o, e) => RestoreSidecar(SelectedDir());
             _rowMenu.Items.Add("Open folder").Click += (o, e) => { var d = SelectedDir(); if (d != null) try { System.Diagnostics.Process.Start("explorer.exe", "\"" + d + "\""); } catch { } };
             _rowMenu.Opening += (o, e) =>
@@ -331,7 +309,7 @@ namespace SEBlueprintOrganizer
                 var en = _index == null ? null : _index.Find(d);
                 restoreItem.Enabled = en != null && en.SidecarMissing && !Sidecar.Exists(d);
             };
-            foreach (var gview in new[] { _grid, _ggrid })
+            foreach (var gview in new[] { _grid })
             {
                 var gv = gview;
                 gv.ContextMenuStrip = _rowMenu;
@@ -340,7 +318,7 @@ namespace SEBlueprintOrganizer
 
             _note = new Label { Dock = DockStyle.Bottom, Height = 40, ForeColor = Theme.Dim, Padding = new Padding(0, 8, 0, 0) };
             var gap = new Panel { Dock = DockStyle.Top, Height = 12 };
-            page.Controls.Add(_grid); page.Controls.Add(_ggrid); page.Controls.Add(gap); page.Controls.Add(card); page.Controls.Add(_note);
+            page.Controls.Add(_grid); page.Controls.Add(gap); page.Controls.Add(card); page.Controls.Add(_note);
             return page;
         }
 
@@ -369,10 +347,9 @@ namespace SEBlueprintOrganizer
 
         void RefreshPush()
         {
-            if (CurrentGroup != null) { RefreshGroup(); return; }
             var d = Current;
-            _grid.Visible = true; _ggrid.Visible = false;
-            _chkCd.Text = "Clear this script's Custom Data (from setest.json)";
+            _grid.Visible = true;
+            _chkCd.Text = "Clear this script's Custom Data (from blueprint-organizer.json)";
             if (d == null) return;
             GitState gs;
             lock (_git) _git.TryGetValue(d.Code, out gs);
@@ -419,7 +396,7 @@ namespace SEBlueprintOrganizer
                 var scText = SidecarText(dir, d.Code, out scColor);
                 if (tagged.Count == 0)
                 {
-                    int i = _grid.Rows.Add(bp.Name, "no " + d.PbTag + " block", bp.Pbs.Count + " PB(s)", "", "", scText, timeText, "Pick & push");
+                    int i = _grid.Rows.Add(bp.Name, "no " + d.PbTag + " block", Plural.N(bp.Pbs.Count, "PB"), "", "", scText, timeText, "Pick & push");
                     _grid.Rows[i].Tag = dir;
                     _grid.Rows[i].Cells["block"].Style.ForeColor = Theme.Warn;
                     _grid.Rows[i].Cells["sc"].Style.ForeColor = scColor;
@@ -453,7 +430,7 @@ namespace SEBlueprintOrganizer
         void ReloadList(object select = null)
         {
             var sel = select ?? _scripts.SelectedItem;
-            var code = sel is Project ? ((Project)sel).Code : sel is GroupDef ? ((GroupDef)sel).CodeU : null;
+            var code = sel is Project ? ((Project)sel).Code : null;
             _scripts.Items.Clear();
             _scripts.Items.Add(new SideHeader { Text = "PROJECTS" });
             foreach (var d in S.Projects) _scripts.Items.Add(d);
@@ -463,7 +440,7 @@ namespace SEBlueprintOrganizer
                 var it = _scripts.Items[i];
                 if (it is SideHeader) continue;
                 if (idx < 0) idx = i;
-                var c = it is Project ? ((Project)it).Code : ((GroupDef)it).CodeU;
+                var c = ((Project)it).Code;
                 if (code != null && string.Equals(c, code, StringComparison.OrdinalIgnoreCase) && sel.GetType() == it.GetType()) { idx = i; break; }
             }
             if (idx >= 0) _scripts.SelectedIndex = idx;
@@ -490,7 +467,6 @@ namespace SEBlueprintOrganizer
 
         void PushInteractive(string dir)
         {
-            if (CurrentGroup != null) { PushGroupInteractive(dir); return; }
             var d = Current;
             if (d == null) return;
             if (dir == null && P.TestBlueprintDirs(d.Code).Count == 0)
@@ -499,7 +475,7 @@ namespace SEBlueprintOrganizer
                 return;
             }
             if (CdMode == CustomDataMode.WipeAll &&
-                MessageBox.Show(this, "This empties the Custom Data of EVERY block in the blueprint(s), including other scripts' settings and GPS libraries.\n\nTo remove only " + d.Code + "'s own sections, untick \"Wipe ALL\" and keep \"Clear this script's Custom Data\".\n\nWipe everything?", "Wipe ALL Custom Data?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                MessageBox.Show(this, "This empties the Custom Data of EVERY block in the blueprint, including other scripts' settings and GPS libraries.\n\nTo remove only " + d.Code + "'s own sections, unselect \"Wipe ALL\" and keep \"Clear this script's Custom Data\".\n\nWipe everything?", "Wipe ALL Custom Data?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                 return;
             var mode = CdMode;
             Cursor = Cursors.WaitCursor;
@@ -519,10 +495,9 @@ namespace SEBlueprintOrganizer
 
         void PushOther()
         {
-            var grp = CurrentGroup;
             var d = Current;
-            if (d == null && grp == null) return;
-            var code = d != null ? d.Code : grp.CodeU;
+            if (d == null) return;
+            var code = d.Code;
             using (var f = new BlueprintChooser(_index, S.Projects, P, code, S.TestPrefix))
             {
                 var dr = f.ShowDialog(this);
@@ -539,8 +514,7 @@ namespace SEBlueprintOrganizer
                 if (!name.StartsWith(S.TestPrefix, StringComparison.OrdinalIgnoreCase) &&
                     MessageBox.Show(this, "\"" + name + "\" is not a " + S.TestPrefix + " blueprint.\nPush " + code + " into it anyway? A backup is made first.", "Push to a regular blueprint?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
                     return;
-                if (grp != null) PushGroupInteractive(Path.Combine(P.BlueprintsDir, name));
-                else PushInteractive(Path.Combine(P.BlueprintsDir, name));
+                PushInteractive(Path.Combine(P.BlueprintsDir, name));
             }
         }
 
@@ -587,7 +561,7 @@ namespace SEBlueprintOrganizer
                     _watcher = new DeployWatcher(S, P) { CustomData = WatcherCd };
                     _watcher.Pushed += (code, res) => { try { BeginInvoke((Action)RefreshPush); } catch { } };
                     _watcher.Start();
-                    _watch.Text = "●  Watcher on" + (S.Groups.Count > 0 ? " · groups" : ""); _watch.ForeColor = Theme.Ok;
+                    _watch.Text = "●  Watcher on"; _watch.ForeColor = Theme.Ok;
                 }
                 catch (Exception ex)
                 {

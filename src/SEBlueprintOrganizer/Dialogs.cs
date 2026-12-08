@@ -10,7 +10,7 @@ namespace SEBlueprintOrganizer
 {
     /// <summary>Lists programmable blocks (name, grid, current script stamp) and returns the chosen ones.
     /// Extended multi-select: Shift for a range, Ctrl to toggle, Ctrl+A for all.</summary>
-    class PickerForm : Form
+    class PickerForm : QuietForm
     {
         readonly ListView _list;
         readonly List<PbInfo> _blocks;
@@ -75,7 +75,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>"Push to all N tagged blocks" / "Choose one" / Cancel.</summary>
-    class AllOrOneForm : Form
+    class AllOrOneForm : QuietForm
     {
         public bool All;
         public AllOrOneForm(string bpName, string tag, int n)
@@ -96,7 +96,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Any blueprint: sortable, filterable grid over the cached index (see BlueprintIndex).</summary>
-    partial class BlueprintChooser : Form
+    partial class BlueprintChooser : QuietForm
     {
         class Row
         {
@@ -120,7 +120,7 @@ namespace SEBlueprintOrganizer
                 {
                     if (E == null) return "";
                     var parts = new List<string>();
-                    if (E.SidecarMissing) parts.Add("SIDECAR MISSING");
+                    if (E.SidecarMissing) parts.Add("Notes file missing");
                     if (E.Tags.Count > 0) parts.Add(string.Join(", ", E.Tags));
                     if (!string.IsNullOrEmpty(E.Notes)) parts.Add(E.Notes.Replace("\r", " ").Replace("\n", " "));
                     if (!string.IsNullOrEmpty(E.Source)) parts.Add("from " + E.Source);
@@ -137,7 +137,7 @@ namespace SEBlueprintOrganizer
         /// <summary>Set after a successful Make test copy (destination folder). The owner then offers to tag and push.</summary>
         public string CopiedDir { get; private set; }
         public Project CopiedProject { get; private set; }
-        readonly TextBox _name;
+        readonly SearchBox _name;
         readonly DateTimePicker _cFrom, _cTo, _mFrom, _mTo;
         readonly NumericUpDown _sMin, _sMax;
         readonly CheckBox _hasPb, _hasTagged, _families, _multiOnly, _onlyKept;
@@ -167,7 +167,7 @@ namespace SEBlueprintOrganizer
             Func<DateTimePicker> dtp = () => new DateTimePicker { Format = DateTimePickerFormat.Short, ShowCheckBox = true, Checked = false, Width = 112, Margin = new Padding(0, 4, 6, 0) };
             Func<NumericUpDown> num = () => new NumericUpDown { Width = 66, Minimum = 0, Maximum = 100000, DecimalPlaces = 1, Increment = 1, Margin = new Padding(0, 4, 6, 0), BackColor = Theme.Panel, ForeColor = Theme.Txt, Value = 0 };
 
-            _name = new TextBox { Width = 220, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(0, 5, 14, 0) };
+            _name = new SearchBox("Search name", "Search blueprints") { Width = 220, Margin = new Padding(0, 5, 14, 0) };
             _hasPb = new CheckBox { Text = "Has PB", AutoSize = true, Margin = new Padding(0, 6, 12, 0) };
             _hasTagged = new CheckBox { Text = "Has tagged PB", AutoSize = true, Margin = new Padding(0, 6, 12, 0) };
             tip.SetToolTip(_hasTagged, "A programmable block whose name contains the tag of one of your open projects, such as [FS].");
@@ -179,18 +179,18 @@ namespace SEBlueprintOrganizer
             tip.SetToolTip(copyBtn, "Copy the selected blueprint to TEST-<code>-<setup>. The original is not changed. You can then tag programmable blocks and push.");
             copyBtn.Click += (s, e) => MakeTestCopy();
             _families = new CheckBox { Text = "Families", AutoSize = true, Margin = new Padding(0, 6, 12, 0), Checked = families };
-            tip.SetToolTip(_families, "Group versions of the same blueprint: by the family in setest-bp.json, else by name (Ship, Ship_2, Ship (3), Ship - Copy, Ship v2).");
+            tip.SetToolTip(_families, "Group versions of the same blueprint: by the family in bpo-notes.json, else by name (Ship, Ship_2, Ship (3), Ship - Copy, Ship v2).");
             row1.Controls.AddRange(new Control[] { lab("Name"), _name, _hasPb, _hasTagged, _families, reset, _refresh, copyBtn });
 
             _famBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 38, WrapContents = false, Padding = new Padding(8, 0, 0, 0), Visible = families };
             _multiOnly = new CheckBox { Text = "2+ versions only", AutoSize = true, Margin = new Padding(0, 6, 12, 0), Checked = true };
             _onlyKept = new CheckBox { Text = "Show only kept", AutoSize = true, Margin = new Padding(0, 6, 16, 0) };
-            tip.SetToolTip(_onlyKept, "Hide the versions Keep newest would delete (shows canonical, newest, and ones another sidecar names as its source).");
+            tip.SetToolTip(_onlyKept, "Hide the versions Keep newest would delete (shows canonical, newest, and ones another notes file names as its source).");
             var bNewest = Theme.Button("Keep newest"); var bCanon = Theme.Button("Keep selected as canonical"); var bOlder = Theme.Button("Delete older…");
-            var bSide = Theme.Button("Edit sidecar…"); var bRestore = Theme.Button("Restore sidecar");
+            var bSide = Theme.Button("Edit notes…"); var bRestore = Theme.Button("Restore notes file");
             foreach (var b in new[] { bNewest, bCanon, bOlder, bSide, bRestore }) b.Margin = new Padding(0, 2, 8, 0);
             tip.SetToolTip(bNewest, "Delete every version of the selected family except the newest and the canonical one. Asks first; each folder is snapshotted to Blueprints\\.history first (bpo deleted restore <name> puts it back).");
-            tip.SetToolTip(bCanon, "Mark the selected blueprint ★ canonical (written to its setest-bp.json; the others in the family lose the star). Then offers to delete the rest.");
+            tip.SetToolTip(bCanon, "Mark the selected blueprint ★ canonical (written to its bpo-notes.json; the others in the family lose the star). Then offers to delete the rest.");
             tip.SetToolTip(bOlder, "Delete versions of the selected family last changed before a date. Asks first; each folder is snapshotted to Blueprints\\.history first.");
             bNewest.Click += (s, e) => FamKeepNewest();
             bCanon.Click += (s, e) => FamCanonical();
@@ -275,8 +275,8 @@ namespace SEBlueprintOrganizer
             };
             var menu = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Txt, ShowImageMargin = false };
             menu.Items.Add("Make test copy…").Click += (s, e) => MakeTestCopy();
-            menu.Items.Add("Edit sidecar…").Click += (s, e) => FamEditSidecar();
-            menu.Items.Add("Restore missing sidecar").Click += (s, e) => FamRestoreSidecar();
+            menu.Items.Add("Edit notes…").Click += (s, e) => FamEditSidecar();
+            menu.Items.Add("Restore missing notes file").Click += (s, e) => FamRestoreSidecar();
             menu.Items.Add("Select / push").Click += (s, e) => { if (Selected != null) { DialogResult = DialogResult.OK; Close(); } };
             _grid.ContextMenuStrip = menu;
 
@@ -310,7 +310,7 @@ namespace SEBlueprintOrganizer
             if (src == null) { MessageBox.Show(this, "Select a blueprint in the list first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (_pusher == null || _projects == null || _projects.Count == 0)
             { MessageBox.Show(this, "Open a script project first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-            using (var d = new CopyTestForm(_projects, null, _preferredCode, src, _prefix))
+            using (var d = new CopyTestForm(_projects, _preferredCode, src, _prefix))
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 try
@@ -401,7 +401,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Creates a setest.json for a folder that has none, pre-filled from the csproj name and the detected deploy folder.</summary>
-    class NewProjectForm : Form
+    class NewProjectForm : QuietForm
     {
         readonly TextBox _code, _name, _tag, _deploy, _sections;
         readonly CheckBox _own;
@@ -416,27 +416,27 @@ namespace SEBlueprintOrganizer
             bool found;
             var g = Manifest.Guess(folder, s, out found);
             Theme.Dialog(this);
-            Text = "New script project"; ClientSize = new System.Drawing.Size(560, 470);
+            Text = "New script project"; ClientSize = new System.Drawing.Size(560, 490);
             var tip = new ToolTip();
             int y = 12;
             Func<string, string, TextBox> row = (label, val) =>
             {
-                Controls.Add(new Label { Text = label, Left = 14, Top = y + 4, Width = 130, ForeColor = Theme.Dim });
-                var t = new TextBox { Left = 150, Top = y, Width = 390, Text = val, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
-                Controls.Add(t); y += 32; return t;
+                Controls.Add(new Label { Text = label, Left = 14, Top = y + 4, Width = 190, Height = label.Length > 26 ? 34 : 20, ForeColor = Theme.Dim });
+                var t = new TextBox { Left = 214, Top = y, Width = 326, Text = val, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
+                Controls.Add(t); y += label.Length > 26 ? 40 : 32; return t;
             };
-            Controls.Add(new Label { Text = "No setest.json in " + folder + ". Fill this in and SE Blueprint Organizer writes it there (it does not commit anything).", Left = 14, Top = y, Width = 530, Height = 34, ForeColor = Theme.Txt });
+            Controls.Add(new Label { Text = "No blueprint-organizer.json in " + folder + ". Fill this in and SE Blueprint Organizer writes it there (it does not commit anything).", Left = 14, Top = y, Width = 530, Height = 34, ForeColor = Theme.Txt });
             y += 40;
             _name = row("Name", g.Name);
-            _code = row("Code (TEST-<code>-*)", g.Code);
+            _code = row("Project code (PB tag, build stamp, TEST-<code>)", g.Code);
             _tag = row("PB tag", g.PbTag);
             _deploy = row("Deploy folder", g.Deploy);
-            _hint = new Label { Left = 150, Top = y - 6, Width = 390, Height = 20, ForeColor = Theme.Dim, Font = new System.Drawing.Font("Segoe UI", 8f) };
+            _hint = new Label { Left = 214, Top = y - 6, Width = 326, Height = 20, ForeColor = Theme.Dim, Font = new System.Drawing.Font("Segoe UI", 8f) };
             Controls.Add(_hint); y += 22;
-            Controls.Add(new Label { Text = "Custom Data sections\nthe script owns\n(one per line, * allowed)", Left = 14, Top = y + 2, Width = 130, Height = 54, ForeColor = Theme.Dim });
-            _sections = new TextBox { Left = 150, Top = y, Width = 390, Height = 130, Multiline = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, AcceptsReturn = true };
+            Controls.Add(new Label { Text = "Custom Data sections\nthe script owns\n(one per line, * allowed)", Left = 14, Top = y + 2, Width = 190, Height = 54, ForeColor = Theme.Dim });
+            _sections = new TextBox { Left = 214, Top = y, Width = 326, Height = 130, Multiline = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Font = Theme.Mono, AcceptsReturn = true };
             Controls.Add(_sections); y += 138;
-            _own = new CheckBox { Text = "The script's PB Custom Data is entirely its own (not INI)", Left = 150, Top = y, Width = 390, ForeColor = Theme.Txt };
+            _own = new CheckBox { Text = "The script's PB Custom Data is entirely its own (not INI)", Left = 214, Top = y, AutoSize = true, ForeColor = Theme.Txt };
             tip.SetToolTip(_own, "Clearing then empties the target programmable block's Custom Data completely. Leave off if the script keeps INI sections.");
             Controls.Add(_own); y += 30;
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
@@ -477,17 +477,17 @@ namespace SEBlueprintOrganizer
 
 
     /// <summary>Asks for the script code and the setup name; the copy is named TEST-&lt;code&gt;-&lt;setup&gt;.</summary>
-    class CopyTestForm : Form
+    class CopyTestForm : QuietForm
     {
         readonly ComboBox _code;
         readonly TextBox _setup;
         readonly Label _preview, _hint;
         readonly Button _ok;
         readonly string _prefix;
-        public string Code { get { return _code.SelectedItem is Project p ? p.Code : _code.SelectedItem is GroupDef g ? g.CodeU : null; } }
+        public string Code { get { return _code.SelectedItem is Project p ? p.Code : null; } }
         public string Setup { get { return _setup.Text.Trim(); } }
 
-        public CopyTestForm(IList<Project> projects, IList<GroupDef> groups, string preferredCode, string sourceName, string prefix)
+        public CopyTestForm(IList<Project> projects, string preferredCode, string sourceName, string prefix)
         {
             _prefix = prefix ?? "TEST-";
             Theme.Dialog(this);
@@ -498,20 +498,18 @@ namespace SEBlueprintOrganizer
                 Left = 14, Top = 12, Width = 490, Height = 36, ForeColor = Theme.Dim,
             };
             Controls.Add(tip);
-            Controls.Add(new Label { Text = "Script / group", Left = 14, Top = 58, Width = 86, ForeColor = Theme.Dim });
+            Controls.Add(new Label { Text = "Script", Left = 14, Top = 58, Width = 86, ForeColor = Theme.Dim });
             _code = new ComboBox { Left = 100, Top = 54, Width = 400, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, FormattingEnabled = true };
             foreach (var p in projects) _code.Items.Add(p);
-            foreach (var g in groups ?? new List<GroupDef>()) _code.Items.Add(g);
             _code.Format += (s, e) =>
             {
                 var p = e.ListItem as Project; if (p != null) e.Value = p.Code + "  ·  " + p.Name;
-                var g = e.ListItem as GroupDef; if (g != null) e.Value = g.CodeU + "  ·  " + g.DisplayName + "  (group: " + string.Join(" + ", g.Members) + ")";
             };
             int pref = 0;
             for (int i = 0; i < _code.Items.Count; i++)
             {
                 var it = _code.Items[i];
-                var c = it is Project ? ((Project)it).Code : ((GroupDef)it).CodeU;
+                var c = ((Project)it).Code;
                 if (string.Equals(c, preferredCode, StringComparison.OrdinalIgnoreCase)) pref = i;
             }
             if (_code.Items.Count > 0) _code.SelectedIndex = pref;

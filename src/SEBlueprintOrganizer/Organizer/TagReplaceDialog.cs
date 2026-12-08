@@ -8,7 +8,7 @@ using SEBlueprintOrganizer.Core;
 namespace SEBlueprintOrganizer
 {
     /// <summary>Asks before a picked PB that carries another project's tag is renamed to the default name + the new tag.</summary>
-    class TagReplaceDialog : Form
+    class TagReplaceDialog : QuietForm
     {
         public TagReplaceDialog(string blueprint, Project p, List<TagConflict> conflicts)
         {

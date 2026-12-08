@@ -55,6 +55,7 @@ namespace SEBlueprintOrganizer
             g.ReadOnly = true; g.SelectionMode = DataGridViewSelectionMode.FullRowSelect; g.MultiSelect = false;
             g.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
             g.RowTemplate.Height = 30; g.ColumnHeadersHeight = 30;
+            Checks.Attach(g);
         }
 
         public static void Dialog(Form f)

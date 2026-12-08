@@ -30,7 +30,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   bpo snapshot <blueprint>      take a snapshot now
   bpo history [--family F]      snapshots in the store, newest first
   bpo restore <snapshot-id> [--to <folder>]
-  bpo move <blueprint> <folder> move under local (folder relative to local, """" = local); sidecar source paths follow
+  bpo move <blueprint> <folder> move under local (folder relative to local, """" = local); source paths follow
   bpo delete <blueprint>... --yes   snapshot, then delete (no guards)
   bpo pbs <blueprint>           programmable blocks with their #number, grid, script stamp and project tags
   bpo tag <blueprint> --code FS --pb #0[,#2] [--push] [--force] [--dry-run]
@@ -45,11 +45,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   bpo compare <blueprint> --snapshot <id>   compare a snapshot (A) with the blueprint as it is now (B)
   bpo thumb <blueprint> [--set picture.png]   show or replace thumb.png (snapshot first)
   bpo thumb <blueprint> --workshop-jpg [--out file.jpg]
-                                   Workshop preview: JPG under 2 MB from thumb.png (quality from 90 down, then smaller)
+                                   Preview JPG for publishing: under 2 MB from thumb.png (quality from 90 down, then smaller)
   bpo lib --no-thumb            blueprints without a thumb.png
-  bpo legacy                    what the legacy window left in _setest-backup (read only)
-  bpo legacy import [--yes]     import those backups into .history under their original names and dates
-                                   (only into free retention slots; _setest-backup itself is never changed)
 <blueprint> is a path relative to local (Ships/Nau), a full path, or a folder name that is unique.
 ";
 
@@ -75,10 +72,10 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 case "clean-projections": return CleanProjectionsCmd(p, a);
                 case "compare": return CompareCmd(p, a);
                 case "thumb": return ThumbCmd(p, a);
-                case "legacy": return LegacyCmd(p, a);
                 case "b5": return B5Cmd(p, a);
                 case "workshop": return WorkshopCmd(p, a);
-                case "find-grids": return FindGridsCmd(p, a);
+                case "find-grids":
+                    case "find-blueprints": return FindGridsCmd(p, a);
             }
             handled = false;
             return 0;
@@ -143,8 +140,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 if (a.Has("--dry-run")) return 0;
                 if (!a.Has("--yes"))
                 {
-                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to delete " + staleDirs.Count + " stale bp.sbcB5 file(s) (snapshot first)."); return 2; }
-                    Console.Write("Delete " + staleDirs.Count + " stale bp.sbcB5 file(s) (snapshot first)? [y/N] ");
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to delete " + Plural.N(staleDirs.Count, "stale bp.sbcB5 file") + " (snapshot first)."); return 2; }
+                    Console.Write("Delete " + Plural.N(staleDirs.Count, "stale bp.sbcB5 file") + " (snapshot first)? [y/N] ");
                     var ans = (Console.ReadLine() ?? "").Trim().ToLowerInvariant();
                     if (ans != "y" && ans != "yes") { Console.WriteLine("Cancelled."); return 0; }
                 }
@@ -166,7 +163,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
         {
             var idx = LibIndex(p, a);
             IEnumerable<BpEntry> rows = idx.Entries;
-            if (a.Get("--code") != null) rows = Library.WithCodes(rows, CommaList(a.Get("--code")), !a.Has("--any"), p.S);
+            if (a.Get("--code") != null) rows = Library.WithCodes(rows, CommaList(a.Get("--code")), !a.Has("--any"));
             if (a.Get("--folder") != null) { var f = a.Get("--folder").Replace('\\', '/').Trim('/'); rows = rows.Where(e => LibraryScan.FolderOf(e.RelPath).Equals(f, StringComparison.OrdinalIgnoreCase) || LibraryScan.FolderOf(e.RelPath).StartsWith(f + "/", StringComparison.OrdinalIgnoreCase)); }
             if (a.Get("--name") != null) rows = rows.Where(e => e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0);
             if (a.Has("--no-thumb")) rows = rows.Where(e => !e.HasThumb);
@@ -177,7 +174,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             Console.WriteLine("REL PATH".PadRight(44) + "FAMILY".PadRight(24) + "BLOCKS".PadLeft(8) + "  CODES".PadRight(16) + "HASH".PadRight(14) + (b5Only ? "B5" : ""));
             foreach (var e in list)
                 Console.WriteLine(Trunc(e.RelPath, 43).PadRight(44) + Trunc(e.Family ?? "", 23).PadRight(24) + e.Blocks.ToString().PadLeft(8) + ("  " + string.Join(",", e.Codes)).PadRight(16) + (e.GridHash == null ? "-" : e.GridHash.Substring(0, 12)).PadRight(14) + (e.Canonical ? "★ " : "") + (e.Error != null ? "ERROR " + e.Error + " " : "") + (b5Only ? B5Text(e.B5) : B5.ShortText(e.B5)));
-            Console.WriteLine(list.Count + " blueprint(s)");
+            Console.WriteLine(Plural.N(list.Count, "blueprint"));
             int miss = idx.Entries.Count(e => e.B5 == B5State.Missing), stale = idx.Entries.Count(e => e.B5 == B5State.Stale);
             if (b5Only || miss + stale > 0)
                 Console.WriteLine("bp.sbcB5: " + miss + " missing (the game writes it when it loads the blueprint), " + stale + " older than bp.sbc (the game can load the old content; 'bpo b5 delete-stale' removes it after a snapshot)");
@@ -195,7 +192,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             if (withCodes != null && withCodes.Count > 0)
             {
                 var ex = (a.Get("--exclude") ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
-                foreach (var e in Library.WithCodes(idx.Entries, withCodes, matchAll, p.S))
+                foreach (var e in Library.WithCodes(idx.Entries, withCodes, matchAll))
                     if (!ex.Any(x => string.Equals(x, e.Name, StringComparison.OrdinalIgnoreCase) || LibraryScan.SameRel(x, e.RelPath))) dirs.Add(e.Path);
                 if (dirs.Count == 0) { Console.Error.WriteLine("No blueprint carries " + (withCodes.Count > 1 ? (matchAll ? "all of " : "any of ") : "") + string.Join(", ", withCodes)); return 3; }
             }
@@ -244,7 +241,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 foreach (var m in g.Members)
                     Console.WriteLine("   " + (m.Baseline ? "keep  " : "      ") + Trunc(m.E.RelPath, 50).PadRight(52) + m.E.Blocks.ToString().PadLeft(8) + " blocks" + (g.Exact || m.Baseline ? "" : "  " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%") + "  " + m.Why);
             }
-            Console.WriteLine(groups.Count(g => g.Exact) + " exact group(s), " + groups.Count(g => !g.Exact) + " near group(s)");
+            Console.WriteLine(Plural.N(groups.Count(g => g.Exact), "exact group") + ", " + Plural.N(groups.Count(g => !g.Exact), "near group"));
             return 0;
         }
 
@@ -266,7 +263,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var list = h.List(a.Get("--family"));
             foreach (var s in list)
                 Console.WriteLine("  " + s.CreatedLocal.ToString("yyyy-MM-dd HH:mm:ss") + "  " + s.Id.PadRight(56) + " " + BlueprintIndex.FormatBytes(s.PackedBytes).PadLeft(9) + "  " + s.Trigger + "  [" + s.RelPath + "]");
-            Console.WriteLine(list.Count + " snapshot(s)");
+            Console.WriteLine(Plural.N(list.Count, "snapshot"));
             return 0;
         }
 
@@ -288,7 +285,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var dir = FindBp(p, idx, a.Pos[0]);
             int n;
             var dest = LibraryOps.Move(p.BlueprintsDir, dir, a.Pos[1], out n);
-            Console.WriteLine("Moved to " + LibraryScan.RelPath(p.BlueprintsDir, dest) + (n > 0 ? " (" + n + " sidecar source path(s) updated)" : ""));
+            Console.WriteLine("Moved to " + LibraryScan.RelPath(p.BlueprintsDir, dest) + (n > 0 ? " (" + Plural.N(n, "source path") + " updated)" : ""));
             return 0;
         }
 

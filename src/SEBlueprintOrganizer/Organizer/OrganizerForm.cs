@@ -11,8 +11,8 @@ using SEBlueprintOrganizer.Core;
 namespace SEBlueprintOrganizer
 {
     /// <summary>SE Blueprint Organizer main window: Library (scripts, folders, families, script view with bulk update),
-    /// blueprint details, Duplicates, History and a Workshop stub. The legacy push / watcher window is under Tools.</summary>
-    partial class OrganizerForm : Form
+    /// blueprint details, Duplicates, History and Publish. The push and watch window is under Tools.</summary>
+    partial class OrganizerForm : QuietForm
     {
         public const string AppTitle = "SE Blueprint Organizer";
 
@@ -31,7 +31,7 @@ namespace SEBlueprintOrganizer
         // view state
         // one script filter or one folder (picking a folder clears the script, picking a script shows all folders)
         readonly LibraryView _view = new LibraryView();
-        string _code { get { return _view.Code; } }       // first ticked script, null = no script filter
+        string _code { get { return _view.Code; } }       // first selected script, null = no script filter
         /// <summary>The ticked scripts, or null when none are ticked.</summary>
         List<string> CodeFilter() { return _view.Codes.Count == 0 ? null : _view.Codes.ToList(); }
         string _folder { get { return _view.Folder; } }   // null = everything, "" = only directly in local
@@ -46,14 +46,14 @@ namespace SEBlueprintOrganizer
         FlowLayoutPanel _tabs;
         readonly Dictionary<string, Button> _tabButtons = new Dictionary<string, Button>();
         string _tab = "lib";
-        TextBox _searchBox;
+        SearchBox _searchBox;
         ToolStripStatusLabel _status, _statusRight;
 
         // library
         ListBox _scripts;
         TreeView _folders;
         Button _btnAddProject, _btnCloseProject, _btnClearScripts;
-        CheckBox _subfolders, _b5Only;
+        CheckBox _b5Only;
         bool _b5Filter;
         RadioButton _matchAll, _matchAny;
         Label _scriptsHint;
@@ -78,7 +78,7 @@ namespace SEBlueprintOrganizer
             BuildDetail();
             BuildDuplicates();
             BuildHistory();
-            BuildWorkshop();
+            BuildPublish();
             ShowTab("lib");
 
             Load += (o, e) => Start();
@@ -102,7 +102,7 @@ namespace SEBlueprintOrganizer
             LoadWorkshop();
             try
             {
-                Idx = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir);
+                Idx = BlueprintIndex.LoadCache(AppPaths.IndexPath, P.BlueprintsDir);
                 Idx.Done += st => { try { BeginInvoke((Action)(() => { if (!IsDisposed) LoadDone(st); })); } catch { } };
                 Idx.Failed += ex => { try { BeginInvoke((Action)(() => { if (!IsDisposed) LoadFailed(ex); })); } catch { } };
                 Reload();
@@ -170,7 +170,7 @@ namespace SEBlueprintOrganizer
             var el = DateTime.Now - Idx.ProgressStarted;
             string text;
             if (tot == 0) text = "Scanning folders under " + P.BlueprintsDir + "…  " + Clock(el);
-            else if (Idx.ProgressPhase == "Reading sidecars") text = "Reading sidecars of " + tot + " blueprints…  " + Clock(el);
+            else if (Idx.ProgressPhase == "Reading notes files") text = "Reading notes files of " + tot + " blueprints…  " + Clock(el);
             else
             {
                 text = "Loading library: " + done.ToString("N0") + " of " + tot.ToString("N0") + " blueprints" + (Idx.ProgressReused > 0 ? " (" + Idx.ProgressReused.ToString("N0") + " from cache)" : "") + "  ·  " + Clock(el) +
@@ -193,7 +193,7 @@ namespace SEBlueprintOrganizer
             var msg = "Library indexed: " + st;
             SetStatus(msg);
             if (st.Total == 0) ShowBanner("No blueprints found under " + P.BlueprintsDir + " (a blueprint is a folder with a bp.sbc).", Theme.Warn, -1, true);
-            else if (st.Errors > 0) ShowBanner(st.Errors + " blueprint(s) could not be read; they are listed with ERROR in the Status column.  " + st, Theme.Warn, -1, false);
+            else if (st.Errors > 0) ShowBanner(Plural.N(st.Errors, "blueprint") + " could not be read; they are listed with ERROR in the Status column.  " + st, Theme.Warn, -1, false);
             else _banner.Visible = false;
         }
 
@@ -257,10 +257,9 @@ namespace SEBlueprintOrganizer
             file.DropDownItems.Add(new ToolStripSeparator());
             file.DropDownItems.Add(Item("Exit", Close));
             var tools = new ToolStripMenuItem("Tools") { ForeColor = Theme.Txt };
-            tools.DropDownItems.Add(Item("Legacy push / watcher window…", () => new MainForm(S).Show()));
-            tools.DropDownItems.Add(Item("Import legacy _setest-backup into .history…", ImportLegacy));
+            tools.DropDownItems.Add(Item("Push and watch window…", () => new MainForm(S).Show()));
             tools.DropDownItems.Add(Item("Open settings.json", () => { try { Process.Start("notepad.exe", "\"" + Program.SettingsPath + "\""); } catch (Exception ex) { Error(ex); } }));
-            tools.DropDownItems.Add(Item("Open log", () => { try { Process.Start("notepad.exe", "\"" + Path.Combine(Program.ExeDir, "setest.log") + "\""); } catch (Exception ex) { Error(ex); } }));
+            tools.DropDownItems.Add(Item("Open log (bpo.log)", () => { try { Process.Start("notepad.exe", "\"" + AppPaths.LogPath + "\""); } catch (Exception ex) { Error(ex); } }));
             var help = new ToolStripMenuItem("Help") { ForeColor = Theme.Txt };
             help.DropDownItems.Add(Item("About", () => MessageBox.Show(this,
                 AppTitle + "\nBuild " + GitInfo() + "\n\nLibrary: " + P.BlueprintsDir + "\nSnapshots: " + (H == null ? "" : H.Root + " (" + H.FormatText + ", keep " + H.KeepPerFamily + " per family)") +
@@ -269,7 +268,7 @@ namespace SEBlueprintOrganizer
 
             var top = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Side, Padding = new Padding(10, 8, 10, 6) };
             _tabs = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Side };
-            foreach (var t in new[] { "lib|Library", "dup|Duplicates", "hist|History", "work|Workshop" })
+            foreach (var t in new[] { "lib|Library", "dup|Duplicates", "hist|History", "work|Publish" })
             {
                 var parts = t.Split('|');
                 var key = parts[0];
@@ -279,8 +278,7 @@ namespace SEBlueprintOrganizer
                 _tabButtons[key] = b;
                 _tabs.Controls.Add(b);
             }
-            _searchBox = new TextBox { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle };
-            SetCue(_searchBox, "Search name, family, tag, code, folder");
+            _searchBox = new SearchBox("Search name, family, tag, code, folder", "Search blueprints") { Dock = DockStyle.Right, Width = 300 };
             var searchTimer = new Timer { Interval = 250 };
             searchTimer.Tick += (o, e) => { searchTimer.Stop(); _search = _searchBox.Text.Trim(); if (_tab != "lib") ShowTab("lib"); RebuildGrid(); };
             _searchBox.TextChanged += (o, e) => { searchTimer.Stop(); searchTimer.Start(); };
@@ -304,6 +302,7 @@ namespace SEBlueprintOrganizer
 
         [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
         static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, string l);
+        /// <summary>Grey hint text for an ordinary text box (search boxes use SearchBox, which has its own).</summary>
         internal static void SetCue(TextBox t, string cue)
         {
             t.HandleCreated += (o, e) => { try { SendMessage(t.Handle, 0x1501, (IntPtr)1, cue); } catch { } };
@@ -394,7 +393,7 @@ namespace SEBlueprintOrganizer
                 foreach (var m in g.Members)
                 {
                     if (m.Baseline) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = DupTicks.BaselineStatus(g); continue; }
-                    _dupStatus[m.E.Path] = g.Exact ? "EXACT DUPLICATE" : "NEAR " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%";
+                    _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%";
                 }
             _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
             _statusRight.Text = Entries.Count + " blueprints · " + Entries.Sum(e => e.Blocks).ToString("N0") + " blocks · " + (H == null ? "" : ".history " + H.FormatText);
@@ -437,27 +436,16 @@ namespace SEBlueprintOrganizer
             _folders.AfterSelect += (o, e) => { if (!_syncing) SelectFolderNode(e.Node); };
             // a click on the node that is already selected does not raise AfterSelect: still navigate (it may be hidden behind a script filter)
             _folders.NodeMouseClick += (o, e) => { if (!_syncing && e.Button == MouseButtons.Left && e.Node == _folders.SelectedNode && e.X >= e.Node.Bounds.Left) SelectFolderNode(e.Node); };
-            // subfolders toggle, off by default: off = only the top-level folders under local; on = nested subfolders too (saved in settings.json)
-            _subfolders = new CheckBox { Text = "Show subfolders", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Checked = S.ShowSubfolders, AccessibleName = "Show subfolders" };
-            new ToolTip().SetToolTip(_subfolders, "Off: only the top-level folders under local (each lists everything inside it). On: nested subfolders too. Saved in settings.json.");
-            _subfolders.CheckedChanged += (o, e) =>
-            {
-                if (_syncing) return;
-                S.ShowSubfolders = _subfolders.Checked;
-                try { S.Save(); } catch (Exception ex) { Log.Warn("Could not save settings.json: " + ex.Message); }
-                RebuildFolders();
-            };
             side.Controls.Add(_folders);
-            side.Controls.Add(_subfolders);
             side.Controls.Add(folderHint);
             side.Controls.Add(folderLabel);
 
             // right: scripts (projects) - tick one or more to filter, bulk update, add and close project
             var right = new Panel { Dock = DockStyle.Right, Width = 270, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
-            var scriptsLabel = new Label { Text = "SCRIPTS  (tick projects to filter)", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
+            var scriptsLabel = new Label { Text = "Select scripts to filter blueprints", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
             var matchBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false, BackColor = Theme.Side, Padding = new Padding(0, 2, 0, 0) };
-            _matchAll = new RadioButton { Text = "All of them", AutoSize = true, Checked = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 6, 0), AccessibleName = "Match all ticked scripts" };
-            _matchAny = new RadioButton { Text = "Any", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 8, 0), AccessibleName = "Match any ticked script" };
+            _matchAll = new RadioButton { Text = "All of them", AutoSize = true, Checked = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 6, 0), AccessibleName = "Match all selected scripts" };
+            _matchAny = new RadioButton { Text = "Any", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 8, 0), AccessibleName = "Match any selected script" };
             _btnClearScripts = Theme.Button("Clear");
             _btnClearScripts.Margin = new Padding(0); _btnClearScripts.AutoSize = false; _btnClearScripts.Size = new Size(60, 28);
             _btnClearScripts.AccessibleName = "Clear script filter";
@@ -469,16 +457,33 @@ namespace SEBlueprintOrganizer
             _scripts.AccessibleName = "Scripts";
             _scripts.MeasureItem += (o, e) => { e.ItemHeight = ((SideItem)_scripts.Items[e.Index]).Header ? 26 : 42; };
             _scripts.DrawItem += DrawSideItem;
-            // a click on a script ticks or unticks it (the filter changes right away); the clicked row is also the one Close project acts on
+            // a click on a row only highlights it (the row is also the one Remove from list and Find blueprints act on);
+            // only the check box itself switches the script on or off as a filter
+            int boxDown = -1;
             _scripts.MouseDown += (o, e) =>
             {
+                boxDown = -1;
                 if (e.Button != MouseButtons.Left) return;
                 var i = _scripts.IndexFromPoint(e.Location);
                 if (i < 0) return;
                 var it = _scripts.Items[i] as SideItem;
                 if (it == null || it.Header) return;
                 _scripts.SelectedIndex = i;
-                if (it.Code != null && e.Clicks == 1) ToggleScript(it.Code);   // a workshop script is only highlighted (it has no tag to filter by)
+                if (e.Clicks == 1 && SideBoxHit(_scripts.GetItemRectangle(i)).Contains(e.Location)) boxDown = i;
+            };
+            _scripts.MouseUp += (o, e) =>
+            {
+                var i = boxDown; boxDown = -1;
+                if (e.Button != MouseButtons.Left || i < 0 || i >= _scripts.Items.Count) return;
+                if (_scripts.IndexFromPoint(e.Location) != i || !SideBoxHit(_scripts.GetItemRectangle(i)).Contains(e.Location)) return;
+                var it = _scripts.Items[i] as SideItem;
+                if (it == null || it.Header) return;
+                // the list is rebuilt by the change, so it runs after this mouse event has finished
+                BeginInvoke((Action)(() =>
+                {
+                    if (it.Code != null) ToggleScript(it.Code);
+                    else if (it.Ws != null) ToggleWorkshopScript(it.Ws.Id);   // a workshop script filters by the links in the notes files
+                }));
             };
             _scripts.MouseUp += (o, e) =>
             {
@@ -501,30 +506,31 @@ namespace SEBlueprintOrganizer
                 if (e.KeyCode != Keys.Space) return;
                 var it = _scripts.SelectedItem as SideItem;
                 if (it != null && it.Code != null) { ToggleScript(it.Code); e.Handled = true; }
+                else if (it != null && it.Ws != null) { ToggleWorkshopScript(it.Ws.Id); e.Handled = true; }
             };
             _scripts.SelectedIndexChanged += (o, e) => { if (!_syncing) UpdateCloseEnabled(); };
             var pbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 40, Padding = new Padding(0, 6, 0, 0), WrapContents = false, BackColor = Theme.Side };
             _btnAddProject = Theme.Button("Add project…");
-            _btnCloseProject = Theme.Button("Close project");
+            _btnCloseProject = Theme.Button("Remove from list");
             _btnAddProject.Margin = _btnCloseProject.Margin = new Padding(0, 0, 6, 0);
-            _btnAddProject.AccessibleName = "Add project"; _btnCloseProject.AccessibleName = "Close project";
+            _btnAddProject.AccessibleName = "Add project"; _btnCloseProject.AccessibleName = "Remove from list";
             var ptip = new ToolTip();
             ptip.SetToolTip(_btnAddProject, "Open an MDK project folder (the one with the .csproj). Saved in settings.json.");
             ptip.SetToolTip(_btnCloseProject, "Remove the highlighted script's project from this list. Nothing is deleted.");
-            ptip.SetToolTip(_btnClearScripts, "Untick every script and go back to browsing by folder.");
-            ptip.SetToolTip(_matchAll, "Show only blueprints that carry every ticked script.");
-            ptip.SetToolTip(_matchAny, "Show blueprints that carry at least one ticked script.");
+            ptip.SetToolTip(_btnClearScripts, "Unselect every script and go back to browsing by folder.");
+            ptip.SetToolTip(_matchAll, "Show only blueprints that carry every selected script.");
+            ptip.SetToolTip(_matchAny, "Show blueprints that carry at least one selected script.");
             _btnAddProject.Click += (o, e) => AddProject();
             _btnCloseProject.Click += (o, e) => CloseProject();
             pbtns.Controls.Add(_btnAddProject); pbtns.Controls.Add(_btnCloseProject);
             var fbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(0, 2, 0, 0), WrapContents = false, BackColor = Theme.Side };
-            _btnFindGrids = Theme.Button("Find grids using it…");
+            _btnFindGrids = Theme.Button("Find blueprints using it…");
             _btnFindGrids.Margin = new Padding(0);
-            _btnFindGrids.AccessibleName = "Find grids using the highlighted script";
+            _btnFindGrids.AccessibleName = "Find blueprints using the highlighted script";
             ptip.SetToolTip(_btnFindGrids, "Every PB in the library that runs the highlighted script, also untagged copies and older versions (matched by code), with the confidence. Then update all or some.");
             _btnFindGrids.Click += (o, e) => FindGrids(HighlightedScript());
             fbtns.Controls.Add(_btnFindGrids);
-            _scriptsHint = new Label { Dock = DockStyle.Bottom, Height = 46, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f), Text = "Tick projects to list the grids that carry them. Right-click or double-click a script to find the grids that run it." };
+            _scriptsHint = new Label { Dock = DockStyle.Bottom, Height = 58, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f), Text = "Select a script's check box to filter blueprints. A click on the row only highlights it. Right-click or double-click a script to find the blueprints that use it." };
             var filters = BuildScriptFilters();
             right.Controls.Add(_scripts);
             right.Controls.Add(matchBar);
@@ -541,21 +547,21 @@ namespace SEBlueprintOrganizer
             _libTitle = new Label { Text = "All blueprints", AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Location = new Point(0, 0) };
             _libSub = new Label { Text = "", AutoSize = true, ForeColor = Theme.Dim, Location = new Point(2, 28) };
             _scriptBar = new FlowLayoutPanel { Location = new Point(0, 50), AutoSize = true, WrapContents = false, BackColor = Theme.Bg };
-            _btnUpdateAll = Theme.Button("Update all ticked", true);
+            _btnUpdateAll = Theme.Button("Update all selected", true);
             _btnUpdateAll.Click += (o, e) => UpdateTicked();
-            var bTick = Theme.Button("Tick all"); bTick.Click += (o, e) => { _unticked.Clear(); RebuildGrid(); };
-            var bUntick = Theme.Button("Untick all"); bUntick.Click += (o, e) => { foreach (var x in VisibleEntries()) _unticked.Add(x.Path); RebuildGrid(); };
-            var bStatic = Theme.Button("Static test ticked"); bStatic.Click += (o, e) => StaticTicked();
-            _scriptBar.Controls.AddRange(new Control[] { _btnUpdateAll, bTick, bUntick, bStatic, Theme.Label("Each ticked grid gets its own snapshot, Custom Data merge and result.", Theme.Dim) });
+            var bTick = Theme.Button("Select all"); bTick.Click += (o, e) => { _unticked.Clear(); RebuildGrid(); };
+            var bUntick = Theme.Button("Select none"); bUntick.Click += (o, e) => { foreach (var x in VisibleEntries()) _unticked.Add(x.Path); RebuildGrid(); };
+            var bStatic = Theme.Button("Static test selected"); bStatic.Click += (o, e) => StaticTicked();
+            _scriptBar.Controls.AddRange(new Control[] { _btnUpdateAll, bTick, bUntick, bStatic, Theme.Label("Each selected blueprint gets its own snapshot, Custom Data merge and result.", Theme.Dim) });
             head.Controls.Add(_libTitle); head.Controls.Add(_libSub); head.Controls.Add(_scriptBar);
             var thumbs = new CheckBox { Text = "Thumbnails", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right, AccessibleName = "Thumbnails" };
             thumbs.Location = new Point(head.Width - 110, 4);
             thumbs.CheckedChanged += (o, e) => ToggleThumbs(thumbs.Checked);
             head.Controls.Add(thumbs);
             _thumbToggle = thumbs;
-            _b5Only = new CheckBox { Text = "Missing/old B5", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right, AccessibleName = "Missing or old bp.sbcB5 only" };
+            _b5Only = new CheckBox { Text = "Missing or outdated .sbcB5", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right, AccessibleName = "Missing or outdated .sbcB5 only" };
             _b5Only.Location = new Point(head.Width - 260, 4);
-            new ToolTip().SetToolTip(_b5Only, "Only blueprints without bp.sbcB5 (the game writes it when it loads them) or with a bp.sbcB5 older than bp.sbc (the game can load the old content).");
+            new ToolTip().SetToolTip(_b5Only, "bp.sbcB5 is the copy of bp.sbc that Space Engineers reads first for local blueprints. Shows only blueprints where it is missing (harmless: the game writes it the next time it loads the blueprint) or outdated, meaning older than bp.sbc (the game can then load the old content; delete it, with a snapshot first, and the game rebuilds it).");
             _b5Only.CheckedChanged += (o, e) => { _b5Filter = _b5Only.Checked; RebuildGrid(); };
             head.Controls.Add(_b5Only);
 
@@ -601,7 +607,7 @@ namespace SEBlueprintOrganizer
         {
             var f = node == null ? null : node.Tag as string;
             if (f == "*") f = null;
-            if (_folder == f && _view.Codes.Count == 0) return;
+            if (_folder == f && _view.TickedCount == 0) return;
             _view.SelectFolder(f);   // a folder click always clears the script filter
             _unticked.Clear();
             _scripts.Invalidate();
@@ -612,13 +618,21 @@ namespace SEBlueprintOrganizer
 
         void ToggleScript(string code) { _view.ToggleScript(code); ScriptFilterChanged(); }
 
-        void ClearScripts() { if (_view.Codes.Count == 0) return; _view.ClearScript(); ScriptFilterChanged(); }
+        string WorkshopTitle(string id)
+        {
+            var w = _ws == null ? null : _ws.Scripts.FirstOrDefault(x => string.Equals(x.Id, id, StringComparison.OrdinalIgnoreCase));
+            return w != null && !string.IsNullOrWhiteSpace(w.Title) ? w.Title : "workshop " + id;
+        }
+
+        void ToggleWorkshopScript(string id) { _view.ToggleWorkshop(id); ScriptFilterChanged(); }
+
+        void ClearScripts() { if (_view.TickedCount == 0) return; _view.ClearScript(); ScriptFilterChanged(); }
 
         void SetMatchAll(bool all)
         {
             if (_view.MatchAll == all) return;
             _view.MatchAll = all;
-            if (_view.Codes.Count > 1) ScriptFilterChanged(); else RebuildGrid();
+            if (_view.TickedCount > 1) ScriptFilterChanged(); else RebuildGrid();
         }
 
         /// <summary>The ticked scripts changed: refresh the list, the folder tree (a script filter lists all folders) and the grid.</summary>
@@ -636,7 +650,7 @@ namespace SEBlueprintOrganizer
         {
             var it = _scripts == null ? null : _scripts.SelectedItem as SideItem;
             if (_btnCloseProject != null) _btnCloseProject.Enabled = it != null && it.Code != null && S.Find(it.Code) != null;
-            if (_btnClearScripts != null) _btnClearScripts.Enabled = _view.Codes.Count > 0;
+            if (_btnClearScripts != null) _btnClearScripts.Enabled = _view.TickedCount > 0;
             if (_btnFindGrids != null) _btnFindGrids.Enabled = it != null && !it.Header && (it.Code != null || it.Ws != null);
         }
 
@@ -669,9 +683,9 @@ namespace SEBlueprintOrganizer
         {
             var it = _scripts.SelectedItem as SideItem;
             var p = it == null || it.Code == null ? null : S.Find(it.Code);
-            if (p == null) { MessageBox.Show(this, "Click a script in the list on the right first (the highlighted one is closed).", "Close project", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (p == null) { MessageBox.Show(this, "Click a script in the list on the right first (the highlighted one is the one removed).", "Remove from list", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (!ProjectActions.Close(this, S, p)) return;
-            Log.Info("Closed project " + p.Code);
+            Log.Info("Removed project " + p.Code);
             _hasRecipe.Remove(p.Code); _latestStamp.Remove(p.Code);
             _view.SetScript(p.Code, false);
             Reload();
@@ -686,6 +700,10 @@ namespace SEBlueprintOrganizer
             return c;
         }
 
+        /// <summary>The check box of a scripts-panel row; only a click inside <see cref="SideBoxHit"/> toggles the filter.</summary>
+        static Rectangle SideBox(Rectangle row) { return new Rectangle(row.X + 8, row.Y + 12, Checks.Size, Checks.Size); }
+        static Rectangle SideBoxHit(Rectangle row) { var b = SideBox(row); b.Inflate(5, 5); return b; }
+
         void DrawSideItem(object sender, DrawItemEventArgs e)
         {
             if (e.Index < 0) return;
@@ -698,25 +716,20 @@ namespace SEBlueprintOrganizer
                 TextRenderer.DrawText(e.Graphics, it.Title, new Font("Segoe UI Semibold", 8f), new Point(r.X + 2, r.Y + 8), Theme.Dim);
                 return;
             }
-            var on = it.Code != null && _view.IsSelected(it.Code);
+            var on = it.Code != null ? _view.IsSelected(it.Code) : it.Ws != null && _view.IsWorkshopSelected(it.Ws.Id);
             var hlOn = (e.State & DrawItemState.Selected) != 0;
             if (sel || (it.Ws != null && hlOn)) using (var b = new SolidBrush(Theme.Acc)) e.Graphics.FillRectangle(b, r.X, r.Y + 4, 3, r.Height - 8);
             if (it.Ws != null)
             {
                 if (hlOn && !sel) using (var b = new SolidBrush(Theme.Sel)) e.Graphics.FillRectangle(b, r.X + 3, r.Y, r.Width - 3, r.Height);
-                var badge = new Rectangle(r.X + 8, r.Y + 12, 16, 16);
-                using (var b = new SolidBrush(Theme.Btn)) e.Graphics.FillRectangle(b, badge);
-                TextRenderer.DrawText(e.Graphics, "W", new Font("Segoe UI Semibold", 7.5f), badge, Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                Checks.Draw(e.Graphics, SideBox(r), on ? System.Windows.Forms.CheckState.Checked : System.Windows.Forms.CheckState.Unchecked);
                 var cw = it.Count > 0 ? TextRenderer.MeasureText(it.Count.ToString(), Theme.Ui).Width + 8 : 0;
-                TextRenderer.DrawText(e.Graphics, it.Title, Theme.Ui, new Rectangle(r.X + 32, r.Y + 4, r.Width - 38 - cw, 18), hlOn ? Theme.Acc : Theme.Txt, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(e.Graphics, it.Title, Theme.Ui, new Rectangle(r.X + 32, r.Y + 4, r.Width - 38 - cw, 18), on || hlOn ? Theme.Acc : Theme.Txt, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 TextRenderer.DrawText(e.Graphics, it.Sub ?? "", new Font("Segoe UI", 8f), new Rectangle(r.X + 32, r.Y + 22, r.Width - 38, 16), Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
                 if (it.Count > 0) TextRenderer.DrawText(e.Graphics, it.Count.ToString(), Theme.Ui, new Point(r.Right - cw + 2, r.Y + 12), Theme.Dim);
                 return;
             }
-            var box = new Rectangle(r.X + 8, r.Y + 12, 16, 16);
-            using (var b = new SolidBrush(on ? Theme.Acc : Theme.Bg)) e.Graphics.FillRectangle(b, box);
-            using (var pen = new Pen(on ? Theme.Acc : Theme.Dim, 1.5f)) e.Graphics.DrawRectangle(pen, box);
-            if (on) using (var pen = new Pen(Color.White, 2f)) e.Graphics.DrawLines(pen, new[] { new Point(box.X + 3, box.Y + 8), new Point(box.X + 7, box.Y + 12), new Point(box.X + 13, box.Y + 4) });
+            Checks.Draw(e.Graphics, SideBox(r), on ? System.Windows.Forms.CheckState.Checked : System.Windows.Forms.CheckState.Unchecked);
             TextRenderer.DrawText(e.Graphics, it.Title, Theme.Ui, new Point(r.X + 32, r.Y + 4), on ? Theme.Acc : Theme.Txt);
             TextRenderer.DrawText(e.Graphics, it.Sub ?? "", new Font("Segoe UI", 8f), new Point(r.X + 32, r.Y + 22), it.Sub != null && it.Sub.StartsWith("no recipe") ? Theme.Warn : Theme.Dim);
             var count = it.Count.ToString();
@@ -759,23 +772,21 @@ namespace SEBlueprintOrganizer
             _folders.Nodes.Add(all);
             _folders.Nodes.Add(root);
             var map = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase) { { "", root } };
-            var showSub = S.ShowSubfolders;
             foreach (var f in folders)
             {
-                if (!showSub && f.Contains("/")) continue;   // subfolders toggle off: top-level folders only
+                if (f.Contains("/")) continue;   // top-level folders only; each lists everything inside it ("All blueprints" lists the lot)
                 var parent = LibraryScan.FolderOf(f);
                 TreeNode pn;
                 if (!map.TryGetValue(parent, out pn)) pn = root;
                 var count = Entries.Count(e => e.RelPath != null && e.RelPath.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase));
-                var nested = showSub ? 0 : folders.Count(x => x.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase));
-                var n = new TreeNode(f.Substring(f.LastIndexOf('/') + 1) + "  (" + count + ")" + (nested > 0 ? "  +" + nested + " sub" : "")) { Tag = f };
+                var n = new TreeNode(f.Substring(f.LastIndexOf('/') + 1) + "  (" + count + ")") { Tag = f };
                 pn.Nodes.Add(n);
                 map[f] = n;
             }
             root.Expand();
             foreach (TreeNode n in AllNodes(_folders.Nodes)) if (expanded.Contains((string)n.Tag)) n.Expand();
             var sel = AllNodes(_folders.Nodes).FirstOrDefault(n => (string)n.Tag == (keep ?? "*"));
-            // a selected subfolder that is hidden by the toggle: highlight its top-level folder, keep listing the subfolder
+            // a selected subfolder (not shown in the tree): highlight its top-level folder, keep listing the subfolder
             var hl = sel;
             if (hl == null && keep != null) { var top = keep.Contains("/") ? keep.Substring(0, keep.IndexOf('/')) : keep; hl = AllNodes(_folders.Nodes).FirstOrDefault(n => (string)n.Tag == top); }
             _syncing = true;
@@ -803,7 +814,7 @@ namespace SEBlueprintOrganizer
         {
             if (_b5Only == null) return;
             int miss = Entries.Count(e => e.B5 == B5State.Missing), stale = Entries.Count(e => e.B5 == B5State.Stale);
-            _b5Only.Text = "Missing/old B5 (" + miss + (stale > 0 ? " + " + stale + " old" : "") + ")";
+            _b5Only.Text = "Missing or outdated .sbcB5 (" + miss + (stale > 0 ? " + " + stale + " outdated" : "") + ")";
             _b5Only.ForeColor = stale > 0 ? Theme.Warn : Theme.Dim;
         }
 
@@ -819,23 +830,32 @@ namespace SEBlueprintOrganizer
         {
             if (_grid == null) return;
             var visible = VisibleEntries().ToList();
-            var scriptView = _code != null;
+            var scriptView = _code != null;                     // local scripts selected: the Update column and bar show
+            var wsView = _view.WorkshopIds.Count > 0;
             _grid.Columns["tick"].Visible = scriptView;
             _scriptBar.Visible = scriptView;
             _libHead.Height = scriptView ? 92 : 54;
 
-            if (scriptView)
+            if (wsView)
+            {
+                // ticked workshop scripts filter by the links in each blueprint's notes file, with the same all / any rule as local scripts
+                var names = _view.Codes.ToList();
+                names.AddRange(_view.WorkshopIds.Select(WorkshopTitle));
+                _libTitle.Text = string.Join(_view.MatchAll ? "  +  " : "  or  ", names) + "  ·  " + Plural.N(visible.Count, "blueprint") + (names.Count == 1 ? " linked to it" : _view.MatchAll ? (visible.Count == 1 ? " carries all of them" : " carry all of them") : (visible.Count == 1 ? " carries any of them" : " carry any of them"));
+                _libSub.Text = "Workshop scripts match the links recorded in each blueprint's notes file (bpo-notes.json)" + (_view.Codes.Count > 0 ? "  ·  local scripts match their PB tag or stamp" : "");
+            }
+            else if (scriptView)
             {
                 var sel = _view.Codes.ToList();
                 if (sel.Count == 1)
                 {
                     var p = S.Find(_code);
-                    _libTitle.Text = _code + (p != null ? "  " + p.Name : "") + "  ·  " + visible.Count + " blueprint(s) carry " + (p != null ? p.PbTag : _code);
+                    _libTitle.Text = _code + (p != null ? "  " + p.Name : "") + "  ·  " + Plural.N(visible.Count, "blueprint") + (visible.Count == 1 ? " carries " : " carry ") + (p != null ? p.PbTag : _code);
                 }
                 else
                 {
                     var tags = string.Join(", ", sel.Select(c => { var pr = S.Find(c); return pr != null ? pr.PbTag : c; }));
-                    _libTitle.Text = string.Join(_view.MatchAll ? "  +  " : "  or  ", sel) + "  ·  " + visible.Count + " blueprint(s) carry " + (_view.MatchAll ? "all of " : "any of ") + tags;
+                    _libTitle.Text = string.Join(_view.MatchAll ? "  +  " : "  or  ", sel) + "  ·  " + Plural.N(visible.Count, "blueprint") + (visible.Count == 1 ? " carries " : " carry ") + (_view.MatchAll ? "all of " : "any of ") + tags;
                 }
                 var stamps = sel.Select(c => LatestStamp(c)).Where(x => x != null).ToList();
                 var noRec = sel.Where(c => !HasRecipe(c)).ToList();
@@ -845,7 +865,7 @@ namespace SEBlueprintOrganizer
             else
             {
                 _libTitle.Text = _folder == null ? "All blueprints" : _folder == "" ? "local" : _folder;
-                _libSub.Text = visible.Count + " blueprint(s) in " + visible.Select(e => e.Family ?? e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() + " families" + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
+                _libSub.Text = Plural.N(visible.Count, "blueprint") + " in " + Plural.N(visible.Select(e => e.Family ?? e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "family", "families") + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
             }
 
             var first = _grid.FirstDisplayedScrollingRowIndex;
@@ -857,8 +877,8 @@ namespace SEBlueprintOrganizer
             {
                 var members = f.OrderByDescending(e => e.Canonical).ThenByDescending(e => e.SbcTicks).ToList();
                 var fr = new FamRow { Family = f.Key, Members = members };
-                var exact = members.Count(m => DupStatus(m) == "EXACT DUPLICATE");
-                var near = members.Count(m => DupStatus(m).StartsWith("NEAR"));
+                var exact = members.Count(m => DupStatus(m) == "Exact duplicate");
+                var near = members.Count(m => DupStatus(m).StartsWith("Near"));
                 var noRecipe = members.SelectMany(m => m.Codes).Distinct(StringComparer.OrdinalIgnoreCase).Where(c => S.Find(c) != null && !HasRecipe(c)).ToList();
                 var badges = new List<string>();
                 if (exact > 0) badges.Add(exact + " exact");
@@ -866,8 +886,8 @@ namespace SEBlueprintOrganizer
                 if (noRecipe.Count > 0) badges.Add("no recipe.json: " + string.Join(",", noRecipe));
                 var noB5 = members.Count(m => m.B5 == B5State.Missing);
                 var oldB5 = members.Count(m => m.B5 == B5State.Stale);
-                if (noB5 > 0) badges.Add(noB5 + " no B5");
-                if (oldB5 > 0) badges.Add(oldB5 + " old B5");
+                if (noB5 > 0) badges.Add(noB5 + " missing .sbcB5");
+                if (oldB5 > 0) badges.Add(oldB5 + " outdated .sbcB5");
                 var collapsed = _collapsed.Contains(f.Key);
                 var hr = new DataGridViewRow();
                 hr.CreateCells(_grid, members.All(m => !_unticked.Contains(m.Path)),
@@ -913,12 +933,12 @@ namespace SEBlueprintOrganizer
 
         string StatusCell(BpEntry e)
         {
-            if (e.Error != null) return "ERROR " + e.Error;
+            if (e.Error != null) return "Error: " + e.Error;
             var parts = new List<string>();
             var d = DupStatus(e);
             if (d.Length > 0) parts.Add(d);
-            if (e.Canonical) parts.Add("CANONICAL");
-            if (e.SidecarError != null) parts.Add("BAD SIDECAR");
+            if (e.Canonical) parts.Add("Canonical");
+            if (e.SidecarError != null) parts.Add("Notes file unreadable");
             var b5 = B5.ShortText(e.B5);
             if (b5.Length > 0) parts.Add(b5);
             return string.Join(" · ", parts);
@@ -939,7 +959,7 @@ namespace SEBlueprintOrganizer
             if (col == "thumb") { e.Value = SmallThumb(row.Tag as BpEntry); e.FormattingApplied = true; return; }
             var s = e.Value as string ?? "";
             if (col == "status")
-                e.CellStyle.ForeColor = s.StartsWith("ERROR") || s.Contains("EXACT") || s.Contains("BAD") || s.Contains("OLD B5") ? Theme.Bad : s.Contains("NEAR") || s.Contains("NO B5") ? Theme.Warn : s.Contains("CANONICAL") ? Theme.Ok : Theme.Dim;
+                e.CellStyle.ForeColor = s.StartsWith("Error") || s.Contains("Exact") || s.Contains("unreadable") || s.Contains("Outdated") ? Theme.Bad : s.Contains("Near") || s.Contains("Missing .sbcB5") ? Theme.Warn : s.Contains("Canonical") ? Theme.Ok : Theme.Dim;
             else if (col == "scripts")
                 e.CellStyle.ForeColor = s.Contains("↑") ? Theme.Warn : s.Contains("✓") ? Theme.Ok : Theme.Txt;
             else if (col == "folder" || col == "changed" || col == "tags" || col == "blocks")
@@ -1003,7 +1023,7 @@ namespace SEBlueprintOrganizer
             if (_code == null) return;
             var all = VisibleEntries().Count();
             var t = Ticked().Count;
-            _btnUpdateAll.Text = "Update all ticked (" + t + " of " + all + ")" + (_view.Codes.Count > 1 ? " × " + _view.Codes.Count + " scripts" : "");
+            _btnUpdateAll.Text = "Update all selected (" + t + " of " + all + ")" + (_view.Codes.Count > 1 ? " × " + _view.Codes.Count + " scripts" : "");
             _btnUpdateAll.Enabled = t > 0;
         }
 
@@ -1016,7 +1036,7 @@ namespace SEBlueprintOrganizer
             m.Items.Add(Item("Assign script to PBs…", () => { var e = pick(); if (e != null) AssignScript(e); }));
             m.Items.Add(Item("Compare with…", () => { var e = pick(); if (e != null) OpenCompare(e); }));
             m.Items.Add(Item("Projections…", () => { var e = pick(); if (e != null) OpenProjections(e); }));
-            m.Items.Add(Item("Export Workshop JPG…", () => { var e = pick(); if (e != null) ExportWorkshopJpg(e); }));
+            m.Items.Add(Item("Export preview JPG…", () => { var e = pick(); if (e != null) ExportWorkshopJpg(e); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
             m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));
@@ -1047,7 +1067,7 @@ namespace SEBlueprintOrganizer
                 var byDir = targets.GroupBy(t => t.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
                 Func<string, List<string>> codesFor = codes == null ? (Func<string, List<string>>)null : dir => UpdatePlan.CodesFor(byDir[dir], codes);
                 var n = 0;
-                Bg("Updating scripts in " + dirs.Count + " blueprint(s)",
+                Bg("Updating scripts in " + Plural.N(dirs.Count, "blueprint"),
                     () => Up.UpdateAll(dirs, o, r => Progress("Updated " + (++n) + " of " + dirs.Count + ": " + r), codesFor),
                     results =>
                     {
@@ -1066,7 +1086,7 @@ namespace SEBlueprintOrganizer
             var t = Ticked();
             if (t.Count == 0) return;
             var sel = CodeFilter();
-            Bg("Static test on " + t.Count + " blueprint(s)",
+            Bg("Static test on " + Plural.N(t.Count, "blueprint"),
                 () => t.Select(e => StaticTest.Run(S, e.Path, null, UpdatePlan.CodesFor(e, sel))).ToList(),
                 reports =>
                 {
@@ -1089,7 +1109,7 @@ namespace SEBlueprintOrganizer
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 var dest = d.Folder;
                 Bg("Moving " + e.Name, () => { int n; var to = LibraryOps.Move(P.BlueprintsDir, e.Path, dest, out n); return Tuple.Create(to, n); },
-                    r => { SetStatus("Moved to " + LibraryScan.RelPath(P.BlueprintsDir, r.Item1) + (r.Item2 > 0 ? ", " + r.Item2 + " sidecar source path(s) updated" : "")); if (_detailEntry != null) CloseDetail(); RefreshIndex(); });
+                    r => { SetStatus("Moved to " + LibraryScan.RelPath(P.BlueprintsDir, r.Item1) + (r.Item2 > 0 ? ", " + Plural.N(r.Item2, "source path") + " updated" : "")); if (_detailEntry != null) CloseDetail(); RefreshIndex(); });
             }
         }
 
@@ -1126,14 +1146,14 @@ namespace SEBlueprintOrganizer
         {
             if (list.Count == 0) return;
             var names = string.Join("\n", list.Take(12).Select(e => "  " + e.RelPath)) + (list.Count > 12 ? "\n  … and " + (list.Count - 12) + " more" : "");
-            if (MessageBox.Show(this, "Snapshot and delete " + list.Count + " blueprint(s)?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
+            if (MessageBox.Show(this, "Snapshot and delete " + Plural.N(list.Count, "blueprint") + "?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
                 AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            Bg("Deleting " + list.Count + " blueprint(s)", () =>
+            Bg("Deleting " + Plural.N(list.Count, "blueprint"), () =>
             {
                 var done = 0;
                 foreach (var e in list) { LibraryOps.Delete(H, e.Path, e.Family); done++; Progress("Deleted " + done + " of " + list.Count); }
                 return done;
-            }, n => { SetStatus("Deleted " + n + " blueprint(s); snapshots in " + H.Root); if (_detailEntry != null && list.Any(x => x.Path == _detailEntry.Path)) CloseDetail(); RefreshIndex(); });
+            }, n => { SetStatus("Deleted " + Plural.N(n, "blueprint") + "; snapshots in " + H.Root); if (_detailEntry != null && list.Any(x => x.Path == _detailEntry.Path)) CloseDetail(); RefreshIndex(); });
         }
 
         internal static string FmtSize(long b)

@@ -39,11 +39,11 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Update scripts: what will be pushed, the Custom Data merge preview (single blueprint), reset / wipe toggles.</summary>
-    class UpdateDialog : Form
+    class UpdateDialog : QuietForm
     {
         readonly OrganizerForm F;
         readonly List<BpEntry> T;
-        readonly List<string> Codes;   // the ticked scripts (null = every script on each grid)
+        readonly List<string> Codes;   // the selected scripts (null = every script on each grid)
         string Code { get { return Codes != null && Codes.Count == 1 ? Codes[0] : null; } }
         public UpdateOptions Options;
         CheckBox _reset, _wipe, _force;
@@ -64,7 +64,7 @@ namespace SEBlueprintOrganizer
 
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             top.Controls.Add(Dlg.Title(single ? "Update scripts · " + targets[0].Name : "Update scripts · " + UpdatePlan.Summary(plan) + (Codes != null ? "  (" + string.Join(", ", Codes) + ")" : "")));
-            var codes = Codes != null ? string.Join(" + ", Codes) : "every project code found on the grid";
+            var codes = Codes != null ? string.Join(" + ", Codes) : "every project code found in the blueprint";
             top.Controls.Add(Dlg.Note("Pushes the local build of " + codes + " into the tagged PBs (projected copies too). Custom Data: only missing keys of the script's own sections are filled from recipe.json; player values and key order stay. " +
                 "Each blueprint: one snapshot to .history before its first write → write all its scripts → read back and check → restore from the snapshot if the check fails."));
             if (!single) top.Controls.Add(Dlg.Note(UpdatePlan.Summary(plan) + ". One snapshot per blueprint, one results window at the end.", Theme.Txt));
@@ -129,7 +129,6 @@ namespace SEBlueprintOrganizer
             var r1 = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg };
             _reset = new CheckBox { Text = "Reset the script's own sections to recipe defaults", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 4, 6, 0) };
             r1.Controls.Add(_reset);
-            r1.Controls.Add(new Label { Text = " OPEN DECISION ", AutoSize = true, BackColor = Theme.Warn, ForeColor = Theme.Bg, Font = new Font("Segoe UI Semibold", 7.5f), Margin = new Padding(0, 6, 8, 0) });
             r1.Controls.Add(Theme.Label("off = keep player values (default)", Theme.Dim));
             opts.Controls.Add(r1);
             _wipe = new CheckBox { Text = "Wipe ALL Custom Data on the script PBs (every script's sections), then fill defaults", AutoSize = true, ForeColor = Theme.Bad, Margin = new Padding(0, 4, 0, 0) };
@@ -183,7 +182,7 @@ namespace SEBlueprintOrganizer
                         UseWaitCursor = false;
                         _codes.Rows.Clear(); _merge.Rows.Clear();
                         if (err != null) { _codes.Rows.Add("", "Preview failed: " + err.Message, "", "", ""); return; }
-                        if (r.Codes.Count == 0) _codes.Rows.Add("", r.Message ?? "No tagged PB on this grid.", "", r.Status, "");
+                        if (r.Codes.Count == 0) _codes.Rows.Add("", r.Message ?? "No tagged PB on this blueprint.", "", r.Status, "");
                         foreach (var c in r.Codes)
                             _codes.Rows.Add(c.Code, string.Join(", ", c.Blocks), c.Stamp ?? "", c.Status + (string.IsNullOrEmpty(c.Message) ? "" : ": " + c.Message), c.CdSummary);
                         foreach (var m in r.Merge)
@@ -193,7 +192,7 @@ namespace SEBlueprintOrganizer
                         }
                         var skipped = r.Codes.Where(c => c.RecipeSkipped).Select(c => c.Code).ToList();
                         if (r.Merge.Count == 0) _merge.Rows.Add("", skipped.Count > 0 ? "Skipped: " + string.Join(", ", skipped) + " has no recipe.json (not an error)." : "No owned keys to merge.", "", "", "", "");
-                        _mergeNote.Text = r.Merge.Count(m => m.Fill) + " key(s) will be filled, " + r.Merge.Count(m => !m.Fill) + " kept" + (skipped.Count > 0 ? " · no recipe.json: " + string.Join(", ", skipped) : "");
+                        _mergeNote.Text = Plural.N(r.Merge.Count(m => m.Fill), "key") + " will be filled, " + r.Merge.Count(m => !m.Fill) + " kept" + (skipped.Count > 0 ? " · no recipe.json: " + string.Join(", ", skipped) : "");
                     }));
                 }
                 catch { }
@@ -202,7 +201,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Per-grid results of Update scripts.</summary>
-    class ResultsDialog : Form
+    class ResultsDialog : QuietForm
     {
         public ResultsDialog(List<GridUpdateResult> results)
         {
@@ -210,7 +209,7 @@ namespace SEBlueprintOrganizer
             Dlg.Sizable(this, 1060, 520);
             var ok = results.Count(r => r.Ok);
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, BackColor = Theme.Bg };
-            top.Controls.Add(Dlg.Title(ok + " of " + results.Count + " blueprint(s) updated"));
+            top.Controls.Add(Dlg.Title(ok + " of " + Plural.N(results.Count, "blueprint") + " updated"));
             if (results.Any(r => r.Restored)) top.Controls.Add(Dlg.Note("Failed checks were restored from their snapshot.", Theme.Warn));
             var g = Dlg.Grid();
             OrganizerForm.AddCol(g, "bp", "Blueprint", 260);
@@ -242,7 +241,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Static test (read-only) and the runtime checklist (stub: records "tested" in the sidecar).</summary>
-    class TestsDialog : Form
+    class TestsDialog : QuietForm
     {
         readonly OrganizerForm F;
         readonly BpEntry E;
@@ -311,8 +310,7 @@ namespace SEBlueprintOrganizer
 
             var right = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Panel, Padding = new Padding(12) };
             right.Controls.Add(Dlg.Title("Runtime test"));
-            right.Controls.Add(new Label { Text = " CHECKLIST · RECORDING COMES LATER ", AutoSize = true, BackColor = Theme.Warn, ForeColor = Theme.Bg, Font = new Font("Segoe UI Semibold", 7.5f), Margin = new Padding(0, 0, 0, 8) });
-            right.Controls.Add(Dlg.Note("Done by hand in a test world. Ticking all and pressing the button marks the scripts on this grid as tested in its sidecar.", Theme.Dim, 360));
+            right.Controls.Add(Dlg.Note("Done by hand in a test world. Selecting all and pressing the button marks the scripts on this blueprint as tested in its notes file.", Theme.Dim, 360));
             _runtime = new CheckedListBox { Width = 370, Height = 200, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, CheckOnClick = true };
             _runtime.Items.AddRange(new object[] {
                 "Paste the blueprint in a test world (creative)",
@@ -397,11 +395,11 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Static test across the ticked grids of a script view.</summary>
-    class StaticSummaryDialog : Form
+    class StaticSummaryDialog : QuietForm
     {
         public StaticSummaryDialog(List<StaticReport> reports)
         {
-            Text = "Static test · " + reports.Count + " blueprint(s)";
+            Text = "Static test · " + Plural.N(reports.Count, "blueprint");
             Dlg.Sizable(this, 1060, 560);
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, BackColor = Theme.Bg };
             top.Controls.Add(Dlg.Title(reports.Count(r => r.Ok) + " of " + reports.Count + " passed"));
@@ -432,7 +430,7 @@ namespace SEBlueprintOrganizer
     }
 
     /// <summary>Pick a folder under local (existing or new).</summary>
-    class MoveDialog : Form
+    class MoveDialog : QuietForm
     {
         ComboBox _folder;
         public string Folder { get { return (_folder.Text ?? "").Trim().Replace('\\', '/').Trim('/') == "(local)" ? "" : (_folder.Text ?? "").Trim().Replace('\\', '/').Trim('/'); } }
@@ -445,7 +443,7 @@ namespace SEBlueprintOrganizer
             Padding = new Padding(14);
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             flow.Controls.Add(Dlg.Note("Now: " + e.RelPath, Theme.Txt, 500));
-            flow.Controls.Add(Dlg.Note("Folder under local (pick one or type a new one, e.g. Ships/Miners). Sidecar source paths that point here are updated.", Theme.Dim, 500));
+            flow.Controls.Add(Dlg.Note("Folder under local (pick one or type a new one, e.g. Ships/Miners). Source paths that point here are updated.", Theme.Dim, 500));
             _folder = new ComboBox { Width = 500, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, AutoCompleteMode = AutoCompleteMode.SuggestAppend, AutoCompleteSource = AutoCompleteSource.ListItems };
             _folder.Items.Add("(local)");
             foreach (var f in folders) _folder.Items.Add(f);

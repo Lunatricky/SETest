@@ -7,27 +7,19 @@ using SEBlueprintOrganizer.Core;
 
 namespace SEBlueprintOrganizer
 {
-    /// <summary>Groups, sidecars, families, deleted-blueprint backups and recipes (check-setup / apply-setup).</summary>
+    /// <summary>Blueprint notes, families, deleted-blueprint snapshots and recipes (check-setup / apply-setup).</summary>
     static partial class Cli
     {
         const string UsageMore = @"
-Groups (scripts tested together, e.g. MotherShip + MissileGuidance + TargetControl):
-  bpo group list
-  bpo group add <code> --name ""Missile launch"" --members MS,MG,TC [--notes TEXT] [--recipe FILE] [--replace]
-  bpo group remove <code>       (removes only the group; projects and blueprints are not touched)
-  bpo push <group>              push every member into TEST-<group>-* (each to the PBs carrying its own tag;
-                                   members already at this clean commit are reported current; --again pushes anyway)
-  bpo copy <source> --code <group> --setup Launch   copies to TEST-<group>-Launch
-
-Blueprint sidecar (setest-bp.json next to bp.sbc: family, version, canonical, scripts, tags, notes, last push per script):
-  bpo sidecar show <blueprint>
-  bpo sidecar set <blueprint> [--family F] [--version V] [--canonical true|false] [--add-tag T] [--remove-tag T]
+Blueprint notes (bpo-notes.json next to bp.sbc: family, version, canonical, scripts, tags, notes, last push per script, workshop links):
+  bpo notes show <blueprint>
+  bpo notes set <blueprint> [--family F] [--version V] [--canonical true|false] [--add-tag T] [--remove-tag T]
                      [--scripts FS,MS] [--notes TEXT] [--tested FS=true|false|null]
-  bpo sidecar missing           blueprints whose sidecar disappeared (e.g. the game re-saved them)
-  bpo sidecar restore <blueprint>   write it back from the index, else the newest snapshot, else a legacy _setest-backup copy
-  bpo sidecar forget <blueprint>    stop offering to restore it
+  bpo notes missing             blueprints whose notes file disappeared (e.g. the game re-saved them)
+  bpo notes restore <blueprint>     write it back from the index, else from the newest snapshot
+  bpo notes forget <blueprint>      stop offering to restore it
 
-Families (versions of the same blueprint; from sidecars, else names: Ship_2, Ship (3), Ship - Copy, Ship v2):
+Families (versions of the same blueprint; from the notes file, else names: Ship_2, Ship (3), Ship - Copy, Ship v2):
   bpo family list [--name TEXT] [--multi]
   bpo family show <family>
   bpo family canonical <blueprint>      mark it canonical (clears the others in its family)
@@ -37,18 +29,18 @@ Families (versions of the same blueprint; from sidecars, else names: Ship_2, Shi
   bpo family delete-older <family> --before 2026-11-01 | --older-than 30d [--yes]
                                    without --yes only the plan is printed (exit 2). Each deleted folder is snapshotted to
                                    Blueprints\.history first (per-family retention, like every other write).
-                                   Canonical blueprints and ones another sidecar names as its source are never deleted.
-  bpo deleted list | restore <name>   delete snapshots in .history, then legacy _setest-backup\_deleted zips (read only)
+                                   Canonical blueprints and ones another notes file names as its source are never deleted.
+  bpo deleted list | restore <name>   the delete snapshots in .history
 
-Recipes (recipe.json next to a project's setest.json; a group can name its own with --recipe):
-  bpo check-setup <blueprint> [--code FS | --group MSL] [--setup DockShip]
+Recipes (recipe.json next to a project's blueprint-organizer.json):
+  bpo check-setup <blueprint> [--code FS] [--setup DockShip]
                                    read-only: what the test needs and what is there (exit 0 ok, 2 something required missing)
   bpo apply-setup <blueprint> [--code ..] [--setup ..] [--tag FS=#3[,MS=#1]] [--replace-customdata] [--dry-run]
-                                   writes PB tags, the Custom Data sections the scripts own, and the sidecar.
+                                   writes PB tags, the Custom Data sections the scripts own, and the notes file.
                                    Never creates blocks. One snapshot first; checked again afterwards.
 ";
 
-        static readonly string[] MoreValueFlags = { "--members", "--notes", "--recipe", "--family", "--version", "--canonical", "--add-tag", "--remove-tag", "--scripts", "--tested", "--before", "--older-than", "--group", "--tag", "--keep" };
+        static readonly string[] MoreValueFlags = { "--notes", "--family", "--version", "--canonical", "--add-tag", "--remove-tag", "--scripts", "--tested", "--before", "--older-than", "--tag", "--keep" };
         static readonly string[] RepeatFlags = { "--pick", "--tag", "--tested", "--keep" };
 
         static int MoreCommand(string cmd, Pusher p, Args a, out bool handled)
@@ -56,8 +48,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             handled = true;
             switch (cmd)
             {
-                case "group": case "groups": return GroupCmd(p.S, p, a);
-                case "sidecar": return SidecarCmd(p, a);
+                case "notes": return NotesCmd(p, a);
                 case "family": case "families": return FamilyCmd(p, a);
                 case "deleted": return DeletedCmd(p, a);
                 case "check-setup": case "check": return CheckSetupCmd(p, a, false);
@@ -72,65 +63,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             return (v ?? "").Split(new[] { ',', ';', '+', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
         }
 
-        // ---------------- groups ----------------
-
-        static int GroupCmd(AppSettings s, Pusher p, Args a)
-        {
-            var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "list";
-            switch (sub)
-            {
-                case "list":
-                    if (s.Groups.Count == 0) { Console.WriteLine("No groups. Add one with: bpo group add MSL --name \"Missile launch\" --members MS,MG,TC"); return 0; }
-                    foreach (var g in s.Groups)
-                    {
-                        var missing = new List<string>();
-                        var mem = s.Members(g, missing);
-                        Console.WriteLine(g.CodeU.PadRight(7) + g.DisplayName);
-                        Console.WriteLine("    members: " + string.Join(", ", g.Members.Select(m => m + (missing.Contains(m) ? " (not open)" : ""))));
-                        var dirs = p.GroupBlueprintDirs(g);
-                        Console.WriteLine("    blueprints: " + (dirs.Count == 0 ? "none named " + s.TestPrefix + g.CodeU + "-*" : string.Join(", ", dirs.Select(Path.GetFileName))));
-                        var rp = g.RecipePath(s);
-                        Console.WriteLine("    recipe: " + (rp != null ? rp + (File.Exists(rp) ? "" : " (missing)") : "members' recipe.json combined"));
-                        if (!string.IsNullOrWhiteSpace(g.Notes)) Console.WriteLine("    notes: " + g.Notes);
-                    }
-                    return 0;
-                case "add":
-                    {
-                        if (a.Pos.Count < 2 || a.Get("--members") == null) { Console.Error.WriteLine("Usage: bpo group add <code> --name NAME --members MS,MG,TC [--notes T] [--recipe FILE] [--replace]"); return 1; }
-                        var g = new GroupDef { Code = a.Pos[1], Name = a.Get("--name"), Members = CommaList(a.Get("--members")), Notes = a.Get("--notes"), Recipe = a.Get("--recipe") };
-                        var err = s.AddGroup(g, a.Has("--replace"));
-                        if (err != null) { Console.Error.WriteLine(err); return 1; }
-                        var missing = new List<string>(); s.Members(g, missing);
-                        Console.WriteLine("Group " + g.CodeU + " · " + g.DisplayName + " = " + string.Join(" + ", g.Members) + (missing.Count > 0 ? "   (not open yet: " + string.Join(", ", missing) + ")" : ""));
-                        return 0;
-                    }
-                case "remove": case "delete":
-                    if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo group remove <code>"); return 1; }
-                    if (!s.RemoveGroup(a.Pos[1])) { Console.Error.WriteLine("No group '" + a.Pos[1] + "'."); return 1; }
-                    Console.WriteLine("Removed group " + a.Pos[1].ToUpperInvariant() + ". Projects and blueprints were not touched.");
-                    return 0;
-                default: Console.Error.WriteLine("Unknown group command '" + sub + "'. Use list, add or remove."); return 1;
-            }
-        }
-
-        static int PushGroupCmd(Pusher p, Args a, GroupDef g)
-        {
-            var o = new PushOptions { Code = g.CodeU, Blueprint = a.Get("--blueprint"), CustomData = ParseCd(a), DryRun = a.Has("--dry-run"), SkipCurrent = !a.Has("--again") };
-            if (a.Get("--pick") != null || a.Get("--script") != null) { Console.Error.WriteLine("--pick and --script are for one script; push a member alone for that (bpo push MS --blueprint ...)."); return 1; }
-            var res = p.PushGroup(g.CodeU, o, new CliDecider { Force = a.Has("--force"), All = true });
-            if (res.Count == 0) return 3;
-            Console.WriteLine();
-            foreach (var bp in res.GroupBy(r => r.Blueprint))
-            {
-                Console.WriteLine(bp.Key);
-                foreach (var r in bp) Console.WriteLine("    " + (r.Code ?? "").PadRight(5) + r.Status.ToString().ToLowerInvariant().PadRight(14) + r.Message);
-            }
-            if (res.Any(r => r.Status == PushStatus.Failed)) return 1;
-            if (res.Any(r => r.Status == PushStatus.NeedsDecision)) return 2;
-            return 0;
-        }
-
-        // ---------------- sidecars ----------------
+        // ---------------- blueprint notes ----------------
 
         static BlueprintIndex FreshIndex(Pusher p, Args a)
         {
@@ -139,7 +72,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             return idx;
         }
 
-        static void PrintSidecar(Sidecar sc)
+        static void PrintNotes(Sidecar sc)
         {
             Console.WriteLine("    family:    " + sc.Family);
             Console.WriteLine("    version:   " + sc.Version);
@@ -167,23 +100,23 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
             throw new ArgumentException("'" + v + "' is not true, false or null");
         }
 
-        static int SidecarCmd(Pusher p, Args a)
+        static int NotesCmd(Pusher p, Args a)
         {
             var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "";
             switch (sub)
             {
                 case "show":
                     {
-                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo sidecar show <blueprint>"); return 1; }
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo notes show <blueprint>"); return 1; }
                         var dir = p.ResolveBlueprintDir(a.Pos[1]);
                         var sc = Sidecar.Load(dir);
                         Console.WriteLine(Path.GetFileName(dir) + (sc == null ? ": no " + Sidecar.FileName + " (family guessed from the name: " + FamilyName.Guess(Path.GetFileName(dir)) + ")" : ""));
-                        if (sc != null) PrintSidecar(sc);
+                        if (sc != null) PrintNotes(sc);
                         return 0;
                     }
                 case "set":
                     {
-                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo sidecar set <blueprint> [--family F] [--canonical true|false] [--add-tag T] ..."); return 1; }
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo notes set <blueprint> [--family F] [--canonical true|false] [--add-tag T] ..."); return 1; }
                         var dir = p.ResolveBlueprintDir(a.Pos[1]);
                         var sc = Sidecar.Load(dir) ?? Sidecar.New(Path.GetFileName(dir), null, null, null);
                         if (a.Get("--family") != null) sc.Family = a.Get("--family").Trim();
@@ -197,16 +130,15 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                             var kv = t.Split('=');
                             if (kv.Length != 2) { Console.Error.WriteLine("--tested CODE=true|false|null"); return 1; }
                             LastPush lp;
-                            if (!sc.LastPushed.TryGetValue(kv[0].Trim(), out lp)) { Console.Error.WriteLine("No push of " + kv[0].Trim().ToUpperInvariant() + " recorded in this sidecar yet."); return 1; }
+                            if (!sc.LastPushed.TryGetValue(kv[0].Trim(), out lp)) { Console.Error.WriteLine("No push of " + kv[0].Trim().ToUpperInvariant() + " recorded in this notes file yet."); return 1; }
                             lp.Tested = ParseTri(kv[1]);
                         }
-                        string bk = null;
-                        if (a.Get("--canonical") != null)
+                                                if (a.Get("--canonical") != null)
                         {
                             var want = ParseTri(a.Get("--canonical")) == true;
                             if (want)
                             {
-                                bk = p.SaveSidecar(dir, sc);
+                                p.SaveSidecar(dir, sc);
                                 var idx = FreshIndex(p, a);
                                 foreach (var c in p.SetCanonical(idx, dir)) Console.WriteLine("  " + c);
                                 idx.UpdateSidecars();
@@ -214,22 +146,22 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                             }
                             else sc.Canonical = false;
                         }
-                        var b2 = p.SaveSidecar(dir, sc);
-                        Console.WriteLine("Saved " + Sidecar.PathIn(dir) + ((bk ?? b2) != null ? "   (old one backed up to " + (bk ?? b2) + ")" : ""));
-                        PrintSidecar(sc);
+                        p.SaveSidecar(dir, sc);
+                        Console.WriteLine("Saved " + Sidecar.PathIn(dir));
+                        PrintNotes(sc);
                         return 0;
                     }
                 case "missing":
                     {
                         var idx = FreshIndex(p, a);
                         var list = idx.Entries.Where(e => e.SidecarMissing).ToList();
-                        if (list.Count == 0) { Console.WriteLine("No missing sidecars."); return 0; }
-                        foreach (var e in list) Console.WriteLine(e.Name + "   last seen " + new DateTime(e.SidecarTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "   (bpo sidecar restore \"" + e.Name + "\")");
+                        if (list.Count == 0) { Console.WriteLine("No missing notes files."); return 0; }
+                        foreach (var e in list) Console.WriteLine(e.Name + "   last seen " + new DateTime(e.SidecarTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "   (bpo notes restore \"" + e.Name + "\")");
                         return 0;
                     }
                 case "restore":
                     {
-                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo sidecar restore <blueprint>"); return 1; }
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo notes restore <blueprint>"); return 1; }
                         var idx = OpenIndex(p);
                         string from;
                         var path = p.RestoreSidecar(idx, a.Pos[1], out from);
@@ -239,13 +171,13 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                     }
                 case "forget":
                     {
-                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo sidecar forget <blueprint>"); return 1; }
+                        if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo notes forget <blueprint>"); return 1; }
                         var idx = OpenIndex(p);
                         idx.ForgetSidecar(p.ResolveBlueprintDir(a.Pos[1]));
-                        Console.WriteLine("Forgot the missing sidecar of " + a.Pos[1] + ".");
+                        Console.WriteLine("Forgot the missing notes file of " + a.Pos[1] + ".");
                         return 0;
                     }
-                default: Console.Error.WriteLine("Usage: bpo sidecar show|set|missing|restore|forget ..."); return 1;
+                default: Console.Error.WriteLine("Usage: bpo notes show|set|missing|restore|forget ..."); return 1;
             }
         }
 
@@ -253,14 +185,14 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
 
         static void PrintFamily(FamilyInfo f, IEnumerable<BpEntry> all)
         {
-            Console.WriteLine(f.Name + "   (" + f.Members.Count + " version(s), " + BlueprintIndex.FormatBytes(f.Bytes) + ")");
+            Console.WriteLine(f.Name + "   (" + Plural.N(f.Members.Count, "version") + ", " + BlueprintIndex.FormatBytes(f.Bytes) + ")");
             var allList = all.ToList();
             foreach (var m in f.Members)
             {
                 var why = Families.ProtectReason(m, allList);
                 Console.WriteLine(string.Format("  {0} {1,-44} {2,-16} {3,9}  {4}{5}{6}", m.Canonical ? "★" : " ", m.Name.Length > 44 ? m.Name.Substring(0, 43) + "…" : m.Name,
                     m.Changed.ToString("yyyy-MM-dd HH:mm"), BlueprintIndex.FormatBytes(m.FolderBytes),
-                    m.HasSidecar ? "sidecar" + (m.Version != null ? " " + m.Version : "") : m.SidecarMissing ? "SIDECAR MISSING" : "name guess",
+                    m.HasSidecar ? "notes file" + (m.Version != null ? " " + m.Version : "") : m.SidecarMissing ? "Notes file missing" : "name guess",
                     m.Tags.Count > 0 ? "  tags " + m.TagsText : "", why != null && !m.Canonical ? "  (kept: " + why + ")" : ""));
             }
         }
@@ -317,21 +249,21 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                         if (a.Get("--add-tag") == null && a.Get("--remove-tag") == null) { Console.Error.WriteLine("Usage: bpo family tag <family> --add-tag T | --remove-tag T"); return 1; }
                         var n = p.TagFamily(idx, f.Name, a.Get("--add-tag"), a.Get("--remove-tag"));
                         idx.UpdateSidecars();
-                        Console.WriteLine(n + " sidecar(s) written in family " + f.Name);
+                        Console.WriteLine(Plural.N(n, "notes file") + " written in family " + f.Name);
                         return 0;
                     }
                 case "keep-newest": case "keep": case "delete-older":
                     {
                         var f = fam();
                         DeletePlan plan;
-                        if (sub == "keep-newest") plan = Families.KeepNewest(f, idx.Entries, p.DeletedDays);
+                        if (sub == "keep-newest") plan = Families.KeepNewest(f, idx.Entries);
                         else if (sub == "keep")
                         {
                             var keep = CommaList(a.Get("--keep"));
                             if (keep.Count == 0) { Console.Error.WriteLine("Usage: bpo family keep <family> --keep NAME[,NAME]"); return 1; }
                             var unknown = keep.Where(k => !f.Members.Any(m => string.Equals(m.Name, k, StringComparison.OrdinalIgnoreCase))).ToList();
                             if (unknown.Count > 0) { Console.Error.WriteLine("Not in family " + f.Name + ": " + string.Join(", ", unknown)); return 1; }
-                            plan = Families.KeepSelected(f, idx.Entries, keep, p.DeletedDays);
+                            plan = Families.KeepSelected(f, idx.Entries, keep);
                         }
                         else
                         {
@@ -339,14 +271,14 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                             if (a.Get("--before") != null) { if (!DateTime.TryParse(a.Get("--before"), CultureInfo.InvariantCulture, DateTimeStyles.AssumeLocal, out cut)) { Console.Error.WriteLine("--before: use a date like 2026-11-01"); return 1; } }
                             else if (a.Get("--older-than") != null) { if (!ParseSince(a.Get("--older-than"), out cut)) { Console.Error.WriteLine("--older-than: use 30d, 12h or 2w"); return 1; } }
                             else { Console.Error.WriteLine("Usage: bpo family delete-older <family> --before DATE | --older-than 30d"); return 1; }
-                            plan = Families.OlderThan(f, idx.Entries, cut, p.DeletedDays);
+                            plan = Families.OlderThan(f, idx.Entries, cut);
                         }
                         PrintPlan(plan);
                         if (plan.Delete.Count == 0) return 0;
                         if (!a.Has("--yes")) { Console.WriteLine("Nothing deleted. Re-run with --yes to delete (each folder is snapshotted to " + p.History.Root + " first)."); return 2; }
                         var done = p.DeleteBlueprints(plan.Delete, m => Console.WriteLine("  " + m));
                         idx.Refresh();
-                        Console.WriteLine("Deleted " + done.Count + " blueprint(s); snapshots " + string.Join(", ", done.Select(d => d.SnapshotId)) + ". Undo with: bpo deleted restore <name>");
+                        Console.WriteLine("Deleted " + Plural.N(done.Count, "blueprint") + "; snapshots " + string.Join(", ", done.Select(d => d.SnapshotId)) + ". Undo with: bpo deleted restore <name>");
                         return 0;
                     }
                 default: Console.Error.WriteLine("Unknown family command '" + sub + "'. Use list, show, canonical, tag, keep-newest, keep or delete-older."); return 1;
@@ -361,10 +293,10 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                 case "list":
                     {
                         var list = p.DeletedList();
-                        if (list.Count == 0) { Console.WriteLine("No deleted blueprints (delete snapshots in " + p.History.Root + ", legacy zips in " + DeletedCatalog.Folder(p.BackupRoot) + ")."); return 0; }
+                        if (list.Count == 0) { Console.WriteLine("No deleted blueprints (delete snapshots are kept in " + p.History.Root + ")."); return 0; }
                         foreach (var r in list)
                             Console.WriteLine(string.Format("{0,-44} deleted {1:yyyy-MM-dd HH:mm}  {2,9} -> {3,9}  {4}{5}", r.Name, SafeDeleted(r), BlueprintIndex.FormatBytes(r.Bytes), BlueprintIndex.FormatBytes(r.ZipBytes),
-                                r.Legacy ? "legacy " + r.Zip : "snapshot " + r.SnapshotId, File.Exists(r.Zip) ? (Directory.Exists(r.Path) ? "  (folder exists again)" : "") : "  (ARCHIVE MISSING)"));
+                                "snapshot " + r.SnapshotId, File.Exists(r.Zip) ? (Directory.Exists(r.Path) ? "  (folder exists again)" : "") : "  (ARCHIVE MISSING)"));
                         return 0;
                     }
                 case "restore":
@@ -374,9 +306,6 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                         Console.WriteLine("Restored " + dest);
                         return 0;
                     }
-                case "purge":
-                    Console.WriteLine("Purge is off: old _setest-backup files are never deleted now. Snapshots in " + p.History.Root + " follow the per-family retention.");
-                    return 0;
                 default: Console.Error.WriteLine("Usage: bpo deleted list | restore <name>"); return 1;
             }
         }
@@ -388,7 +317,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
         static SetupOptions SetupOpts(Args a, out string error)
         {
             error = null;
-            var o = new SetupOptions { Code = a.Get("--group") ?? a.Get("--code"), Setup = a.Get("--setup"), ReplaceCustomData = a.Has("--replace-customdata") };
+            var o = new SetupOptions { Code = a.Get("--code"), Setup = a.Get("--setup"), ReplaceCustomData = a.Has("--replace-customdata") };
             foreach (var t in CommaList(a.Get("--tag")))
             {
                 var kv = t.Split('=');
@@ -403,7 +332,7 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
 
         public static void PrintReport(SetupReport r, TextWriter w)
         {
-            w.WriteLine(r.Blueprint + " · " + (r.IsGroup ? "group " : "") + r.Target + " · setup " + (r.SetupName ?? "?") + (string.IsNullOrEmpty(r.Description) ? "" : " — " + r.Description));
+            w.WriteLine(r.Blueprint + " · " + r.Target + " · setup " + (r.SetupName ?? "?") + (string.IsNullOrEmpty(r.Description) ? "" : " — " + r.Description));
             foreach (var s in r.Sources) w.WriteLine("  recipe: " + s);
             foreach (var pr in r.Problems) w.WriteLine("  recipe problem: " + pr);
             if (r.Error != null) { w.WriteLine("  " + r.Error); return; }
@@ -417,12 +346,12 @@ Recipes (recipe.json next to a project's setest.json; a group can name its own w
                 foreach (var c in r.CustomData) w.WriteLine("    [" + c.Section + "] in " + c.Label + ": " + (c.Result == IniSections.MergeResult.Added ? "add section" : c.Result == IniSections.MergeResult.KeysAdded ? "add keys " + string.Join(", ", c.Keys) : "replace section"));
                 if (r.SidecarChanges) w.WriteLine("    " + Sidecar.FileName + (r.SidecarBefore == null ? " (new)" : "") + ": family " + r.SidecarAfter.Family + ", scripts " + string.Join(", ", r.SidecarAfter.Scripts) + (r.SidecarAfter.Tags.Count > 0 ? ", tags " + string.Join(", ", r.SidecarAfter.Tags) : ""));
             }
-            w.WriteLine("  " + (r.RequiredMissing == 0 ? "ready" : r.RequiredMissing + " required item(s) missing (build them in game; Apply setup never creates blocks)") + (r.OptionalMissing > 0 ? ", " + r.OptionalMissing + " optional missing" : ""));
+            w.WriteLine("  " + (r.RequiredMissing == 0 ? "ready" : Plural.N(r.RequiredMissing, "required item") + " missing (build them in game; Apply setup never creates blocks)") + (r.OptionalMissing > 0 ? ", " + r.OptionalMissing + " optional missing" : ""));
         }
 
         static int CheckSetupCmd(Pusher p, Args a, bool apply)
         {
-            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo " + (apply ? "apply-setup" : "check-setup") + " <blueprint> [--code FS | --group MSL] [--setup NAME]"); return 1; }
+            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo " + (apply ? "apply-setup" : "check-setup") + " <blueprint> [--code FS] [--setup NAME]"); return 1; }
             string err;
             var o = SetupOpts(a, out err);
             if (o == null) { Console.Error.WriteLine(err); return 1; }

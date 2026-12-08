@@ -107,12 +107,12 @@ namespace SEBlueprintOrganizer
             if (e == null) return;
             if (!Thumbs.Has(e.Path)) { MessageBox.Show(this, e.Name + " has no thumb.png. Set a thumbnail first.", AppTitle); return; }
             string outFile;
-            using (var d = new SaveFileDialog { Title = "Workshop JPG for " + e.Name, Filter = "JPEG (*.jpg)|*.jpg", FileName = WorkshopThumb.DefaultFileName, InitialDirectory = e.Path, OverwritePrompt = true })
+            using (var d = new SaveFileDialog { Title = "Preview JPG for " + e.Name, Filter = "JPEG (*.jpg)|*.jpg", FileName = WorkshopThumb.DefaultFileName, InitialDirectory = e.Path, OverwritePrompt = true })
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 outFile = d.FileName;
             }
-            Bg("Making the Workshop JPG of " + e.Name, () => WorkshopThumb.Export(e.Path, null, outFile), r =>
+            Bg("Making the preview JPG of " + e.Name, () => WorkshopThumb.Export(e.Path, null, outFile), r =>
             {
                 SetStatus(r.Message);
                 if (!r.Written) MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
@@ -136,7 +136,7 @@ namespace SEBlueprintOrganizer
                     using (var cd = new TagReplaceDialog(e.Name, proj, conflicts)) if (cd.ShowDialog(this) != DialogResult.Yes) return;
                     replace = true;
                 }
-                Bg("Tagging " + picks.Count + " PB(s) in " + e.Name, () => PbTagging.Tag(H, e.Path, proj, picks, S.Projects, false, e.Family, replace), r =>
+                Bg("Tagging " + Plural.N(picks.Count, "PB") + " in " + e.Name, () => PbTagging.Tag(H, e.Path, proj, picks, S.Projects, false, e.Family, replace), r =>
                 {
                     SetStatus(r.ToString());
                     if (!r.Ok) { MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
@@ -163,18 +163,12 @@ namespace SEBlueprintOrganizer
             if (cur == null) { MessageBox.Show(this, (s.RelPath ?? s.Blueprint) + " is not in the library now (deleted or moved). Restore it as a copy to compare.", AppTitle); return; }
             OpenCompare(cur, null, s);
         }
-
-        internal void ImportLegacy()
-        {
-            using (var d = new LegacyImportDialog(this)) d.ShowDialog(this);
-            LoadHistory();
-        }
     }
 
     // ---------------- Assign script ----------------
 
     /// <summary>Lists every PB of the blueprint; the ticked ones get the chosen project's tag in their name.</summary>
-    class AssignScriptDialog : Form
+    class AssignScriptDialog : QuietForm
     {
         readonly OrganizerForm F;
         readonly BpEntry E;
@@ -196,7 +190,7 @@ namespace SEBlueprintOrganizer
             Text = "Assign script · " + e.Name;
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             top.Controls.Add(Dlg.Title("Assign a script to programmable blocks"));
-            top.Controls.Add(Dlg.Note("Tick the PBs that should run the script. Each PB's name is reset to its default block name and the project's tag is added (\"Programmable Block [FS]\"), which is what Update scripts looks for. " +
+            top.Controls.Add(Dlg.Note("Select the PBs that should run the script. Each PB's name is reset to its default block name and the project's tag is added (\"Programmable Block [FS]\"), which is what Update scripts looks for. " +
                                       "A custom name is not kept. If a PB carries another project's tag you are asked before it is replaced (one script per PB). The blueprint is snapshotted first, checked after the write and restored if the check fails.", Theme.Dim, 840));
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 4, 0, 6) };
             bar.Controls.Add(Theme.Label("Project", Theme.Txt));
@@ -237,10 +231,10 @@ namespace SEBlueprintOrganizer
 
             _note = Dlg.Note("Reading the blueprint…", Theme.Dim, 840);
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            _ok = Theme.Button("Tag ticked PBs", true);
+            _ok = Theme.Button("Tag selected PBs", true);
             _ok.Click += (o, ev) => { if (Project != null && Picks.Count > 0) DialogResult = DialogResult.OK; };
             var cancel = Theme.Button("Cancel"); cancel.Click += (o, ev) => DialogResult = DialogResult.Cancel;
-            var untagged = Theme.Button("Tick all untagged"); untagged.Click += (o, ev) => { foreach (DataGridViewRow r in _g.Rows) { var p = r.Tag as PbRow; if (p != null && !r.ReadOnly && p.Untagged) r.Cells["tick"].Value = true; } Sync(); };
+            var untagged = Theme.Button("Select all untagged"); untagged.Click += (o, ev) => { foreach (DataGridViewRow r in _g.Rows) { var p = r.Tag as PbRow; if (p != null && !r.ReadOnly && p.Untagged) r.Cells["tick"].Value = true; } Sync(); };
             bottom.Controls.Add(_ok); bottom.Controls.Add(cancel); bottom.Controls.Add(untagged); bottom.Controls.Add(_note);
             CancelButton = cancel;
             Controls.Add(_g); Controls.Add(bottom); Controls.Add(top);
@@ -275,13 +269,13 @@ namespace SEBlueprintOrganizer
             var n = _g.Rows.Cast<DataGridViewRow>().Count(r => r.Tag is PbRow && !r.ReadOnly && Equals(r.Cells["tick"].Value, true));
             _ok.Enabled = p != null && n > 0;
             _ok.Text = "Tag " + n + " PB" + (n == 1 ? "" : "s") + (p != null ? " with " + p.PbTag : "");
-            _note.Text = _rows.Count + " PB(s): " + _rows.Count(r => r.Untagged) + " untagged" + (p == null ? "  ·  no open project" : "");
+            _note.Text = Plural.N(_rows.Count, "PB") + ": " + _rows.Count(r => r.Untagged) + " untagged" + (p == null ? "  ·  no open project" : "");
         }
     }
 
     // ---------------- projections ----------------
 
-    class ProjectionsDialog : Form
+    class ProjectionsDialog : QuietForm
     {
         readonly OrganizerForm F;
         readonly BpEntry E;
@@ -331,7 +325,7 @@ namespace SEBlueprintOrganizer
             var close = Theme.Button("Close"); close.Click += (o, ev) => Close();
             _nested = Theme.Button("Clear nested projections", true);
             _nested.Click += (o, ev) => Run(ProjectionClean.Nested, null);
-            _checked = Theme.Button("Clear ticked projections");
+            _checked = Theme.Button("Clear selected projections");
             _checked.ForeColor = Theme.Warn;
             _checked.Click += (o, ev) => Run(ProjectionClean.Selected, _g.Rows.Cast<DataGridViewRow>().Where(r => r.Tag is ProjectorRow && Equals(r.Cells["tick"].Value, true)).Select(r => ((ProjectorRow)r.Tag).Index).ToList());
             bottom.Controls.Add(close); bottom.Controls.Add(_nested); bottom.Controls.Add(_checked);
@@ -365,19 +359,19 @@ namespace SEBlueprintOrganizer
             var with = _rows.Where(r => r.HasProjection).ToList();
             var nested = Projections.Plan(_rows, ProjectionClean.Nested);
             var ticked = _g.Rows.Cast<DataGridViewRow>().Count(r => r.Tag is ProjectorRow && Equals(r.Cells["tick"].Value, true));
-            _sum.Text = _rows.Count + " projector(s), " + with.Count + " holding a projection (" + OrganizerForm.FmtSize(with.Where(r => !r.Nested).Sum(r => r.Bytes)) + "), " + _rows.Count(r => r.Nested && r.HasProjection) + " nested" +
+            _sum.Text = Plural.N(_rows.Count, "projector") + ", " + with.Count + " holding a projection (" + OrganizerForm.FmtSize(with.Where(r => !r.Nested).Sum(r => r.Bytes)) + "), " + _rows.Count(r => r.Nested && r.HasProjection) + " nested" +
                         (nested.Count > 0 ? "  ·  clearing the nested ones frees about " + OrganizerForm.FmtSize(nested.Sum(r => r.Bytes)) + " and " + nested.Sum(r => r.ProjectedBlocks).ToString("N0") + " projected blocks" : "");
             _nested.Enabled = nested.Count > 0;
             _nested.Text = "Clear nested projections (" + nested.Count + ")";
             _checked.Enabled = ticked > 0;
-            _checked.Text = "Clear ticked projections (" + ticked + ")";
+            _checked.Text = "Clear selected projections (" + ticked + ")";
         }
 
         void Run(ProjectionClean mode, List<int> sel)
         {
             var plan = Projections.Plan(_rows, mode, sel);
             if (plan.Count == 0) return;
-            var msg = "Clear " + plan.Count + " projection(s) in " + E.Name + "?\n\n" + string.Join("\n", plan.Take(12).Select(r => "  #" + r.Index + " " + r.Name + (r.Nested ? "  (in " + r.Grid + ")" : "") + "  " + r.ProjectedBlocks.ToString("N0") + " blocks"))
+            var msg = "Clear " + Plural.N(plan.Count, "projection") + " in " + E.Name + "?\n\n" + string.Join("\n", plan.Take(12).Select(r => "  #" + r.Index + " " + r.Name + (r.Nested ? "  (in " + r.Grid + ")" : "") + "  " + r.ProjectedBlocks.ToString("N0") + " blocks"))
                       + (plan.Count > 12 ? "\n  …" : "") + "\n\nThe blueprint is snapshotted to .history first. PBs inside those projections go with them.";
             if (MessageBox.Show(this, msg, OrganizerForm.AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             F.Bg("Clearing projections in " + E.Name, () => Projections.Clean(F.H, E.Path, mode, sel, false, E.Family), r =>
@@ -392,7 +386,7 @@ namespace SEBlueprintOrganizer
 
     // ---------------- compare ----------------
 
-    class CompareDialog : Form
+    class CompareDialog : QuietForm
     {
         class Choice
         {
@@ -496,8 +490,8 @@ namespace SEBlueprintOrganizer
                 var r = t.Item1;
                 ShowPic(_pa, OrganizerForm.ImageFrom(t.Item2)); ShowPic(_pb, OrganizerForm.ImageFrom(t.Item3));
                 if (_pa.Image == null) _pa.BackColor = Theme.Panel;
-                _la.Text = "A  " + r.LabelA + "\n" + r.BlocksA.ToString("N0") + " blocks · " + r.GridsA + " grid(s) · " + OrganizerForm.FmtSize(r.BytesA) + (_pa.Image == null ? " · no thumb" : "");
-                _lb.Text = "B  " + r.LabelB + "\n" + r.BlocksB.ToString("N0") + " blocks · " + r.GridsB + " grid(s) · " + OrganizerForm.FmtSize(r.BytesB) + (_pb.Image == null ? " · no thumb" : "");
+                _la.Text = "A  " + r.LabelA + "\n" + r.BlocksA.ToString("N0") + " blocks · " + Plural.N(r.GridsA, "grid") + " · " + OrganizerForm.FmtSize(r.BytesA) + (_pa.Image == null ? " · no thumb" : "");
+                _lb.Text = "B  " + r.LabelB + "\n" + r.BlocksB.ToString("N0") + " blocks · " + Plural.N(r.GridsB, "grid") + " · " + OrganizerForm.FmtSize(r.BytesB) + (_pb.Image == null ? " · no thumb" : "");
                 _sum.Text = (r.SameHash ? "Same build" : "Different") + "\n" + r.Summary;
                 _sum.ForeColor = r.SameHash ? Theme.Ok : r.ErrorA != null || r.ErrorB != null ? Theme.Bad : Theme.Warn;
                 _g.Rows.Clear();
@@ -509,80 +503,6 @@ namespace SEBlueprintOrganizer
                 GridSort.Apply(_g);
                 _report.Text = string.Join("\r\n", r.Lines(40));
                 F.SetStatus("Compare: " + r.Summary);
-            });
-        }
-    }
-
-    // ---------------- legacy import ----------------
-
-    class LegacyImportDialog : Form
-    {
-        readonly OrganizerForm F;
-        readonly DataGridView _g;
-        readonly Label _sum;
-        readonly Button _import;
-
-        public LegacyImportDialog(OrganizerForm f)
-        {
-            F = f;
-            Dlg.Sizable(this, 1000, 560);
-            Text = "Legacy backups · " + f.P.BackupRoot;
-            var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
-            top.Controls.Add(Dlg.Title("Import legacy _setest-backup into .history"));
-            top.Controls.Add(Dlg.Note("The legacy window used to copy blueprints to " + f.P.BackupRoot + " before a push or a replace, and zipped deleted ones into _deleted. Every write now snapshots to " + (f.H == null ? ".history" : f.H.Root) +
-                                      " instead. Import adds the old backups as snapshots with their original name and date, only into free retention slots (it never pushes out a real snapshot). " +
-                                      "Nothing in _setest-backup is changed or deleted; Restore sidecar and 'bpo deleted restore' still read it.", Theme.Dim, 940));
-            _sum = Dlg.Note("Reading…", Theme.Txt, 940);
-            top.Controls.Add(_sum);
-            _g = Dlg.Grid();
-            _g.AccessibleName = "Legacy backups";
-            OrganizerForm.AddCol(_g, "when", "When", 130);
-            OrganizerForm.AddCol(_g, "kind", "Kind", 80);
-            OrganizerForm.AddCol(_g, "bp", "Blueprint", 220);
-            OrganizerForm.AddCol(_g, "family", "Family", 150);
-            OrganizerForm.AddCol(_g, "size", "Size", 80, DataGridViewContentAlignment.MiddleRight);
-            OrganizerForm.AddCol(_g, "plan", "Plan", 260, fill: true);
-            _g.CellFormatting += (o, ev) =>
-            {
-                if (ev.RowIndex < 0 || _g.Columns[ev.ColumnIndex].Name != "plan") return;
-                var s = ev.Value as string ?? "";
-                ev.CellStyle.ForeColor = s == "import" || s == "imported" ? Theme.Ok : s.StartsWith("failed") ? Theme.Bad : Theme.Dim;
-            };
-            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            var close = Theme.Button("Close"); close.Click += (o, ev) => Close();
-            _import = Theme.Button("Import", true);
-            _import.Click += (o, ev) => Run(false);
-            var open = Theme.Button("Open _setest-backup"); open.Click += (o, ev) => OrganizerForm.OpenFolder(f.P.BackupRoot);
-            bottom.Controls.Add(close); bottom.Controls.Add(_import); bottom.Controls.Add(open);
-            CancelButton = close;
-            Controls.Add(_g); Controls.Add(bottom); Controls.Add(top);
-            _import.Enabled = false;
-            Shown += (o, ev) => Run(true);
-        }
-
-        Func<string, string> FamilyOf()
-        {
-            var map = F.Entries.GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Family, StringComparer.OrdinalIgnoreCase);
-            return n => { string v; return map.TryGetValue(n ?? "", out v) ? v : null; };
-        }
-
-        void Run(bool dry)
-        {
-            var root = F.P.BackupRoot; var h = F.H; var fam = FamilyOf();
-            if (!dry && MessageBox.Show(this, "Import the planned backups into " + h.Root + "?\n\n" + root + " is not changed.", OrganizerForm.AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-            F.Bg(dry ? "Reading legacy backups" : "Importing legacy backups", () => Tuple.Create(LegacyBackups.Import(h, root, dry, fam), LegacyBackups.Scan(root).Count(i => i.Kind == "sidecar")), t =>
-            {
-                var res = t.Item1;
-                _g.Rows.Clear();
-                foreach (var i in res)
-                    _g.Rows.Add(i.WhenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), i.Kind, i.Blueprint, i.Family, OrganizerForm.FmtSize(i.Bytes), i.Status + (i.SnapshotId != null ? " -> " + i.SnapshotId : ""));
-                if (res.Count == 0) _g.Rows.Add("", "", "(nothing to import" + (Directory.Exists(root) ? "" : ": " + root + " does not exist") + ")", "", "", "");
-                GridSort.Apply(_g);
-                int n = res.Count(i => i.Status == "import"), done = res.Count(i => i.Status == "imported");
-                _sum.Text = res.Count + " blueprint backup(s), " + t.Item2 + " sidecar copies (kept for Restore sidecar)  ·  " + (dry ? n + " would be imported, " + (res.Count - n) + " skipped" : done + " imported");
-                _import.Enabled = dry && n > 0;
-                _import.Text = dry ? "Import " + n : "Imported";
-                if (!dry) F.SetStatus("Legacy import: " + done + " snapshot(s) added; " + root + " left unchanged");
             });
         }
     }

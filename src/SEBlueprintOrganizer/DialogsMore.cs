@@ -37,7 +37,7 @@ namespace SEBlueprintOrganizer
                 }
                 var withSc = full.Members.Where(m => m.HasSidecar).Select(m => m.Name).ToList();
                 var head = f.Name + "  —  " + full.Members.Count + " version" + (full.Members.Count == 1 ? "" : "s") + " · " + BlueprintIndex.FormatBytes(full.Bytes) + " on disk · "
-                           + (withSc.Count == 0 ? "grouped by name (no sidecar)" : withSc.Count == full.Members.Count ? "from sidecar family" : "sidecar on " + string.Join(", ", withSc.Take(2)) + (withSc.Count > 2 ? "…" : "") + " · others by name");
+                           + (withSc.Count == 0 ? "grouped by name (no notes file)" : withSc.Count == full.Members.Count ? "from notes file family" : "notes file on " + string.Join(", ", withSc.Take(2)) + (withSc.Count > 2 ? "…" : "") + " · others by name");
                 outRows.Add(new Row { Fam = full, HeaderText = head, Scripts = "" });
                 foreach (var m in members) { Row r; if (byPath.TryGetValue(m.Path, out r)) outRows.Add(r); }
             }
@@ -56,7 +56,7 @@ namespace SEBlueprintOrganizer
         {
             var f = CurrentFamily();
             if (f == null || _pusher == null) return;
-            ConfirmAndDelete(Families.KeepNewest(f, _index.Entries, _pusher.DeletedDays));
+            ConfirmAndDelete(Families.KeepNewest(f, _index.Entries));
         }
 
         void FamCanonical()
@@ -74,8 +74,8 @@ namespace SEBlueprintOrganizer
             var f = e2 == null ? null : Families.Find(_index.Entries, e2.Family);
             Fill();
             if (f == null || f.Members.Count < 2) return;
-            if (MessageBox.Show(this, r.E.Name + " is now ★ canonical in family " + f.Name + ".\n\nAlso delete the other " + (f.Members.Count - 1) + " version(s)? You will see the list and sizes first.", "Keep selected", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            ConfirmAndDelete(Families.KeepSelected(f, _index.Entries, new[] { r.E.Name }, _pusher.DeletedDays));
+            if (MessageBox.Show(this, r.E.Name + " is now ★ canonical in family " + f.Name + ".\n\nAlso delete the other " + Plural.N((f.Members.Count - 1), "version") + "? You will see the list and sizes first.", "Keep selected", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            ConfirmAndDelete(Families.KeepSelected(f, _index.Entries, new[] { r.E.Name }));
         }
 
         void FamDeleteOlder()
@@ -97,14 +97,14 @@ namespace SEBlueprintOrganizer
                 bar.Controls.Add(cancel); bar.Controls.Add(ok); d.Controls.Add(bar);
                 d.AcceptButton = ok; d.CancelButton = cancel;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                ConfirmAndDelete(Families.OlderThan(f, _index.Entries, dt.Value, _pusher.DeletedDays));
+                ConfirmAndDelete(Families.OlderThan(f, _index.Entries, dt.Value));
             }
         }
 
         void FamEditSidecar()
         {
             var r = Current();
-            if (r == null || r.IsHeader || _pusher == null) { MessageBox.Show(this, "Select a blueprint.", "Edit sidecar", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (r == null || r.IsHeader || _pusher == null) { MessageBox.Show(this, "Select a blueprint.", "Edit notes", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             using (var f = new SidecarForm(_pusher, _index, r.E.Path, _projects, null))
                 if (f.ShowDialog(this) == DialogResult.OK) { _index.UpdateSidecars(); Fill(); }
         }
@@ -113,15 +113,15 @@ namespace SEBlueprintOrganizer
         {
             var r = Current();
             if (r == null || r.IsHeader || _pusher == null) return;
-            if (!r.E.SidecarMissing) { MessageBox.Show(this, r.E.Name + " has no missing sidecar.", "Restore sidecar", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (!r.E.SidecarMissing) { MessageBox.Show(this, r.E.Name + " has no missing notes file.", "Restore notes file", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             try
             {
                 string from;
                 var path = _pusher.RestoreSidecar(_index, r.E.Path, out from);
                 _index.UpdateSidecars(); Fill();
-                MessageBox.Show(this, "Restored " + path + "\nfrom " + from, "Restore sidecar", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Restored " + path + "\nfrom " + from, "Restore notes file", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Restore sidecar", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Restore notes file", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
         }
 
         async void ConfirmAndDelete(DeletePlan plan)
@@ -134,7 +134,7 @@ namespace SEBlueprintOrganizer
                 return;
             }
             var folder = _pusher.History.Root;
-            var msg = "Delete " + plan.Delete.Count + " blueprint(s) of family " + plan.Family + "?\n\n"
+            var msg = "Delete " + Plural.N(plan.Delete.Count, "blueprint") + " of family " + plan.Family + "?\n\n"
                       + string.Join("\n", plan.Delete.Select(d => "  delete  " + d.Name + "   " + d.Changed.ToString("yyyy-MM-dd HH:mm") + "   " + BlueprintIndex.FormatBytes(d.FolderBytes)))
                       + "\n\n" + kept + (prot.Length > 0 ? "\n" + prot : "")
                       + "\n\nFrees " + BlueprintIndex.FormatBytes(plan.Bytes) + " on disk. Each folder is snapshotted first to\n" + folder + "\n(about " + BlueprintIndex.FormatBytes(plan.EstimatedZipBytes) + "); the snapshots follow the family's retention (newest " + _pusher.History.KeepPerFamily + ").\nUndo with: bpo deleted restore <name>";
@@ -144,75 +144,16 @@ namespace SEBlueprintOrganizer
             {
                 var list = plan.Delete.ToList();
                 var done = await Task.Run(() => _pusher.DeleteBlueprints(list));
-                MessageBox.Show(this, "Deleted " + done.Count + " blueprint(s). Snapshots: " + string.Join(", ", done.Select(d => d.SnapshotId)) + " in " + folder + ".", "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                MessageBox.Show(this, "Deleted " + Plural.N(done.Count, "blueprint") + ". Snapshots: " + string.Join(", ", done.Select(d => d.SnapshotId)) + " in " + folder + ".", "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message + "\n\nNothing was deleted without a checked snapshot.", "Delete failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             finally { Enabled = true; Cursor = Cursors.Default; var _r = _index.RefreshAsync(); }
         }
     }
 
-    // ---------------- group add / edit ----------------
-
-    class GroupForm : Form
-    {
-        readonly AppSettings S;
-        readonly GroupDef _edit;
-        readonly TextBox _code, _name, _notes, _recipe;
-        readonly CheckedListBox _members;
-        readonly Label _err;
-        public GroupDef Result;
-
-        public GroupForm(AppSettings s, GroupDef edit)
-        {
-            S = s; _edit = edit;
-            Theme.Dialog(this);
-            Text = edit == null ? "Add group" : "Edit group " + edit.CodeU; ClientSize = new Size(540, 430);
-            Func<string, int, Label> lab = (t, y) => { var l = new Label { Text = t, Left = 14, Top = y + 3, Width = 96, ForeColor = Theme.Dim }; Controls.Add(l); return l; };
-            Func<int, int, TextBox> box = (y, h) => { var t = new TextBox { Left = 116, Top = y, Width = 406, Height = h, Multiline = h > 24, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle }; Controls.Add(t); return t; };
-            Controls.Add(new Label { Text = "Scripts tested together. A group push writes every member into the PBs carrying its own tag; blueprints are named " + s.TestPrefix + "<group>-<setup>. Saved in settings.json.", Left = 14, Top = 10, Width = 510, Height = 34, ForeColor = Theme.Dim });
-            lab("Code", 52); _code = box(50, 22); _code.Width = 120; _code.CharacterCasing = CharacterCasing.Upper; _code.MaxLength = 6;
-            lab("Name", 84); _name = box(82, 22);
-            lab("Members", 116);
-            _members = new CheckedListBox { Left = 116, Top = 114, Width = 406, Height = 130, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, CheckOnClick = true };
-            foreach (var p in s.Projects) _members.Items.Add(p.Code + "  ·  " + p.Name, edit != null && edit.Members.Contains(p.Code, StringComparer.OrdinalIgnoreCase));
-            if (edit != null) foreach (var m in edit.Members.Where(m => s.Find(m) == null)) _members.Items.Add(m + "  ·  (not open)", true);
-            Controls.Add(_members);
-            lab("Notes", 254); _notes = box(252, 60);
-            lab("Recipe file", 324); _recipe = box(322, 22); _recipe.Width = 320;
-            var browse = Theme.Button("Browse…"); browse.Left = 444; browse.Top = 320; Controls.Add(browse);
-            browse.Click += (o, e) => { using (var od = new OpenFileDialog { Filter = "recipe.json|*.json", Title = "Group recipe (optional)" }) if (od.ShowDialog(this) == DialogResult.OK) _recipe.Text = od.FileName; };
-            Controls.Add(new Label { Text = "Optional. Empty = use the members' recipe.json setups with the same name.", Left = 116, Top = 348, Width = 406, ForeColor = Theme.Dim });
-            _err = new Label { Left = 14, Top = 372, Width = 510, Height = 18, ForeColor = Theme.Bad };
-            Controls.Add(_err);
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
-            var ok = Theme.Button(edit == null ? "Add group" : "Save", true);
-            var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
-            bar.Controls.Add(cancel); bar.Controls.Add(ok); Controls.Add(bar);
-            AcceptButton = ok; CancelButton = cancel;
-            if (edit != null) { _code.Text = edit.CodeU; _code.ReadOnly = true; _name.Text = edit.Name; _notes.Text = edit.Notes; _recipe.Text = edit.Recipe; }
-            ok.Click += (o, e) => Save();
-        }
-
-        void Save()
-        {
-            var members = _members.CheckedItems.Cast<string>().Select(x => x.Split(' ')[0].Trim()).ToList();
-            var g = new GroupDef
-            {
-                Code = _code.Text.Trim(), Name = _name.Text.Trim(), Members = members,
-                Notes = string.IsNullOrWhiteSpace(_notes.Text) ? null : _notes.Text.Trim(),
-                Recipe = string.IsNullOrWhiteSpace(_recipe.Text) ? null : _recipe.Text.Trim(),
-            };
-            var err = S.AddGroup(g, _edit != null);
-            if (err != null) { _err.Text = err; return; }
-            Result = S.FindGroup(g.CodeU);
-            DialogResult = DialogResult.OK;
-            Close();
-        }
-    }
-
     // ---------------- sidecar editor ----------------
 
-    class SidecarForm : Form
+    class SidecarForm : QuietForm
     {
         readonly Pusher P;
         readonly BlueprintIndex _index;
@@ -231,7 +172,7 @@ namespace SEBlueprintOrganizer
             var name = Path.GetFileName(_dir);
             string err;
             _sc = Sidecar.TryLoad(_dir, out err);
-            if (err != null) MessageBox.Show(err + "\n\nSaving replaces it (the old file is backed up first).", "Sidecar unreadable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (err != null) MessageBox.Show(err + "\n\nSaving replaces it (the old file is backed up first).", "Notes file unreadable", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             _existed = _sc != null;
             if (_sc == null)
             {
@@ -240,13 +181,12 @@ namespace SEBlueprintOrganizer
                 string c2, s2;
                 if (Recipes.SplitTestName(p.S.TestPrefix, name, out c2, out s2))
                 {
-                    var g = p.S.FindGroup(c2);
-                    if (g != null) foreach (var m in g.Members) _sc.AddScript(m); else if (p.S.Find(c2) != null) _sc.AddScript(c2);
+                    if (p.S.Find(c2) != null) _sc.AddScript(c2);
                 }
             }
             _wasCanonical = _sc.Canonical;
             Theme.Dialog(this);
-            Text = "Edit sidecar  ·  " + name + "\\" + Sidecar.FileName + (_existed ? "" : "  (new)"); ClientSize = new Size(760, 640);
+            Text = "Edit notes  ·  " + name + "\\" + Sidecar.FileName + (_existed ? "" : "  (new)"); ClientSize = new Size(760, 640);
             Func<string, int, Label> lab = (t, y) => { var l = new Label { Text = t, Left = 14, Top = y + 3, Width = 96, ForeColor = Theme.Dim }; Controls.Add(l); return l; };
             Func<int, int, int, TextBox> box = (y, w, h) => { var t = new TextBox { Left = 116, Top = y, Width = w, Height = h, Multiline = h > 24, ScrollBars = h > 24 ? ScrollBars.Vertical : ScrollBars.None, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle }; Controls.Add(t); return t; };
             lab("Family", 14); _family = box(12, 300, 22); _family.Text = _sc.Family;
@@ -294,11 +234,11 @@ namespace SEBlueprintOrganizer
             {
                 Left = 14, Top = 480, Width = 730, Height = 96, ForeColor = Theme.Dim,
                 Text = "SHA, branch and time are filled in on every push; set Tested to true / false after you ran the test in game (null = not run yet).\n\n" +
-                       "Open check: the game ignores this file, but whether an in-game Ctrl+B re-save keeps setest-bp.json in the blueprint folder is not yet known. SE Blueprint Organizer notices if it disappears and offers to restore it.\n\n" +
-                       "Save rewrites only the sidecar (the snapshots in Blueprints\\.history keep earlier versions of it). bp.sbc is not touched.",
+                       "Open check: the game ignores this file, but whether an in-game Ctrl+B re-save keeps bpo-notes.json in the blueprint folder is not yet known. SE Blueprint Organizer notices if it disappears and offers to restore it.\n\n" +
+                       "Save rewrites only the notes file (the snapshots in Blueprints\\.history keep earlier versions of it). bp.sbc is not touched.",
             });
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
-            var ok = Theme.Button("Save sidecar", true);
+            var ok = Theme.Button("Save notes", true);
             var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
             bar.Controls.Add(cancel); bar.Controls.Add(ok); Controls.Add(bar);
             CancelButton = cancel;
@@ -322,7 +262,7 @@ namespace SEBlueprintOrganizer
         void Save()
         {
             _pushes.EndEdit();
-            if (string.IsNullOrWhiteSpace(_family.Text)) { MessageBox.Show(this, "Family cannot be empty.", "Sidecar", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
+            if (string.IsNullOrWhiteSpace(_family.Text)) { MessageBox.Show(this, "Family cannot be empty.", "Notes file", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             _sc.Family = _family.Text.Trim();
             _sc.Version = _version.Text.Trim();
             _sc.Notes = string.IsNullOrWhiteSpace(_notes.Text) ? null : _notes.Text.Replace("\r\n", "\n").TrimEnd();
@@ -339,8 +279,7 @@ namespace SEBlueprintOrganizer
             if (!_canonical.Checked) _sc.Canonical = false;
             try
             {
-                var bk = P.SaveSidecar(_dir, _sc);
-                if (bk != null) Log.Info(Path.GetFileName(_dir) + ": old sidecar backed up to " + bk);
+                P.SaveSidecar(_dir, _sc);
                 if (_canonical.Checked && _index != null)
                 {
                     foreach (var c in P.SetCanonical(_index, _dir)) Log.Info(c);
@@ -350,13 +289,13 @@ namespace SEBlueprintOrganizer
                 DialogResult = DialogResult.OK;
                 Close();
             }
-            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Save sidecar", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "Save notes", MessageBoxButtons.OK, MessageBoxIcon.Error); }
         }
     }
 
     // ---------------- Check / Apply setup ----------------
 
-    class SetupForm : Form
+    class SetupForm : QuietForm
     {
         readonly Pusher P;
         readonly string _dir;
@@ -447,7 +386,7 @@ namespace SEBlueprintOrganizer
             if (rr != null) foreach (var n in rr.SetupNames) _setup.Items.Add(n);
             if (r.SetupName != null) { var i = _setup.Items.IndexOf(r.SetupName); if (i < 0) i = _setup.Items.Add(r.SetupName); _setup.SelectedIndex = i; }
             _loading = false;
-            _head.Text = r.Blueprint + (r.Target != null ? "  ·  " + (r.IsGroup ? "group " : "") + r.Target + "  ·  setup " + (r.SetupName ?? "?") : "");
+            _head.Text = r.Blueprint + (r.Target != null ? "  ·  " + r.Target + "  ·  setup " + (r.SetupName ?? "?") : "");
             _desc.Text = (string.IsNullOrEmpty(r.Description) ? "" : r.Description + "   ") + (r.Sources.Count > 0 ? "recipe: " + string.Join("; ", r.Sources) : "");
             _items.BeginUpdate();
             _items.Items.Clear();
@@ -473,7 +412,7 @@ namespace SEBlueprintOrganizer
             foreach (var t in r.Tags) w.Add("PB tag   #" + t.PbIndex + " '" + t.PbName + "'  +  " + t.Tag);
             foreach (var t in r.BlockTags) w.Add("Block tag  " + t.Tag + "  →  " + t.Label + "  (" + t.Where + ")");
             foreach (var c in r.CustomData) w.Add("Custom Data [" + c.Section + "] → " + c.Label + ": " + (c.Result == IniSections.MergeResult.Added ? "add section" : c.Result == IniSections.MergeResult.KeysAdded ? "add keys " + string.Join(", ", c.Keys) : "replace section"));
-            if (r.SidecarChanges && r.SidecarAfter != null) w.Add("Sidecar  " + Sidecar.FileName + (r.SidecarBefore == null ? " (new)" : " (update)") + ": family " + r.SidecarAfter.Family + ", scripts [" + string.Join(", ", r.SidecarAfter.Scripts) + "]" + (r.SidecarAfter.Tags.Count > 0 ? ", tags [" + string.Join(", ", r.SidecarAfter.Tags) + "]" : "") + (r.SidecarAfter.Canonical ? ", canonical kept" : ""));
+            if (r.SidecarChanges && r.SidecarAfter != null) w.Add("Notes file  " + Sidecar.FileName + (r.SidecarBefore == null ? " (new)" : " (update)") + ": family " + r.SidecarAfter.Family + ", scripts [" + string.Join(", ", r.SidecarAfter.Scripts) + "]" + (r.SidecarAfter.Tags.Count > 0 ? ", tags [" + string.Join(", ", r.SidecarAfter.Tags) + "]" : "") + (r.SidecarAfter.Canonical ? ", canonical kept" : ""));
             if (!r.HasWrites) w.Add("(nothing to write)");
             _writes.Text = string.Join("\r\n", w);
             var unfixedTags = r.Items.Where(i => i.Kind == CheckKind.PbTag && !i.Ok && !i.Fixable).ToList();
@@ -482,9 +421,9 @@ namespace SEBlueprintOrganizer
             _apply.Enabled = r.HasWrites;
             _apply.Text = r.RequiredMissing > 0 && r.HasWrites ? "Apply anyway" : "Apply";
             _summary.ForeColor = r.RequiredMissing > 0 ? Theme.Warn : Theme.Ok;
-            _summary.Text = (r.RequiredMissing == 0 ? "Ready: every required item is there" + (r.HasWrites ? " once applied." : ".") : r.RequiredMissing + " required item(s) missing. Apply still writes tags, Custom Data and the sidecar; build the rest in game, then Re-check. Apply never creates blocks.")
+            _summary.Text = (r.RequiredMissing == 0 ? "Ready: every required item is there" + (r.HasWrites ? " once applied." : ".") : Plural.N(r.RequiredMissing, "required item") + " missing. Apply still writes tags, Custom Data and the notes file; build the rest in game, then Re-check. Apply never creates blocks.")
                             + (r.OptionalMissing > 0 ? "  " + r.OptionalMissing + " optional missing." : "")
-                            + (r.HasWrites ? "\nAfter Apply: re-save with Ctrl+B in game once and check setest-bp.json is still in the folder." : "");
+                            + (r.HasWrites ? "\nAfter Apply: re-save with Ctrl+B in game once and check bpo-notes.json is still in the folder." : "");
         }
 
         void PickTags()
@@ -496,7 +435,7 @@ namespace SEBlueprintOrganizer
             {
                 var proj = P.S.Find(it.Code);
                 if (proj == null) continue;
-                using (var f = new PickerForm("Tag " + proj.PbTag + " in " + info.Name, "No programmable block carries " + proj.PbTag + ". Pick the one(s) that should run " + proj.Code + ": Apply adds ' " + proj.PbTag + "' to their names (nothing is written until you press Apply).", info.Pbs, "Use for " + proj.Code, "Skip"))
+                using (var f = new PickerForm("Tag " + proj.PbTag + " in " + info.Name, "No programmable block carries " + proj.PbTag + ". Pick the programmable block that should run " + proj.Code + ": Apply adds ' " + proj.PbTag + "' to their names (nothing is written until you press Apply).", info.Pbs, "Use for " + proj.Code, "Skip"))
                 {
                     if (f.ShowDialog(this) != DialogResult.OK || f.Selected.Count == 0) continue;
                     _opts.TagPicks[proj.Code] = f.Selected.Select(b => b.Index).ToList();
@@ -508,7 +447,7 @@ namespace SEBlueprintOrganizer
         void Apply()
         {
             if (_rep == null || !_rep.HasWrites) return;
-            if (_rep.RequiredMissing > 0 && MessageBox.Show(this, _rep.RequiredMissing + " required item(s) are still missing (they need building in game).\n\nWrite the tags, Custom Data and sidecar anyway?", "Apply anyway?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (_rep.RequiredMissing > 0 && MessageBox.Show(this, Plural.N(_rep.RequiredMissing, "required item") + (_rep.RequiredMissing == 1 ? " is" : " are") + " still missing (they need building in game).\n\nWrite the tags, Custom Data and notes file anyway?", "Apply anyway?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
             Cursor = Cursors.WaitCursor;
             try
             {
@@ -524,7 +463,7 @@ namespace SEBlueprintOrganizer
 
     // ---------------- missing sidecars ----------------
 
-    class MissingSidecarsForm : Form
+    class MissingSidecarsForm : QuietForm
     {
         readonly Pusher P;
         readonly BlueprintIndex _index;
@@ -534,14 +473,14 @@ namespace SEBlueprintOrganizer
         {
             P = p; _index = index;
             Theme.Dialog(this);
-            Text = "Missing blueprint sidecars"; ClientSize = new Size(720, 380);
+            Text = "Missing blueprint notes files"; ClientSize = new Size(720, 380);
             Controls.Add(new Label
             {
                 Dock = DockStyle.Top, Height = 58, Padding = new Padding(12, 10, 12, 0), ForeColor = Theme.Dim,
-                Text = "These blueprints had a setest-bp.json before and do not now (for example the game re-saved them with Ctrl+B and dropped it). Restore writes back the last content SE Blueprint Organizer saw (from the index, else the newest snapshot, else a legacy _setest-backup copy).",
+                Text = "These blueprints had a bpo-notes.json before and do not now (for example the game re-saved them with Ctrl+B and dropped it). Restore writes back the last content SE Blueprint Organizer saw (from the index, else the newest snapshot, else a legacy _setest-backup copy).",
             });
             _list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HideSelection = false };
-            _list.Columns.Add("Blueprint", 380); _list.Columns.Add("Sidecar last seen", 160); _list.Columns.Add("bp.sbc changed", 150);
+            _list.Columns.Add("Blueprint", 380); _list.Columns.Add("Notes file last seen", 160); _list.Columns.Add("bp.sbc changed", 150);
             ListSort.Enable(_list);
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var close = Theme.Button("Close"); close.DialogResult = DialogResult.Cancel;
@@ -577,7 +516,7 @@ namespace SEBlueprintOrganizer
             }
             _index.UpdateSidecars();
             Fill();
-            if (errs.Count > 0) MessageBox.Show(this, string.Join("\n", errs), "Sidecars", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            if (errs.Count > 0) MessageBox.Show(this, string.Join("\n", errs), "Notes files", MessageBoxButtons.OK, MessageBoxIcon.Warning);
         }
     }
 }

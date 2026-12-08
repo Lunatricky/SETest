@@ -11,9 +11,9 @@ namespace SEBlueprintOrganizer
     /// <summary>Command line front end. Exit codes: 0 ok, 1 error, 2 needs a decision (--pick / --all / --force), 3 nothing to push to.</summary>
     static partial class Cli
     {
-        const string Usage = @"SE Blueprint Organizer (bpo, alias setest) - Space Engineers blueprints and script updates
+        const string Usage = @"SE Blueprint Organizer (bpo) - Space Engineers blueprints and script updates
 
-  SEBlueprintOrganizer.exe                       open the SE Blueprint Organizer window (the legacy push / watcher window is under Tools)
+  SEBlueprintOrganizer.exe                       open the SE Blueprint Organizer window (the push and watch window is under Tools)
   bpo list [--code FS] [--blueprint NAME]
                                    TEST-* blueprints (or one) and their programmable blocks
   bpo list --name TEXT [--since 2026-12-01|7d] [--sort name|created|changed|size|grids|blocks] [--reverse]
@@ -25,20 +25,25 @@ namespace SEBlueprintOrganizer
                                    put the deployed script into TEST-<code>-* blueprints (or NAME)
   bpo copy <source> --code FS --setup DockShip [--force]
                                    copy a blueprint folder to TEST-<code>-<setup> (source is left unchanged;
-                                   the copy gets a setest-bp.json with the source's family)
+                                   the copy gets a bpo-notes.json with the source's family)
   bpo watch [--clear-customdata]
                                    push automatically after every MDK deploy (Ctrl+C to stop)
-  bpo project list              the open projects and what their setest.json says
+  bpo project list              the projects in the list and what their blueprint-organizer.json says
   bpo project add <folder> [--create [--code X] [--name N] [--pb-tag T] [--deploy D] [--sections ""A;B;C""] [--owns-pb-data]]
-                                   open a project; --create writes a setest.json first if the folder has none
-  bpo project remove <code>     close a project (only removes it from the list, deletes nothing)
+                                   add a project; --create writes a blueprint-organizer.json first if the folder has none
+  bpo project remove <code>     remove a project from the list (deletes nothing)
   bpo roundtrip [--blueprint NAME | --all]
                                    read-only: check a blueprint re-saves byte-identical
-  bpo config                    show settings.json path and the open projects
+  bpo config                    show the data folder, settings.json path and the projects in the list
+  bpo migrate [--dry-run] [--app-folder DIR[;DIR]]
+                                   one-time move to the current file names: the blueprints' notes files, each project's
+                                   manifest, the log and the data files (into data\ next to the exe). --dry-run only
+                                   counts. --app-folder also migrates the data files of another copy of the app.
+                                   Safe to run twice.
   bpo help
 
-Codes come from each project's setest.json.
---clear-customdata      remove only the Custom Data sections the script's setest.json lists (other scripts' data stays)
+Codes come from each project's blueprint-organizer.json.
+--clear-customdata      remove only the Custom Data sections the script's blueprint-organizer.json lists (other scripts' data stays)
 --wipe-all-customdata   DANGEROUS: empty the Custom Data of EVERY block in the blueprint
 --pick   choose the block(s) when none carries the tag (each gets ' <tag>' appended to its name), or some of several tagged.
          Repeat the flag or pass a comma list: --pick #0,#2   --pick #0 --pick #2
@@ -55,7 +60,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             public string Get(string f) { string v; return Flags.TryGetValue(f, out v) ? v : null; }
         }
 
-        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code", "--name", "--pb-tag", "--deploy", "--sections", "--since", "--sort", "--setup" };
+        static readonly HashSet<string> ValueFlags = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "--blueprint", "--pick", "--script", "--code", "--name", "--pb-tag", "--deploy", "--sections", "--since", "--sort", "--setup", "--app-folder" };
 
         static Args Parse(IEnumerable<string> raw)
         {
@@ -110,6 +115,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 {
                     case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore + UsageOrganizer + UsageFind); return 0;
                     case "config": return Config(s);
+                    case "migrate": return MigrateCmd(s, a);
                     case "project": return ProjectCmd(s, a);
                     case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
                     case "index": return IndexCmd(p, a);
@@ -131,13 +137,34 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             catch (Exception ex) { Log.Error(ex.Message); return 1; }
         }
 
+        static int MigrateCmd(AppSettings s, Args a)
+        {
+            bool dry = a.Has("--dry-run");
+            var folders = new List<string> { Program.ExeDir };
+            if (a.Get("--app-folder") != null) folders.AddRange(a.Get("--app-folder").Split(new[] { ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()));
+            Console.WriteLine((dry ? "DRY RUN (nothing is renamed)" : "Migrating") + ": blueprints in " + AppSettings.Expand(s.BlueprintsDir) + ", " + Plural.N(s.ProjectFolders.Count, "project folder") + " from settings.json, app folders: " + string.Join("; ", folders));
+            var r = Migration.Run(s, dry, folders);
+            foreach (var i in r.Items.Where(x => x.Kind != "notes" || x.Status != (dry ? "would rename" : "renamed") || a.Has("--detail")))
+                Console.WriteLine("  " + i.Status.PadRight(13) + i.Kind.PadRight(9) + i.From + (i.To != null ? "  ->  " + i.To : "") + (i.Message != null ? "   (" + i.Message + ")" : ""));
+            Console.WriteLine();
+            string verb = dry ? "would be renamed" : "renamed";
+            Console.WriteLine("notes files:       " + r.Done("notes") + " " + verb + " (" + Plural.N(r.BlueprintFolders, "blueprint folder") + " looked at), " + r.Count("notes", "conflict") + " conflicts, " + r.Count("notes", "failed") + " failed");
+            Console.WriteLine("project manifests: " + r.Done("manifest") + " " + verb + " (" + Plural.N(r.ProjectFolders, "project folder") + " looked at), " + r.Count("manifest", "conflict") + " conflicts, " + r.Count("manifest", "failed") + " failed");
+            Console.WriteLine("other data files:  " + r.Done("file") + " " + verb + ", " + r.Count("file", "conflict") + " conflicts, " + r.Count("file", "failed") + " failed");
+            if (r.IndexRefreshed) Console.WriteLine("bpindex.json:      refreshed; " + Plural.N(r.IndexMissingNotes ?? 0, "blueprint") + " with a missing notes file");
+            if (!dry) { Directory.CreateDirectory(AppPaths.DataDir); Log.Init(AppPaths.LogPath); Log.Info("bpo migrate: " + r.Done("notes") + " notes files, " + r.Done("manifest") + " manifests, " + r.Done("file") + " other files renamed or moved"); }
+            if (!dry && r.Done("manifest") > 0) Console.WriteLine("The renamed manifests are uncommitted changes in their repos (the old file shows as deleted, the new one as untracked); commit them there when you are ready.");
+            if (r.Failed > 0) return 1;
+            return r.Conflicts > 0 ? 2 : 0;
+        }
+
         static int Config(AppSettings s)
         {
+            Console.WriteLine("data:     " + AppPaths.DataDir + (AppPaths.UsedFallback ? "  (program folder not writable)" : ""));
             Console.WriteLine("settings: " + Program.SettingsPath);
             Console.WriteLine("log:      " + Log.FilePath);
             Console.WriteLine("blueprints: " + AppSettings.Expand(s.BlueprintsDir));
             Console.WriteLine("snapshots:  " + System.IO.Path.Combine(AppSettings.Expand(s.BlueprintsDir), ".history"));
-            Console.WriteLine("legacy backups (read only): " + AppSettings.Expand(s.BackupDir));
             Console.WriteLine("deploys:    " + AppSettings.Expand(s.IngameScriptsDir));
             return ProjectList(s);
         }
@@ -173,8 +200,8 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 case "find": return ProjectFindCmd(s, a);
                 case "remove": case "close":
                     if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo project remove <code>"); return 1; }
-                    if (!s.RemoveProject(a.Pos[1])) { Console.Error.WriteLine("No open project '" + a.Pos[1] + "'."); return 1; }
-                    Console.WriteLine("Closed " + a.Pos[1] + ". Nothing was deleted.");
+                    if (!s.RemoveProject(a.Pos[1])) { Console.Error.WriteLine("No project '" + a.Pos[1] + "' in the list."); return 1; }
+                    Console.WriteLine("Removed " + a.Pos[1] + " from the list. Nothing was deleted.");
                     return 0;
                 case "add": case "open":
                     {
@@ -188,7 +215,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                             {
                                 bool found;
                                 var g = Manifest.Guess(folder, s, out found);
-                                Console.Error.WriteLine("No " + Manifest.FileName + " (or " + Manifest.LegacyFileName + ") in " + folder + ".");
+                                Console.Error.WriteLine("No " + Manifest.FileName + " in " + folder + ".");
                                 Console.Error.WriteLine("Create one with: bpo project add \"" + folder + "\" --create   (guess: code " + g.Code + ", name '" + g.Name + "', deploy '" + g.Deploy + "'" + (found ? "" : ", deploy not found yet") + ")");
                                 return 1;
                             }
@@ -230,12 +257,12 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
 
         static BlueprintIndex OpenIndex(Pusher p)
         {
-            return BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), p.BlueprintsDir);
+            return BlueprintIndex.LoadCache(AppPaths.IndexPath, p.BlueprintsDir);
         }
 
         static int IndexCmd(Pusher p, Args a)
         {
-            var cache = Path.Combine(Program.ExeDir, "bpindex.json");
+            var cache = AppPaths.IndexPath;
             if (a.Has("--rebuild") && File.Exists(cache)) File.Delete(cache);
             var idx = OpenIndex(p);
             var st = idx.Refresh();
@@ -296,7 +323,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                     BlueprintIndex.FormatBytes(e.FolderBytes), e.GridSize, e.Grids, e.Blocks, e.Error != null ? "ERROR " + e.Error : r.Scripts));
                 if (a.Has("--detail"))
                 {
-                    Console.WriteLine("      family " + e.Family + (e.Canonical ? " ★" : "") + (e.HasSidecar ? "  (sidecar" + (e.Version != null ? " " + e.Version : "") + ")" : e.SidecarMissing ? "  (SIDECAR MISSING: bpo sidecar restore)" : "  (from name)") + (e.Tags.Count > 0 ? "  tags " + e.TagsText : ""));
+                    Console.WriteLine("      family " + e.Family + (e.Canonical ? " ★" : "") + (e.HasSidecar ? "  (notes file" + (e.Version != null ? " " + e.Version : "") + ")" : e.SidecarMissing ? "  (Notes file missing: bpo notes restore)" : "  (from name)") + (e.Tags.Count > 0 ? "  tags " + e.TagsText : ""));
                     foreach (var pb in e.Pbs) Console.WriteLine("      PB \"" + pb.Name + "\"  " + (pb.Stamp ?? "(no stamp)") + (pb.Projected ? "  [in " + pb.Projection + "]" : ""));
                 }
             }
@@ -330,7 +357,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
                 {
                     var bp = BlueprintFile.ReadInfo(d);
                     if (bp.Error != null) throw new System.Exception(bp.Error);
-                    Console.WriteLine(bp.Name + "  (" + bp.Grids + " grid(s), " + bp.Pbs.Count + " programmable block(s)" + (File.Exists(Path.Combine(d, "bp.sbcB5")) ? ", has bp.sbcB5" : "") + ")");
+                    Console.WriteLine(bp.Name + "  (" + Plural.N(bp.Grids, "grid") + ", " + Plural.N(bp.Pbs.Count, "programmable block") + (File.Exists(Path.Combine(d, "bp.sbcB5")) ? ", has bp.sbcB5" : "") + ")");
                     PrintBlocks(bp.Pbs, ltag);
                 }
                 catch (Exception ex) { Console.WriteLine(Path.GetFileName(d) + "  ERROR " + ex.Message); }
@@ -447,8 +474,6 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
         static int Push(Pusher p, Args a)
         {
             if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo push <code> [options]. See bpo help."); return 1; }
-            var grp = p.S.Find(a.Pos[0]) == null ? p.S.FindGroup(a.Pos[0]) : null;
-            if (grp != null) return PushGroupCmd(p, a, grp);
             var o = new PushOptions
             {
                 Code = a.Pos[0].ToUpperInvariant(),

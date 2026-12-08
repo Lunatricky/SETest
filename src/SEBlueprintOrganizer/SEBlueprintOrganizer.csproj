@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <!-- Console subsystem so `bpo push ...` (or `setest push ...`) prints and returns exit codes; with no args the console is released and the window opens. -->
+    <!-- Console subsystem so `bpo push ...` prints and returns exit codes; with no args the console is released and the window opens. -->
     <OutputType>Exe</OutputType>
     <TargetFramework>net48</TargetFramework>
     <LangVersion>7.3</LangVersion>
@@ -17,10 +17,8 @@
     <ProjectReference Include="..\SEBlueprintOrganizer.Core\SEBlueprintOrganizer.Core.csproj" />
   </ItemGroup>
   <Target Name="CliAliases" AfterTargets="Build">
-    <!-- bpo.exe (the command line name) and setest.exe (old name, alias): copies of the app exe. -->
+    <!-- bpo.exe (the command line name): a copy of the app exe. -->
     <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(TargetDir)bpo.exe" SkipUnchangedFiles="true" />
-    <Copy SourceFiles="$(TargetPath)" DestinationFiles="$(TargetDir)setest.exe" SkipUnchangedFiles="true" />
     <Copy SourceFiles="$(TargetPath).config" DestinationFiles="$(TargetDir)bpo.exe.config" SkipUnchangedFiles="true" Condition="Exists('$(TargetPath).config')" />
-    <Copy SourceFiles="$(TargetPath).config" DestinationFiles="$(TargetDir)setest.exe.config" SkipUnchangedFiles="true" Condition="Exists('$(TargetPath).config')" />
   </Target>
 </Project>

@@ -15,7 +15,7 @@ namespace SEBlueprintOrganizer
             var idx = OpenIndex(p);
             var dir = FindBp(p, idx, a.Pos[0]);
             var rows = PbTagging.List(dir, p.S.Projects);
-            Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, dir) + ": " + rows.Count + " programmable block(s), " + rows.Count(r => r.Untagged) + " untagged");
+            Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, dir) + ": " + Plural.N(rows.Count, "programmable block") + ", " + rows.Count(r => r.Untagged) + " untagged");
             foreach (var r in rows)
                 Console.WriteLine(("#" + r.Index).PadRight(5) + Trunc(r.Name, 40).PadRight(42) + (r.Codes.Count == 0 ? "untagged" : r.CodesText).PadRight(12) + (r.Stamp ?? (r.HasProgram ? "(script, no stamp)" : "(empty)")).PadRight(20) + r.Grid);
             return 0;
@@ -71,9 +71,9 @@ namespace SEBlueprintOrganizer
             var idx = OpenIndex(p);
             var dir = FindBp(p, idx, a.Pos[0]);
             var rows = Projections.List(dir);
-            Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, dir) + ": " + rows.Count + " projector(s), " + rows.Count(r => r.HasProjection) + " holding a projection, " + rows.Count(r => r.Nested && r.HasProjection) + " nested");
+            Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, dir) + ": " + Plural.N(rows.Count, "projector") + ", " + rows.Count(r => r.HasProjection) + " holding a projection, " + rows.Count(r => r.Nested && r.HasProjection) + " nested");
             foreach (var r in rows)
-                Console.WriteLine(("#" + r.Index).PadRight(5) + Trunc(r.Name, 30).PadRight(32) + ("depth " + r.Depth).PadRight(9) + (r.HasProjection ? r.ProjectedGrids + " grid(s), " + r.ProjectedBlocks.ToString("N0") + " blocks, " + BlueprintIndex.FormatBytes(r.Bytes) + (r.NestedProjectors > 0 ? ", " + r.NestedProjectors + " projector(s) inside" : "") : "empty").PadRight(52) + r.Grid);
+                Console.WriteLine(("#" + r.Index).PadRight(5) + Trunc(r.Name, 30).PadRight(32) + ("depth " + r.Depth).PadRight(9) + (r.HasProjection ? Plural.N(r.ProjectedGrids, "grid") + ", " + r.ProjectedBlocks.ToString("N0") + " blocks, " + BlueprintIndex.FormatBytes(r.Bytes) + (r.NestedProjectors > 0 ? ", " + Plural.N(r.NestedProjectors, "projector") + " inside" : "") : "empty").PadRight(52) + r.Grid);
             return 0;
         }
 
@@ -132,32 +132,6 @@ namespace SEBlueprintOrganizer
             var r = Thumbs.Set(p.History, dir, Path.GetFullPath(a.Get("--set")), a.Has("--dry-run"));
             Console.WriteLine(r.Name + ": " + r.Status.ToUpperInvariant() + " - " + r.Message);
             return r.Ok ? 0 : 1;
-        }
-
-        static int LegacyCmd(Pusher p, Args a)
-        {
-            var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "list";
-            var root = p.BackupRoot;
-            if (sub == "list")
-            {
-                var items = LegacyBackups.Scan(root);
-                Console.WriteLine("Legacy backups in " + root + " (read only): " + items.Count(i => i.Kind == "folder") + " folder copies, " + items.Count(i => i.Kind == "deleted") + " deleted-blueprint zips, " + items.Count(i => i.Kind == "sidecar") + " sidecar copies");
-                foreach (var i in items)
-                    Console.WriteLine("  " + i.WhenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm") + "  " + i.Kind.PadRight(8) + Trunc(i.Blueprint, 40).PadRight(42) + BlueprintIndex.FormatBytes(i.Bytes).PadLeft(9) + "  " + i.RelSource);
-                return 0;
-            }
-            if (sub == "import")
-            {
-                var idx = LibIndex(p, a);
-                Func<string, string> fam = nm => { var e = idx.Entries.FirstOrDefault(x => string.Equals(x.Name, nm, StringComparison.OrdinalIgnoreCase)); return e == null ? null : e.Family; };
-                bool dry = !a.Has("--yes");
-                var res = LegacyBackups.Import(p.History, root, dry, fam, i => Console.WriteLine("  " + i.Status.PadRight(18) + i.Kind.PadRight(8) + i.RelSource + (i.SnapshotId != null ? " -> " + i.SnapshotId : "")));
-                int n = res.Count(i => i.Status == "imported" || i.Status == "import");
-                Console.WriteLine((dry ? "Plan: " + n + " backup(s) would be imported. Re-run with --yes to import." : n + " backup(s) imported into " + p.History.Root + ".") + " " + root + " is left as it is.");
-                return dry && n > 0 ? 2 : res.Any(i => i.Status.StartsWith("failed")) ? 1 : 0;
-            }
-            Console.Error.WriteLine("Usage: bpo legacy [list] | legacy import [--yes]");
-            return 1;
         }
     }
 }

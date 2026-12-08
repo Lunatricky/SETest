@@ -10,32 +10,32 @@ namespace SEBlueprintOrganizer
     static partial class Cli
     {
         const string UsageFind = @"
-Workshop scripts, project finder, find grids (v6):
+Workshop scripts, project finder, find blueprints:
   bpo workshop [--titles-from-steam]
                                    subscribed workshop scripts (Steam libraries > steamapps\workshop\content\244850\<id>\Script.cs);
                                    --titles-from-steam asks the public Steam web API for the titles (only the ids are sent)
-  bpo workshop links [<ws:<id> | title>]   recorded workshop links (sidecar setest-bp.json workshopLinks) with their state
+  bpo workshop links [<ws:<id> | title>]   recorded workshop links (notes file bpo-notes.json workshopLinks) with their state
   bpo workshop link <ws:<id> | title> <blueprint>#<pb>[,<blueprint>#<pb>...] [--dry-run]
-                                   record that these PBs use the workshop script (sidecar only: no bp.sbc write, no snapshot)
+                                   record that these PBs use the workshop script (notes file only: no bp.sbc write, no snapshot)
   bpo workshop unlink <ws:<id> | title> [<blueprint>[#<pb>],...] [--yes] [--dry-run]
                                    remove recorded links (all of the script's links when no blueprint is given)
   bpo workshop update-linked <ws:<id> | title> [--include-changed] [--yes] [--dry-run]
                                    write the current Script.cs into the linked PBs whose workshop script changed (snapshot per blueprint)
   bpo project find [<root>]       MDK script projects under <root> (default: last used, else %USERPROFILE%\source\repos)
-  bpo find-grids <CODE | ws:<id> | <workshop title>> [--min 0.3] [--script <file>]
+  bpo find-blueprints <CODE | ws:<id> | <workshop title>> [--min 0.3] [--script <file>]
                                    PBs running the script: exact (whitespace ignored), build stamp, tag, or similar (older
                                    versions; confidence from code and identifier fingerprints cached in the index)
-  bpo find-grids ... --update [--all | --pick Ships/Bushy#0,Other#2] [--include-possible] [--replace-tags] [--yes] [--dry-run]
-                                   --all = the default ticks (exact/stamp/likely/tagged, never another project's tag).
+  bpo find-blueprints ... --update [--all | --pick Ships/Bushy#0,Other#2] [--include-possible] [--replace-tags] [--yes] [--dry-run]
+                                   --all = the default selects (exact/stamp/likely/tagged, never another project's tag).
                                    Local project: tags the picked PBs (default name + tag) and runs Update scripts in one pass.
-                                   Workshop script: writes Script.cs into the picked PBs and records the link in the sidecar.
-  bpo find-grids <ws:...> --mark [--all | --pick ...] [--include-possible] [--dry-run]
-                                   record the link of the picked PBs in the sidecar only (no bp.sbc write, no snapshot)
+                                   Workshop script: writes Script.cs into the picked PBs and records the link in the notes file.
+  bpo find-blueprints <ws:...> --mark [--all | --pick ...] [--include-possible] [--dry-run]
+                                   record the link of the picked PBs in the notes file only (no bp.sbc write, no snapshot)
 ";
 
         static readonly string[] FindValueFlags = { "--min", "--pick", "--script" };
 
-        internal static string TitlesPath { get { return Path.Combine(Program.ExeDir, "workshop-titles.json"); } }
+        internal static string TitlesPath { get { return AppPaths.TitlesPath; } }
 
         internal static WorkshopScan ScanWorkshop(AppSettings s)
         {
@@ -71,7 +71,7 @@ Workshop scripts, project finder, find grids (v6):
             Console.WriteLine("STATE".PadRight(10) + "CODE".PadRight(6) + "MANIFEST".PadRight(10) + "DEPLOY".PadRight(8) + "FOLDER");
             foreach (var f in found)
                 Console.WriteLine((f.Added ? "open" : f.CodeTaken ? "code used" : "").PadRight(10) + (f.Code ?? "?").PadRight(6) + (f.HasManifest ? "yes" : "guess").PadRight(10) + (f.DeployFound ? "yes" : "no").PadRight(8) + f.Rel + (f.ManifestError != null ? "  (" + f.ManifestError + ")" : ""));
-            Console.WriteLine(found.Count + " project(s), " + found.Count(f => f.Added) + " already open, " + found.Count(f => f.HasManifest) + " with a manifest. Add one with: bpo project add <folder> [--create]");
+            Console.WriteLine(Plural.N(found.Count, "project") + ", " + found.Count(f => f.Added) + " already open, " + found.Count(f => f.HasManifest) + " with a manifest. Add one with: bpo project add <folder> [--create]");
             return 0;
         }
 
@@ -112,14 +112,14 @@ Workshop scripts, project finder, find grids (v6):
                     if (w != null) { try { hash = ScriptMatch.ExactHash(w.ReadText()); title = w.Title; } catch { } }
                     var links = WorkshopLinks.Linked(idx.Entries, id, hash);
                     if (title == null) title = links.Select(l => l.Link.Title).FirstOrDefault(x => x != null) ?? ("workshop " + id);
-                    Console.WriteLine(title + " (workshop " + id + ")" + (w == null ? "  [not subscribed / not found]" : "") + ": " + links.Count + " linked PB(s) in " + links.Select(l => l.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() + " blueprint(s)");
+                    Console.WriteLine(title + " (workshop " + id + ")" + (w == null ? "  [not subscribed / not found]" : "") + ": " + Plural.N(links.Count, "linked PB") + " in " + Plural.N(links.Select(l => l.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "blueprint"));
                     Console.WriteLine("  " + "BLUEPRINT".PadRight(44) + "PB".PadRight(30) + "STATE".PadRight(36) + "LINKED (UTC)  HOW");
                     foreach (var l in links)
                         Console.WriteLine("  " + Trunc(l.E.RelPath ?? l.E.Name, 42).PadRight(44) + Trunc(l.Pb >= 0 ? "#" + l.Pb + " " + (l.PbInfo != null ? l.PbInfo.Name : "") : "#" + l.Link.Pb + " " + l.Link.Name, 28).PadRight(30) +
                             l.StateText.PadRight(36) + (l.Link.LinkedAt ?? "").PadRight(22) + (l.Link.How ?? ""));
                     total += links.Count;
                 }
-                Console.WriteLine(total + " recorded link(s) for " + ids.Count + " workshop script(s)");
+                Console.WriteLine(Plural.N(total, "recorded link") + " for " + Plural.N(ids.Count, "workshop script"));
                 return 0;
             }
 
@@ -154,7 +154,7 @@ Workshop scripts, project finder, find grids (v6):
                 foreach (var t in targets) Console.WriteLine("  " + (idx.Find(t.Key) != null ? idx.Find(t.Key).RelPath : t.Key) + (t.Value != null ? " " + string.Join(", ", t.Value.Select(x => "#" + x)) : " (all links)"));
                 if (!dry && !a.Has("--yes"))
                 {
-                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to remove the links (sidecar only)."); return 2; }
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to remove the links (notes file only)."); return 2; }
                     Console.Write("Remove these links? [y/N] ");
                     var ans = Console.ReadLine();
                     if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
@@ -170,7 +170,7 @@ Workshop scripts, project finder, find grids (v6):
                 foreach (var l in links)
                     Console.WriteLine("  " + Trunc(l.E.RelPath ?? l.E.Name, 42).PadRight(44) + ("#" + (l.Pb >= 0 ? l.Pb : l.Link.Pb)).PadRight(6) + l.StateText);
                 var todo = links.Where(l => l.State == WsLinkState.ScriptUpdated || (a.Has("--include-changed") && l.State == WsLinkState.CodeChanged)).ToList();
-                Console.WriteLine(links.Count + " linked PB(s): " + todo.Count + " to update, " + links.Count(l => l.State == WsLinkState.Current) + " up to date, " +
+                Console.WriteLine(Plural.N(links.Count, "linked PB") + ": " + todo.Count + " to update, " + links.Count(l => l.State == WsLinkState.Current) + " up to date, " +
                     links.Count(l => l.State == WsLinkState.CodeChanged) + " code changed" + (a.Has("--include-changed") ? " (included)" : " (left alone; --include-changed)") + ", " + links.Count(l => l.State == WsLinkState.PbMissing) + " PB missing");
                 if (todo.Count == 0) return 0;
                 if (!dry && !a.Has("--yes"))
@@ -188,7 +188,7 @@ Workshop scripts, project finder, find grids (v6):
                     Console.WriteLine("  " + r);
                     n++; if (!r.Ok) bad++;
                 }
-                Console.WriteLine((n - bad) + " of " + n + " blueprint(s) ok");
+                Console.WriteLine((n - bad) + " of " + Plural.N(n, "blueprint") + " ok");
                 return bad == 0 ? 0 : 1;
             }
         }
@@ -211,15 +211,15 @@ Workshop scripts, project finder, find grids (v6):
 
         static int FindGridsCmd(Pusher p, Args a)
         {
-            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo find-grids <CODE | ws:<id>> [--min 0.3] [--update ...]"); return 1; }
+            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo find-blueprints <CODE | ws:<id>> [--min 0.3] [--update ...]"); return 1; }
             WorkshopScan scan;
             var src = ResolveScript(p, a.Pos[0], a.Get("--script"), out scan);
             double min = ScriptMatch.Possible;
             if (a.Get("--min") != null) min = double.Parse(a.Get("--min"), System.Globalization.CultureInfo.InvariantCulture);
             var idx = LibIndex(p, a);
             var res = GridFinder.Find(idx.Entries, src, p.S.Projects, min);
-            Console.WriteLine("Find grids using " + src.Label + "  (" + src.Text.Length.ToString("N0") + " chars, " + src.Sig.ShingleCount + " code shingles, " + src.Sig.IdentCount + " identifiers)");
-            Console.WriteLine("TICK  " + "BLUEPRINT".PadRight(44) + "PB".PadRight(34) + "MATCH".PadRight(46) + "STATE");
+            Console.WriteLine("Find blueprints using " + src.Label + "  (" + src.Text.Length.ToString("N0") + " chars, " + src.Sig.ShingleCount + " code shingles, " + src.Sig.IdentCount + " identifiers)");
+            Console.WriteLine("SEL   " + "BLUEPRINT".PadRight(44) + "PB".PadRight(34) + "MATCH".PadRight(46) + "STATE");
             foreach (var m in res.Matches)
             {
                 var state = new List<string>();
@@ -265,8 +265,8 @@ Workshop scripts, project finder, find grids (v6):
                 return 2;
             }
             var groups = picks.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
-            if (a.Has("--mark")) Console.WriteLine((a.Has("--dry-run") ? "Would record " : "Record ") + picks.Count + " link(s) to " + src.Label + " in " + groups.Count + " blueprint sidecar(s) (sidecar only)");
-            else Console.WriteLine((a.Has("--dry-run") ? "Would update " : "Update ") + picks.Count + " PB(s) in " + groups.Count + " blueprint(s) with " + src.Label + " (one snapshot per blueprint)");
+            if (a.Has("--mark")) Console.WriteLine((a.Has("--dry-run") ? "Would record " : "Record ") + Plural.N(picks.Count, "link") + " to " + src.Label + " in " + Plural.N(groups.Count, "blueprint notes file") + " (notes file only)");
+            else Console.WriteLine((a.Has("--dry-run") ? "Would update " : "Update ") + Plural.N(picks.Count, "PB") + " in " + Plural.N(groups.Count, "blueprint") + " with " + src.Label + " (one snapshot per blueprint)");
             if (!a.Has("--yes") && !a.Has("--dry-run") && !a.Has("--mark"))
             {
                 if (!Interactive()) { Console.Error.WriteLine("Add --yes to write (snapshot first)."); return 2; }
@@ -283,7 +283,7 @@ Workshop scripts, project finder, find grids (v6):
                     Console.WriteLine("  " + lc);
                     if (!lc.Ok) bad++;
                 }
-                Console.WriteLine((groups.Count - bad) + " of " + groups.Count + " blueprint(s) ok (sidecar only)");
+                Console.WriteLine((groups.Count - bad) + " of " + Plural.N(groups.Count, "blueprint") + " ok (notes file only)");
                 return bad == 0 ? 0 : 1;
             }
             var results = new List<GridUpdateResult>();
@@ -304,7 +304,7 @@ Workshop scripts, project finder, find grids (v6):
                 results.Add(r);
                 Console.WriteLine("  " + r);
             }
-            Console.WriteLine(results.Count(r => r.Ok) + " of " + results.Count + " blueprint(s) ok");
+            Console.WriteLine(results.Count(r => r.Ok) + " of " + Plural.N(results.Count, "blueprint") + " ok");
             return results.All(r => r.Ok) ? 0 : 1;
         }
     }

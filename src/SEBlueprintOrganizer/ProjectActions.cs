@@ -56,17 +56,17 @@ namespace SEBlueprintOrganizer
         public static bool Close(IWin32Window owner, AppSettings s, Project p)
         {
             if (p == null) return false;
-            if (MessageBox.Show(owner, "Close " + p.Code + " · " + p.Name + "?\n\nIt is only removed from this list. No files, blueprints or snapshots are deleted, and its manifest stays in the project folder.", "Close project", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return false;
+            if (MessageBox.Show(owner, "Remove " + p.Code + " · " + p.Name + " from the list?\n\nIt is only removed from this list. No files, blueprints or snapshots are deleted, and its manifest stays in the project folder.", "Remove from list", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return false;
             return s.RemoveProject(p.Code);
         }
     }
 
     /// <summary>Add project: MDK script projects found under a root folder as a checklist (already open ones greyed out), plus Browse…
     /// for any folder (modern picker, several at once).</summary>
-    class ProjectFinderDialog : Form
+    class ProjectFinderDialog : QuietForm
     {
         readonly AppSettings S;
-        readonly TextBox _root;
+        readonly SearchBox _root;
         readonly DataGridView _g;
         readonly Label _note;
         readonly Button _ok;
@@ -81,11 +81,11 @@ namespace SEBlueprintOrganizer
             Text = "Add project";
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             top.Controls.Add(Dlg.Title("Add script projects"));
-            top.Controls.Add(Dlg.Note("MDK projects found under the folder below. Tick the ones to open and press Add. Projects already open are greyed out. " +
+            top.Controls.Add(Dlg.Note("MDK projects found under the folder below. Select the ones to open and press Add. Projects already open are greyed out. " +
                                       "A project without blueprint-organizer.json gets the small New project form when you add it (code, tag, deploy folder). Nothing is committed.", Theme.Dim, 940));
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 4, 0, 6) };
             bar.Controls.Add(Theme.Label("Look in", Theme.Txt));
-            _root = new TextBox { Width = 560, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, Margin = new Padding(6, 0, 6, 0), Text = ProjectFinder.RootFor(s), AccessibleName = "Folder to search" };
+            _root = new SearchBox(null, "Folder to search") { Width = 560, Margin = new Padding(6, 0, 6, 0), Text = ProjectFinder.RootFor(s) };
             var change = Theme.Button("Change…");
             change.Click += (o, e) => { var f = FolderPicker.Pick(this, "Folder to search for MDK projects", _root.Text, false); if (f.Count > 0) { _root.Text = f[0]; Scan(); } };
             var rescan = Theme.Button("Scan");
@@ -125,7 +125,7 @@ namespace SEBlueprintOrganizer
 
             _note = Dlg.Note("", Theme.Dim, 600);
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            _ok = Theme.Button("Add ticked", true);
+            _ok = Theme.Button("Add selected", true);
             _ok.Click += (o, e) => { Folders = Ticked(); if (Folders.Count > 0) { Remember(); DialogResult = DialogResult.OK; } };
             var cancel = Theme.Button("Cancel"); cancel.Click += (o, e) => DialogResult = DialogResult.Cancel;
             var browse = Theme.Button("Browse…");
@@ -164,7 +164,7 @@ namespace SEBlueprintOrganizer
         void Sync()
         {
             var n = Ticked().Count;
-            _ok.Text = n == 0 ? "Add ticked" : "Add " + n + " project" + (n == 1 ? "" : "s");
+            _ok.Text = n == 0 ? "Add selected" : "Add " + n + " project" + (n == 1 ? "" : "s");
             _ok.Enabled = n > 0;
         }
 
@@ -186,7 +186,7 @@ namespace SEBlueprintOrganizer
                 if (f.Added) row.Cells["tick"].Value = true;   // shown ticked and greyed; clicks ignored (the grid itself is read-only)
             }
             _g.ClearSelection();
-            _note.Text = _found.Count + " project(s) found, " + _found.Count(f => f.Added) + " already open, " + _found.Count(f => f.HasManifest && !f.Added) + " more with a manifest.";
+            _note.Text = Plural.N(_found.Count, "project") + " found, " + _found.Count(f => f.Added) + " already open, " + _found.Count(f => f.HasManifest && !f.Added) + " more with a manifest.";
             Sync();
         }
     }

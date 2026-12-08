@@ -9,7 +9,11 @@ namespace SEBlueprintOrganizer
     static class Program
     {
         public static string ExeDir = AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\');
-        public static string SettingsPath { get { return Path.Combine(ExeDir, "settings.json"); } }
+        public static string DataDir { get { return AppPaths.DataDir; } }
+        /// <summary>Test-only: windows are shown without taking the focus (set by --no-activate or by the GUI-shot script).</summary>
+        internal static bool NoActivate;
+        static string SettingsOverride;
+        public static string SettingsPath { get { return SettingsOverride ?? AppPaths.SettingsPath; } }
 
         [DllImport("kernel32.dll")] static extern bool FreeConsole();
         [DllImport("kernel32.dll")] static extern uint GetConsoleProcessList(uint[] list, uint count);
@@ -17,7 +21,21 @@ namespace SEBlueprintOrganizer
         [STAThread]
         static int Main(string[] args)
         {
-            Log.Init(Path.Combine(ExeDir, "setest.log"));
+            if (Array.IndexOf(args, "--no-activate") >= 0) { NoActivate = true; args = Array.FindAll(args, x => x != "--no-activate"); }
+            bool migrating = args.Length > 0 && string.Equals(args[0], "migrate", StringComparison.OrdinalIgnoreCase);
+            AppPaths.Init(ExeDir, null, migrating);
+            if (migrating)
+            {
+                // `bpo migrate` still finds settings.json next to the exe (before the move into data\), and logs nothing until it is done
+                var old = Path.Combine(ExeDir, AppPaths.SettingsName);
+                if (!File.Exists(AppPaths.SettingsPath) && File.Exists(old)) SettingsOverride = old;
+                Log.Init(null);
+            }
+            else
+            {
+                Log.Init(AppPaths.LogPath);
+                if (AppPaths.UsedFallback || AppPaths.Moved.Count > 0) Log.Info(AppPaths.Describe());
+            }
             AppSettings s;
             bool created;
             try { s = AppSettings.Load(SettingsPath, out created); }

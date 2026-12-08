@@ -9,7 +9,7 @@ using CheckState = System.Windows.Forms.CheckState;
 
 namespace SEBlueprintOrganizer
 {
-    /// <summary>Detail page, Duplicates, History and the Workshop stub.</summary>
+    /// <summary>Detail page, Duplicates, History and Publish.</summary>
     partial class OrganizerForm
     {
         // ---------- detail ----------
@@ -29,8 +29,10 @@ namespace SEBlueprintOrganizer
             _detailPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
 
             var side = new FlowLayoutPanel { Dock = DockStyle.Left, Width = 250, BackColor = Theme.Side, Padding = new Padding(12, 10, 10, 10), FlowDirection = FlowDirection.TopDown, WrapContents = false, AutoScroll = true };
-            var back = new LinkLabel { Text = "← Back to library", AutoSize = true, LinkColor = Theme.Acc, ActiveLinkColor = Theme.Acc, Margin = new Padding(0, 0, 0, 14) };
-            back.LinkClicked += (o, e) => CloseDetail();
+            var back = Theme.Button("← Back to library", true);
+            back.Margin = new Padding(0, 0, 0, 14); back.AccessibleName = "Back to library";
+            new ToolTip().SetToolTip(back, "Back to the library (Esc or Backspace).");
+            back.Click += (o, e) => CloseDetail();
             side.Controls.Add(back);
             side.Controls.Add(new Label { Text = "THIS BLUEPRINT", AutoSize = true, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f) });
             _dName = new Label { AutoSize = true, MaximumSize = new Size(220, 0), Font = new Font("Segoe UI Semibold", 11f), ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 2) };
@@ -57,7 +59,7 @@ namespace SEBlueprintOrganizer
             act("Compare with…", false, () => OpenCompare(_detailEntry));
             act("Projections…", false, () => OpenProjections(_detailEntry));
             act("Set thumbnail…", false, () => SetThumbnail(_detailEntry));
-            act("Export Workshop JPG…", false, () => ExportWorkshopJpg(_detailEntry));
+            act("Export preview JPG…", false, () => ExportWorkshopJpg(_detailEntry));
             act("Snapshot now", false, () => SnapshotNow(_detailEntry));
             _dB5Button = act("Delete stale bp.sbcB5…", false, () => DeleteStaleB5(_detailEntry));
             _dB5Button.Visible = false;
@@ -65,7 +67,7 @@ namespace SEBlueprintOrganizer
             act("Open folder in Explorer", false, () => OpenFolder(_detailEntry.Path));
             var del = act("Delete (snapshot first)…", false, () => DeleteBlueprints(new List<BpEntry> { _detailEntry }));
             del.ForeColor = Theme.Bad;
-            side.Controls.Add(new Label { Text = "Every change to bp.sbc snapshots the folder to .history first. Sidecar edits do not.", AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 10, 0, 0) });
+            side.Controls.Add(new Label { Text = "Every change to bp.sbc snapshots the folder to .history first. Notes file edits do not.", AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 10, 0, 0) });
 
             var main = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Bg };
             main.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
@@ -75,7 +77,7 @@ namespace SEBlueprintOrganizer
             var sc = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, BackColor = Theme.Panel, Padding = new Padding(12), Margin = new Padding(0, 0, 10, 0), AutoScroll = true };
             sc.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 90));
             sc.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            var scTitle = new Label { Text = "Sidecar  setest-bp.json", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 10) };
+            var scTitle = new Label { Text = "Blueprint notes (bpo-notes.json)", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 10) };
             sc.Controls.Add(scTitle, 0, 0); sc.SetColumnSpan(scTitle, 2);
             Func<string, bool, TextBox> field = (label, multi) =>
             {
@@ -101,7 +103,7 @@ namespace SEBlueprintOrganizer
             _dCanonical.CheckedChanged += (o, e) => MarkDirty();
             var rr = sc.RowCount++;
             sc.Controls.Add(_dCanonical, 1, rr);
-            _dSave = Theme.Button("Save sidecar", true);
+            _dSave = Theme.Button("Save notes", true);
             _dSave.Click += (o, e) => SaveSidecar();
             var rs = sc.RowCount++;
             sc.Controls.Add(_dSave, 1, rs);
@@ -112,7 +114,7 @@ namespace SEBlueprintOrganizer
             right.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             right.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            right.Controls.Add(new Label { Text = "Scripts on this grid", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 6) }, 0, 0);
+            right.Controls.Add(new Label { Text = "Scripts on this blueprint", AutoSize = true, Font = Theme.UiBold, ForeColor = Theme.Txt, Margin = new Padding(0, 0, 0, 6) }, 0, 0);
             _dPbs = new DataGridView();
             Theme.StyleGrid(_dPbs);
             _dPbs.Dock = DockStyle.Fill;
@@ -148,17 +150,17 @@ namespace SEBlueprintOrganizer
             _detailPanel.Controls.Add(side);
         }
 
-        void MarkDirty() { if (!_filling) { _detailDirty = true; if (_dSave != null) _dSave.Text = "Save sidecar *"; } }
+        void MarkDirty() { if (!_filling) { _detailDirty = true; if (_dSave != null) _dSave.Text = "Save notes *"; } }
 
         internal void ShowDetail(BpEntry e)
         {
             if (_detailEntry != null && _detailDirty && !string.Equals(_detailEntry.Path, e.Path, StringComparison.OrdinalIgnoreCase) &&
-                MessageBox.Show(this, "Discard the unsaved sidecar changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                MessageBox.Show(this, "Discard the unsaved notes file changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             _detailEntry = e;
             _filling = true;
             _dName.Text = (e.Canonical ? "★ " : "") + e.Name;
-            _dInfo.Text = e.RelPath + "\n" + e.Blocks.ToString("N0") + " blocks · " + e.Grids + " grid(s) · " + e.GridSize + "\n" + FmtSize(e.FolderBytes) + " · changed " + e.Changed.ToString("yyyy-MM-dd HH:mm") +
-                (DupStatus(e).Length > 0 ? "\n" + DupStatus(e) : "") + (e.Error != null ? "\nERROR " + e.Error : "") + (e.SidecarError != null ? "\nSidecar: " + e.SidecarError : "");
+            _dInfo.Text = e.RelPath + "\n" + e.Blocks.ToString("N0") + " blocks · " + Plural.N(e.Grids, "grid") + " · " + e.GridSize + "\n" + FmtSize(e.FolderBytes) + " · changed " + e.Changed.ToString("yyyy-MM-dd HH:mm") +
+                (DupStatus(e).Length > 0 ? "\n" + DupStatus(e) : "") + (e.Error != null ? "\nError: " + e.Error : "") + (e.SidecarError != null ? "\nNotes file: " + e.SidecarError : "");
             DateTime sbcT, b5T;
             var b5State = B5.Check(e.Path, out sbcT, out b5T);
             _dB5.Text = B5.Describe(b5State, sbcT, b5T);
@@ -177,7 +179,7 @@ namespace SEBlueprintOrganizer
             _dTags.Text = e.TagsText;
             _dNotes.Text = (e.Notes ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
             _dCanonical.Checked = e.Canonical;
-            _dSave.Text = e.HasSidecar ? "Save sidecar" : "Create sidecar";
+            _dSave.Text = e.HasSidecar ? "Save notes" : "Create notes";
             _detailDirty = false;
             _filling = false;
 
@@ -213,7 +215,7 @@ namespace SEBlueprintOrganizer
             var p = S.Find(code);
             if (p == null)
             {
-                _dRecipeNote.Text = "No project code on this grid. Tag a PB or add the code to Scripts.";
+                _dRecipeNote.Text = "No project code on this blueprint. Tag a PB or add the code to Scripts.";
                 _dSetup.Enabled = false;
                 return;
             }
@@ -230,7 +232,7 @@ namespace SEBlueprintOrganizer
             var full = rd.SetupNames.FindIndex(s => string.Equals(s, "Full", StringComparison.OrdinalIgnoreCase));
             if (_dSetup.Items.Count > 0) _dSetup.SelectedIndex = full >= 0 ? full : 0;
             _dRecipeNote.ForeColor = Theme.Dim;
-            _dRecipeNote.Text = rd.Error != null ? "recipe.json: " + rd.Error : "Apply adds the recipe's groups, tags and missing Custom Data keys (snapshot first). " + rd.Items.Count + " Custom Data item(s) in the recipe.";
+            _dRecipeNote.Text = rd.Error != null ? "recipe.json: " + rd.Error : "Apply adds the recipe's groups, tags and missing Custom Data keys (snapshot first). " + Plural.N(rd.Items.Count, "Custom Data item") + " in the recipe.";
         }
 
         void ApplyRecipe()
@@ -238,7 +240,7 @@ namespace SEBlueprintOrganizer
             var e = _detailEntry;
             var code = _dApplyCode.SelectedItem as string;
             var setup = _dSetup.SelectedItem as string;
-            if (e == null || code == null || !HasRecipe(code)) { MessageBox.Show(this, "This grid has no project with a recipe.json.", AppTitle); return; }
+            if (e == null || code == null || !HasRecipe(code)) { MessageBox.Show(this, "This blueprint has no project with a recipe.json.", AppTitle); return; }
             Bg("Checking recipe " + code + "/" + setup + " on " + e.Name, () => P.ApplySetup(e.Path, new SetupOptions { Code = code, Setup = setup }, true), plan =>
             {
                 var b = plan.Before;
@@ -247,14 +249,14 @@ namespace SEBlueprintOrganizer
                 foreach (var t in b.Tags) lines.Add("tag " + t.Tag + " on " + t.PbName);
                 foreach (var c in b.CustomData) lines.Add("Custom Data [" + c.Section + "] on " + c.BlockName);
                 foreach (var t in b.BlockTags) lines.Add("block tag " + t.Tag + " on " + t.BlockName + " (" + t.Where + ")");
-                if (b.SidecarChanges) lines.Add("sidecar");
+                if (b.SidecarChanges) lines.Add("notes file");
                 foreach (var i in b.Items.Where(x => !x.Ok && !x.Fixable)) lines.Add((i.Required ? "MISSING " : "missing (optional) ") + i.What + (string.IsNullOrEmpty(i.Note) ? "" : ": " + i.Note));
                 if (!b.HasWrites) { MessageBox.Show(this, "Nothing to write for " + code + "/" + setup + ".\n\n" + string.Join("\n", lines.Take(25)), AppTitle); return; }
                 if (MessageBox.Show(this, "Apply recipe " + code + "/" + setup + " to " + e.Name + "?\n\n" + string.Join("\n", lines.Take(25)) + (lines.Count > 25 ? "\n…" : "") + "\n\nA snapshot is taken first.",
                     AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
                 Bg("Applying recipe", () => P.ApplySetup(e.Path, new SetupOptions { Code = code, Setup = setup }, false), r =>
                 {
-                    SetStatus(r.Ok ? "Recipe applied" + (P.LastSnapshot != null ? "; snapshot " + P.LastSnapshot.ArchiveName : "") : "Recipe applied with problems: " + (r.Error ?? (r.After == null ? "" : r.After.RequiredMissing + " required item(s) missing")));
+                    SetStatus(r.Ok ? "Recipe applied" + (P.LastSnapshot != null ? "; snapshot " + P.LastSnapshot.ArchiveName : "") : "Recipe applied with problems: " + (r.Error ?? (r.After == null ? "" : Plural.N(r.After.RequiredMissing, "required item") + " missing")));
                     if (!r.Ok) MessageBox.Show(this, r.Error ?? "Required items still missing after apply. Check the Static test.", AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     RefreshIndex();
                 });
@@ -274,7 +276,7 @@ namespace SEBlueprintOrganizer
             {
                 string err;
                 var sc = Sidecar.TryLoad(e.Path, out err);
-                if (err != null && MessageBox.Show(this, "The current sidecar cannot be read (" + err + "). Overwrite it?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
+                if (err != null && MessageBox.Show(this, "The current notes file cannot be read (" + err + "). Overwrite it?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) return;
                 if (sc == null) sc = Sidecar.New(e.Name, null, null, null);
                 sc.Family = _dFamily.Text.Trim().Length == 0 ? null : _dFamily.Text.Trim();
                 sc.Version = _dVersion.Text.Trim().Length == 0 ? null : _dVersion.Text.Trim();
@@ -291,17 +293,44 @@ namespace SEBlueprintOrganizer
                 P.SaveSidecar(e.Path, sc);
                 if (makeCanonical && Idx != null) P.SetCanonical(Idx, e.Path);
                 _detailDirty = false;
-                _dSave.Text = "Save sidecar";
+                _dSave.Text = "Save notes";
                 SetStatus("Saved " + Sidecar.PathIn(e.Path));
                 RefreshIndex();
             }
             catch (Exception ex) { Error(ex); }
         }
 
+        /// <summary>The control that has the keyboard focus, however deep it sits in nested panels.</summary>
+        internal static Control FocusedControl(ContainerControl root)
+        {
+            Control c = root;
+            while (c is ContainerControl && ((ContainerControl)c).ActiveControl != null) c = ((ContainerControl)c).ActiveControl;
+            return c;
+        }
+
+        /// <summary>True when Esc / Backspace should leave a sub-view: not while a text box has the focus and holds text.</summary>
+        internal static bool BackKeyApplies(Keys key, Control focused)
+        {
+            if (key != Keys.Escape && key != Keys.Back) return false;
+            var tb = focused as TextBoxBase;
+            return tb == null || tb.TextLength == 0;
+        }
+
+        /// <summary>Esc and Backspace go back from the blueprint details to the library (asking first when the notes are unsaved).</summary>
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (_detailEntry != null && _tab == "lib" && _detailPanel.Parent != null && BackKeyApplies(keyData, FocusedControl(this)))
+            {
+                CloseDetail();
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         void CloseDetail()
         {
             if (_detailEntry != null && _detailDirty &&
-                MessageBox.Show(this, "Discard the unsaved sidecar changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                MessageBox.Show(this, "Discard the unsaved notes file changes on " + _detailEntry.Name + "?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
             _detailEntry = null;
             _detailDirty = false;
             if (_tab == "lib") { _content.Controls.Clear(); _content.Controls.Add(_libPanel); }
@@ -322,7 +351,7 @@ namespace SEBlueprintOrganizer
             head.Controls.Add(_dupTitle);
             head.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = "Exact: same blocks, positions, orientation and paint (any name). Near: similar names (V2, dates, copy, _1) and block count within 10 % of the baseline (canonical, else newest)." });
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 6, 0, 0) };
-            _dupDelete = Theme.Button("Snapshot and delete ticked (0)");
+            _dupDelete = Theme.Button("Snapshot and delete selected (0)");
             _dupDelete.ForeColor = Theme.Bad;
             _dupDelete.Click += (o, e) =>
             {
@@ -330,9 +359,9 @@ namespace SEBlueprintOrganizer
                 DeleteBlueprints(list);
                 _dupTicked.Clear();
             };
-            var tickExact = Theme.Button("Tick all exact copies");
+            var tickExact = Theme.Button("Select all exact copies");
             tickExact.Click += (o, e) => { foreach (var g in Dups.Where(x => x.Exact)) foreach (var m in g.Members.Where(m => !m.Baseline)) _dupTicked.Add(m.E.Path); RebuildDups(); };
-            var keepAll = Theme.Button("Keep all (clear ticks)");
+            var keepAll = Theme.Button("Keep all (clear selects)");
             keepAll.Click += (o, e) => { _dupTicked.Clear(); RebuildDups(); };
             var dupCmp = Theme.Button("Compare selected with baseline…");
             dupCmp.Click += (o, e) =>
@@ -407,18 +436,18 @@ namespace SEBlueprintOrganizer
             UpdateDupButton();
         }
 
-        void UpdateDupButton() { _dupDelete.Text = "Snapshot and delete ticked (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0; }
+        void UpdateDupButton() { _dupDelete.Text = "Snapshot and delete selected (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0; }
 
         void RebuildDups()
         {
             if (_dupGrid == null) return;
             _dupTicked.RemoveWhere(p => !Entries.Any(e => string.Equals(e.Path, p, StringComparison.OrdinalIgnoreCase)));
             var ex = Dups.Count(g => g.Exact);
-            _dupTitle.Text = "Duplicates  ·  " + ex + " exact group(s), " + (Dups.Count - ex) + " near group(s)";
+            _dupTitle.Text = "Duplicates  ·  " + Plural.N(ex, "exact group") + ", " + Plural.N((Dups.Count - ex), "near group");
             _dupGrid.Rows.Clear();
             foreach (var g in Dups.OrderByDescending(x => x.Exact).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase))
             {
-                var i = _dupGrid.Rows.Add(ToCheck(DupTicks.HeaderState(g, _dupTicked)), (g.Exact ? "EXACT  " : "NEAR  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints  ·  tick to select all but the newest");
+                var i = _dupGrid.Rows.Add(ToCheck(DupTicks.HeaderState(g, _dupTicked)), (g.Exact ? "Exact  " : "Near  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints  ·  select to select all but the newest");
                 _dupGrid.Rows[i].Tag = g;
                 foreach (var m in g.Members.OrderByDescending(x => x.Baseline).ThenByDescending(x => x.E.SbcTicks))
                 {
@@ -461,9 +490,7 @@ namespace SEBlueprintOrganizer
             refresh.Click += (o, e) => LoadHistory();
             var cmp = Theme.Button("Compare with current…");
             cmp.Click += (o, e) => CompareSnapshotWithCurrent(_histGrid.CurrentRow == null ? null : _histGrid.CurrentRow.Tag as SnapshotInfo);
-            var legacy = Theme.Button("Import legacy backups…");
-            legacy.Click += (o, e) => ImportLegacy();
-            bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, cmp, open, refresh, legacy });
+            bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, cmp, open, refresh });
             head.Controls.Add(bar);
 
             _histGrid = new DataGridView();
@@ -504,11 +531,11 @@ namespace SEBlueprintOrganizer
                 foreach (var s in shown)
                 {
                     var i = _histGrid.Rows.Add(s.CreatedLocal.ToString("yyyy-MM-dd HH:mm:ss"), s.Family, s.RelPath ?? s.Blueprint, s.Trigger, s.Format,
-                        FmtSize(s.PackedBytes) + " / " + FmtSize(s.OriginalBytes), s.OwnedCustomData == null || s.OwnedCustomData.Count == 0 ? "" : s.OwnedCustomData.Count + " section(s)");
+                        FmtSize(s.PackedBytes) + " / " + FmtSize(s.OriginalBytes), s.OwnedCustomData == null || s.OwnedCustomData.Count == 0 ? "" : Plural.N(s.OwnedCustomData.Count, "section"));
                     _histGrid.Rows[i].Tag = s;
                 }
                 GridSort.Apply(_histGrid);
-                SetStatus(shown.Count + " snapshot(s)");
+                SetStatus(Plural.N(shown.Count, "snapshot"));
             });
         }
 
@@ -532,26 +559,26 @@ namespace SEBlueprintOrganizer
 
         // ---------- workshop ----------
 
-        void BuildWorkshop()
+        void BuildPublish()
         {
             _workPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(24, 18, 24, 18) };
             var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
-            flow.Controls.Add(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Workshop prep" });
+            flow.Controls.Add(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Publish" });
             flow.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 6, 0, 14),
                 Text = "Coming in a later version. The plan: pick the canonical blueprint of a family, check it passed Update scripts, Static test and the runtime checklist, " +
                        "strip test-only Custom Data, set the thumbnail and description, and copy it to a ready folder. Nothing is uploaded from here; publishing stays in the game." });
             foreach (var step in new[] { "1. Choose the canonical version", "2. Confirm scripts are current and tested", "3. Clean test Custom Data (snapshot first)", "4. Thumbnail and description", "5. Copy to a ready folder" })
                 flow.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = step, Margin = new Padding(0, 2, 0, 2) });
             flow.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Theme.Txt, Margin = new Padding(0, 14, 0, 6),
-                Text = "Available now: step 4, the thumbnail. thumb.png stays PNG in the blueprint folder. For the Workshop, Export Workshop JPG makes a JPG under 2 MB " +
+                Text = "Available now: step 4, the thumbnail. thumb.png stays PNG in the blueprint folder. For publishing, Export preview JPG makes a JPG under 2 MB " +
                        "(the Steam preview limit) at the highest resolution that fits: quality starts at 90 and steps down to 60, then the picture is scaled down. " +
                        "It is on the details page and in the library row menu, or bpo thumb <blueprint> --workshop-jpg." });
-            var wjpg = Theme.Button("Export Workshop JPG for the selected library blueprint…");
+            var wjpg = Theme.Button("Export preview JPG for the selected library blueprint…");
             wjpg.AutoSize = true;
             wjpg.Click += (o, e) =>
             {
                 var sel = _grid != null && _grid.CurrentRow != null ? RowEntry(_grid, _grid.CurrentRow.Index) : null;
-                if (sel == null) { MessageBox.Show(this, "Select a blueprint in the Library first, or use Export Workshop JPG… on its details page.", AppTitle); return; }
+                if (sel == null) { MessageBox.Show(this, "Select a blueprint in the Library first, or use Export preview JPG… on its details page.", AppTitle); return; }
                 ExportWorkshopJpg(sel);
             };
             flow.Controls.Add(wjpg);
