@@ -83,4 +83,59 @@ $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScript
 Call $f 'ShowTab' @('lib'); Pump 300
 Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '23-detail-renamed-window'
 Call $f 'ShowTab' @('work'); Pump 500; Shot $f '24-workshop-jpg'
+# ---- v4: folder tree left, scripts right, header clicks, duplicates family box ----
+function GetP($o, $n) { $o.GetType().GetProperty($n, $BF).GetValue($o, $null) }
+function GridClick($grid, $col, $row, $x) {
+  $me = New-Object System.Windows.Forms.MouseEventArgs ([System.Windows.Forms.MouseButtons]::Left), 1, $x, 8, 0
+  $ea = New-Object System.Windows.Forms.DataGridViewCellMouseEventArgs $col, $row, $x, 8, $me
+  $arr = New-Object 'object[]' 1; $arr[0] = $ea.psobject.BaseObject
+  [System.Windows.Forms.DataGridView].GetMethod('OnCellMouseClick', $BF).Invoke($grid.psobject.BaseObject, $arr) | Out-Null
+}
+Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); Pump 300
+for ($i = 0; $i -lt $lb.Items.Count; $i++) { $it = $lb.Items[$i]; if ($it.GetType().GetField('Code', $BF).GetValue($it) -eq 'FS') { $lb.SelectedIndex = $i } }
+Pump 800; Shot $f '25-layout-script-selected'
+Write-Host ("script selected: code=" + (GetP $f '_code') + " folder=" + (GetP $f '_folder'))
+$tree = Get $f '_folders'
+$target = $null
+function Walk($nodes) { foreach ($n in $nodes) { if ($script:target -eq $null -and $n.Tag -ne '*' -and $n.Tag -ne '' -and $n.Tag -ne $null) { $script:target = $n }; Walk $n.Nodes } }
+Walk $tree.Nodes
+if ($target -eq $null) { foreach ($n in $tree.Nodes) { if ($n.Tag -eq '') { $target = $n } } }
+Call $f 'SelectFolderNode' @($target); Pump 800
+$codeAfter = GetP $f '_code'
+Write-Host ("folder click while a script was selected: folder=" + (GetP $f '_folder') + " code=" + $(if ($codeAfter -eq $null) { '(none)' } else { $codeAfter }))
+if ($codeAfter -ne $null) { throw "folder click did not clear the script filter" }
+Shot $f '26-folder-click-navigates'
+foreach ($n in $tree.Nodes) { if ($n.Tag -eq '*') { Call $f 'SelectFolderNode' @($n) } }; Pump 600
+$famIdx = -1; for ($i = 0; $i -lt $libGrid.Rows.Count; $i++) { if ($libGrid.Rows[$i].Tag -ne $null -and $libGrid.Rows[$i].Tag.GetType().Name -eq 'FamRow') { $famIdx = $i; break } }
+$nameCol = $libGrid.Columns['name'].Index
+$before = $libGrid.Rows.Count
+GridClick $libGrid $nameCol $famIdx 150; Pump 300
+$afterTitle = $libGrid.Rows.Count
+Write-Host ("rows before=" + $before + " after title click=" + $afterTitle)
+if ($afterTitle -ne $before) { throw "a click on a family title hid rows" }
+GridClick $libGrid $nameCol $famIdx 8; Pump 300
+$afterArrow = $libGrid.Rows.Count
+Write-Host ("after arrow click=" + $afterArrow)
+if ($afterArrow -ge $before) { throw "a click on the arrow did not collapse" }
+$libGrid.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $famIdx - 2)
+Pump 300; Shot $f '27-family-collapsed-by-arrow'
+GridClick $libGrid $nameCol $famIdx 8; Pump 300
+Write-Host ("after second arrow click=" + $libGrid.Rows.Count)
+Call $f 'ShowTab' @('dup'); Pump 800
+$dg = (Get $f '_dupGrid').psobject.BaseObject
+$tickCol = $dg.Columns['tick'].Index
+$gi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupGroup') { $gi = $i; break } }
+GridClick $dg $tickCol $gi 10; Pump 300
+Write-Host ("dup family box after tick: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
+Shot $f '28-dup-family-ticked'
+$mi = -1; for ($i = $gi + 1; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -eq $null -or $t.GetType().Name -ne 'DupMember') { break }; if ([string]$dg.Rows[$i].Cells['tick'].Value -eq 'Unchecked') { $mi = $i; break } }
+if ($mi -ge 0) { GridClick $dg $tickCol $mi 10; Pump 300 }
+Write-Host ("dup family box after ticking the newest by hand: " + $dg.Rows[$gi].Cells['tick'].Value)
+Shot $f '29-dup-family-mixed'
+GridClick $dg $tickCol $gi 10; Pump 200
+GridClick $dg $tickCol $gi 10; Pump 300
+Write-Host ("dup family box after two more clicks: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
+$f.GetType().GetField('_dupTicked', $BF).GetValue($f).Clear(); Call $f 'RefreshDupTicks' @()
+Call $f 'ShowTab' @('lib'); Pump 300
+$m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
 $f.Close(); Pump 500
