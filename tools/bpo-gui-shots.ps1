@@ -19,6 +19,7 @@ $s = $core.GetType('SEBlueprintOrganizer.Core.AppSettings').GetMethod('Load').In
 $ft = $exe.GetType('SEBlueprintOrganizer.OrganizerForm')
 $f = [Activator]::CreateInstance($ft, @($s))
 function Pump($ms) { $end = [DateTime]::Now.AddMilliseconds($ms); while ([DateTime]::Now -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 } }
+function NA($d) { $d.StartPosition = 'Manual'; $d.Location = New-Object System.Drawing.Point -20000, 100; $d.ShowInTaskbar = $false; return $d }
 # a left click at a client point. List boxes get the real mouse handlers (down, up, click). For a grid the hit test runs and the
 # cell click is raised the way the grid raises it: Control.WmMouseUp only raises Click when WindowFromPoint is the control,
 # which fails while another window covers the test window.
@@ -65,11 +66,11 @@ $bushy = $null; foreach ($e in $entries) { if ($e.Name -eq 'Bushy' -and $bushy -
 Call $f 'ShowDetail' @($bushy); Pump 800; Shot $f '03-detail'
 $list = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SEBlueprintOrganizer.Core.BpEntry')))
 $list.Add($bushy)
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $list, 'FS')); $d.Show($f); Pump 4000; Shot $d '04-update-dialog'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $list, 'FS')); (NA $d) | Out-Null; $d.Show($f); Pump 4000; Shot $d '04-update-dialog'; $d.Close(); $d.Dispose()
 $fsAll = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SEBlueprintOrganizer.Core.BpEntry')))
 foreach ($e in $entries) { if ($e.Codes -contains 'FS') { $fsAll.Add($e.psobject.BaseObject) } }
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $fsAll, 'FS')); $d.Show($f); Pump 1500; Shot $d '05-update-bulk'; $d.Close(); $d.Dispose()
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TestsDialog'), @($f, $bushy, 'FS')); $d.Show($f); Pump 4000; Shot $d '06-tests-dialog'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $fsAll, 'FS')); (NA $d) | Out-Null; $d.Show($f); Pump 1500; Shot $d '05-update-bulk'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TestsDialog'), @($f, $bushy, 'FS')); (NA $d) | Out-Null; $d.Show($f); Pump 4000; Shot $d '06-tests-dialog'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('dup'); Pump 800; Shot $f '07-duplicates'
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '08-history'
 Call $f 'ShowTab' @('work'); Pump 500; Shot $f '09-publish'
@@ -79,17 +80,17 @@ Call $f 'ShowTab' @('lib'); Pump 500
 $v2 = Find 'Bushy v2test'
 Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '10-detail-thumb-actions'
 $fresh = Find 'Bushy fresh'
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $fresh, 'FS')); $d.Show($f); Pump 3000; Shot $d '11-assign-script'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $fresh, 'FS')); (NA $d) | Out-Null; $d.Show($f); Pump 3000; Shot $d '11-assign-script'; $d.Close(); $d.Dispose()
 $c2 = Find 'Carrier 2'
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectionsDialog'), @($f, $c2)); $d.Show($f); Pump 2500; Shot $d '12-projections'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectionsDialog'), @($f, $c2)); (NA $d) | Out-Null; $d.Show($f); Pump 2500; Shot $d '12-projections'; $d.Close(); $d.Dispose()
 $survey = Find 'Survey Drone'
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $survey, $null)); $d.Show($f); Pump 3500; Shot $d '13-compare-same'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $survey, $null)); (NA $d) | Out-Null; $d.Show($f); Pump 3500; Shot $d '13-compare-same'; $d.Close(); $d.Dispose()
 $chip = Find 'chip_1'
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $chip, $null)); $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $chip, $null)); (NA $d) | Out-Null; $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
 $carrier = Find 'Carrier'
 $hs = Get $f 'H'; $snaps = $hs.GetType().GetMethod('List').Invoke($hs, [object[]]@($null))
 $snap = $null; foreach ($sn in $snaps) { if ($sn.Trigger -like 'Before Clear projections*' -and $snap -eq $null) { $snap = $sn } }
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); (NA $d) | Out-Null; $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
 Call $f 'CloseDetail' @(); Pump 300
 Call $f 'ToggleThumbs' @($true); Pump 1500; Shot $f '16-library-thumbnails'
 Call $f 'ToggleThumbs' @($false); Pump 300
@@ -112,8 +113,8 @@ $coreTag = $core.GetType('SEBlueprintOrganizer.Core.PbTagging')
 $S = Get $f 'S'; $projects = $S.Projects
 $fsProj = $null; foreach ($p in $projects.psobject.BaseObject) { if ($p.Code -eq 'FS') { $fsProj = $p.psobject.BaseObject } }
 $conf = $coreTag.GetMethod('Conflicts').Invoke($null, [object[]]@($csBp.Path, $fsProj, [int[]]@(0), $projects))
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TagReplaceDialog'), @($csBp.Name, $fsProj, $conf)); $d.Show($f); Pump 1500; Shot $d '21-tag-replace-confirm'; $d.Close(); $d.Dispose()
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $csBp, 'FS')); $d.Show($f); Pump 3000; Shot $d '22-assign-script-other-tag'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TagReplaceDialog'), @($csBp.Name, $fsProj, $conf)); (NA $d) | Out-Null; $d.Show($f); Pump 1500; Shot $d '21-tag-replace-confirm'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $csBp, 'FS')); (NA $d) | Out-Null; $d.Show($f); Pump 3000; Shot $d '22-assign-script-other-tag'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('lib'); Pump 300
 Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '23-detail-renamed-window'
 Call $f 'ShowTab' @('work'); Pump 500; Shot $f '24-publish-preview-jpg'
@@ -189,7 +190,7 @@ foreach ($e in $f.GetType().GetMethod('Ticked', $BF).Invoke($f, @())) { $ticked.
 Write-Host ("bulk confirm targets (any mode): " + $ticked.Count)
 $codesSel = New-Object 'System.Collections.Generic.List[string]'; foreach ($c in $vw.Codes) { [void]$codesSel.Add($c) }
 $ctor = $exe.GetType('SEBlueprintOrganizer.UpdateDialog').GetConstructors() | Where-Object { $_.GetParameters()[2].ParameterType.Name -like 'List*' } | Select-Object -First 1
-$d = $ctor.Invoke([object[]]@($f.psobject.BaseObject, $ticked.psobject.BaseObject, $codesSel.psobject.BaseObject)); $d.Show($f); Pump 2500; Shot $d '36-bulk-confirm-fs-cs'; $d.Close(); $d.Dispose()
+$d = $ctor.Invoke([object[]]@($f.psobject.BaseObject, $ticked.psobject.BaseObject, $codesSel.psobject.BaseObject)); (NA $d) | Out-Null; $d.Show($f); Pump 2500; Shot $d '36-bulk-confirm-fs-cs'; $d.Close(); $d.Dispose()
 (Get $f '_matchAll').Checked = $true; Pump 500
 foreach ($n in $tree.Nodes) { if ($n.Tag -eq '*') { Call $f 'SelectFolderNode' @($n) } }; Pump 500
 Write-Host ("after folder click: codes=" + (@($vw.Codes).Count))
@@ -250,17 +251,17 @@ if ($w9001 -ne $null) {
   $src = (SInv $gf.GetMethod('ForWorkshop') @($w9001))
   $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
   Write-Host ("find ws:9001: " + $res.Summary)
-  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '47-find-grids-workshop'; $d.Close(); $d.Dispose()
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); (NA $d) | Out-Null; $d.Show($f); Pump 1500; Shot $d '47-find-grids-workshop'; $d.Close(); $d.Dispose()
 }
 $pusher = [Activator]::CreateInstance($core.GetType('SEBlueprintOrganizer.Core.Pusher'), @($s))
 $fsP = $s.Find('FS')
 $src = (SInv $gf.GetMethod('ForProject') @($pusher, $fsP, $null))
 $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
 Write-Host ("find FS: " + $res.Summary)
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '48-find-grids-local'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); (NA $d) | Out-Null; $d.Show($f); Pump 1500; Shot $d '48-find-grids-local'; $d.Close(); $d.Dispose()
 $pd = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectFinderDialog'), @($s))
 (Get $pd '_root').Text = (Split-Path $App)
-$pd.Show($f); Pump 3000; Shot $pd '49-project-finder'
+(NA $pd) | Out-Null; $pd.Show($f); Pump 3000; Shot $pd '49-project-finder'
 $pg = Get $pd '_g'; foreach ($row in $pg.Rows) { if (-not $row.Tag.Added) { $row.Cells['tick'].Value = $true } }; Call $pd 'Sync' @(); Pump 500; Shot $pd '50-project-finder-selected'
 $pd.Close(); $pd.Dispose()
 # ---- v7: workshop links recorded in the notes file ----
@@ -287,7 +288,7 @@ if ($w9001 -ne $null) {
   $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
   Write-Host ("find ws:9001 with links: " + $res.Summary)
   foreach ($mm in $res.Matches) { Write-Host ("  " + $mm.E.RelPath + " #" + $mm.Pb + " " + $mm.Match.Text + " | " + $(if ($mm.Linked -ne $null) { $mm.Linked.StateText } else { "-" })) }
-  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '52-find-blueprints-workshop-links'
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); (NA $d) | Out-Null; $d.Show($f); Pump 1500; Shot $d '52-find-blueprints-workshop-links'
   # v8: select none, then Select all likely and Select all: the row check boxes must show it, not only the count
   $fg = Get $d '_g'; $fgCount = $fg.Rows.Count
   (FindButton $d 'Select none').PerformClick(); Pump 600; Shot $d 'v8-10-find-blueprints-before-select-all'
@@ -304,7 +305,6 @@ if ($w9001 -ne $null) {
   V8Check 'Find blueprints: a checked row is painted blue' (IsAccent (PixelAt $d $fg (Off $midOn)))
   # a real click on the box toggles it and repaints
   ClickAt $fg $midOn.X $midOn.Y
-  Write-Host ('after click: value=' + $fg.Rows[$firstOn].Cells['tick'].Value + ' ticked=' + (Get $d '_ticked').Count + ' cell=' + $fg.HitTest($midOn.X, $midOn.Y).RowIndex + ',' + $fg.HitTest($midOn.X, $midOn.Y).ColumnIndex + ' firstOn=' + $firstOn + ' pt=' + $midOn)
   V8Check 'Find blueprints: clicking a checked box unchecks it' ($fg.Rows[$firstOn].Cells['tick'].Value -eq $false)
   V8Check 'Find blueprints: and it is painted unchecked' (-not (IsAccent (PixelAt $d $fg (Off $midOn))))
   ClickAt $fg $midOn.X $midOn.Y
