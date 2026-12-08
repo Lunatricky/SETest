@@ -60,4 +60,27 @@ Call $f 'ToggleThumbs' @($true); Pump 1500; Shot $f '16-library-thumbnails'
 Call $f 'ToggleThumbs' @($false); Pump 300
 $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.LegacyImportDialog'), @($f)); $d.Show($f); Pump 3000; Shot $d '17-legacy-import'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '18-history-v2'
+# ---- v3 ----
+Call $f 'ShowTab' @('lib'); Pump 500
+$gsType = $exe.GetType('SEBlueprintOrganizer.GridSort')
+$libGrid = (Get $f '_grid').psobject.BaseObject
+$gs = $gsType.GetMethod('Enable', [Reflection.BindingFlags]'Static,Public').Invoke($null, [object[]]@($libGrid, $null))
+$gs.GetType().GetMethod('SortBy').Invoke($gs, [object[]]@('blocks', $false)) | Out-Null
+Pump 800; Shot $f '19-library-sorted-blocks-desc'
+$gs.GetType().GetMethod('SortBy').Invoke($gs, [object[]]@('name', $true)) | Out-Null
+Call $f 'ShowTab' @('hist'); Pump 2000
+$hg = (Get $f '_histGrid').psobject.BaseObject
+$gs2 = $gsType.GetMethod('Enable', [Reflection.BindingFlags]'Static,Public').Invoke($null, [object[]]@($hg, $null))
+$gs2.GetType().GetMethod('SortBy').Invoke($gs2, [object[]]@('family', $true)) | Out-Null
+Pump 800; Shot $f '20-history-sorted-family'
+$csBp = Find 'Bushy cs'
+$coreTag = $core.GetType('SEBlueprintOrganizer.Core.PbTagging')
+$S = Get $f 'S'; $projects = $S.Projects
+$fsProj = $null; foreach ($p in $projects.psobject.BaseObject) { if ($p.Code -eq 'FS') { $fsProj = $p.psobject.BaseObject } }
+$conf = $coreTag.GetMethod('Conflicts').Invoke($null, [object[]]@($csBp.Path, $fsProj, [int[]]@(0), $projects))
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TagReplaceDialog'), @($csBp.Name, $fsProj, $conf)); $d.Show($f); Pump 1500; Shot $d '21-tag-replace-confirm'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $csBp, 'FS')); $d.Show($f); Pump 3000; Shot $d '22-assign-script-other-tag'; $d.Close(); $d.Dispose()
+Call $f 'ShowTab' @('lib'); Pump 300
+Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '23-detail-renamed-window'
+Call $f 'ShowTab' @('work'); Pump 500; Shot $f '24-workshop-jpg'
 $f.Close(); Pump 500

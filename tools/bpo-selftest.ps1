@@ -240,6 +240,14 @@ Check "thumb --workshop-jpg leaves thumb.png as it is" ((Hash "$local\Ships\Bush
 $r = Run @('thumb', 'Synthetic/Carrier', '--workshop-jpg')
 Check "workshop jpg without thumb.png: exit 2" ($r.Code -eq 2 -and $r.Out -match 'no thumb.png') $r.Out
 
+# ---------------- v3: rename ----------------
+$bin = Split-Path $Exe
+Check "build makes SEBlueprintOrganizer.exe, bpo.exe and setest.exe" ((Test-Path "$bin\SEBlueprintOrganizer.exe") -and (Test-Path "$bin\bpo.exe") -and (Test-Path "$bin\setest.exe"))
+foreach ($alias in 'bpo.exe', 'setest.exe') {
+  $xa = "$sb\app\$alias"
+  $o = & $xa help 2>&1 | Out-String
+  Check "$alias runs and shows the bpo command line" ($LASTEXITCODE -eq 0 -and $o -match 'SE Blueprint Organizer \(bpo, alias setest\)' -and $o -match 'bpo tag') $o
+}
 
 # ---------------- v2: legacy _setest-backup (read only) and import ----------------
 $lb = "$sb\Blueprints\_setest-backup"
