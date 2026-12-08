@@ -49,6 +49,17 @@ The window is **SE Blueprint Organizer**. The previous window (push, watcher, fa
 - **Update all ticked** works across the ticked scripts in one action: for each ticked grid it updates every ticked script that grid carries (with Any, only the ones it carries). One confirmation summarises it (`5 blueprints × 2 scripts = 10 script updates`, with a per-grid list of the scripts and current stamps), **one snapshot per blueprint** is taken before its first write, all of that grid's scripts are written in one pass and checked, a failed check restores the snapshot, and one results window lists every grid and script. Static test ticked checks the same ticked scripts.
 - **CLI**: `bpo update --all-with FS,CS [--any]` (the grids that carry all of them, or any with `--any`; each gets the listed scripts it carries, one snapshot each), `bpo lib --code FS,CS [--any]`, and `bpo update <blueprint> --code FS,CS` as before.
 
+## v6: bp.sbcB5 check and the subfolders toggle
+
+- **bp.sbcB5**: Space Engineers keeps a binary copy `bp.sbcB5` (its protobuf format) next to `bp.sbc`. When it loads or opens a local blueprint it reads `bp.sbcB5` first and only falls back to `bp.sbc` if B5 is missing or unreadable; it then writes B5 from what it read. It compares timestamps only for workshop items.
+  - **Missing B5** is harmless: the game writes it the next time it loads or opens the blueprint.
+  - **Stale B5** (older than `bp.sbc` by more than 2 seconds) can make the game load the old content.
+- The index checks both on every refresh (file times only, not cached, because B5 can change without `bp.sbc` changing). The Library **Status** column shows `NO B5` / `OLD B5`, family headers count them, the **Missing/old B5** checkbox at the top right of the Library lists only those, and the details page explains the state.
+- **The app does not write bp.sbcB5.** Writing it would mean using the game's own protobuf serializer and object-builder types (Keen's `MyObjectBuilderSerializerKeen.SerializePB`, protobuf-net) from the game DLLs, which change with game updates; a wrong binary would be read in preference to `bp.sbc`. So the app only reports, and for a stale B5 offers **Delete stale bp.sbcB5…** (details page, row menu): snapshot of the whole folder to `.history` first, confirm, then delete only the stale B5. The game rebuilds it from `bp.sbc` next time. Restore in the History tab puts the old B5 back.
+- **CLI**: `bpo b5 check` (read-only list and counts), `bpo lib --missing-b5`, `bpo b5 delete-stale [<blueprint>...] [--yes] [--dry-run]`.
+- **Writes and B5**: Update scripts, the legacy push, Assign script and the projection cleaner (and Copy to test) already delete `bp.sbcB5` right after writing `bp.sbc` and check that it is gone, so the game never loads an old binary after an app write. Restores put back the files of the snapshot, B5 included.
+- **Subfolders toggle** in the left folder tree, **off by default**: off shows only the top-level folders under local (each lists everything inside it, and shows "+N sub" when it has hidden subfolders); on shows nested subfolders as before. Saved in `settings.json` (`ShowSubfolders`). A selected subfolder that gets hidden keeps filtering the list; its top-level folder is highlighted.
+
 ## Build and publish
 
 - Visual Studio 2022 (".NET desktop development" workload), C# on .NET Framework 4.8. No NuGet packages.

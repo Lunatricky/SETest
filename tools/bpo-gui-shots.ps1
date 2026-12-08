@@ -160,5 +160,35 @@ $d = $ctor.Invoke([object[]]@($f.psobject.BaseObject, $ticked.psobject.BaseObjec
 foreach ($n in $tree.Nodes) { if ($n.Tag -eq '*') { Call $f 'SelectFolderNode' @($n) } }; Pump 500
 Write-Host ("after folder click: codes=" + (@($vw.Codes).Count))
 if (@($vw.Codes).Count -ne 0) { throw "folder click did not clear the multi-script filter" }
+# ---- v6: missing/old bp.sbcB5 and the subfolders toggle (sandbox copies only) ----
+$cl.Invoke($f, @()) | Out-Null
+$sbLocal = [Environment]::ExpandEnvironmentVariables((Get $s 'BlueprintsDir'))
+function CopyBp($from, $to) { if (Test-Path $to) { Remove-Item $to -Recurse -Force }; New-Item -ItemType Directory $to -Force | Out-Null; Copy-Item "$from\*" $to -Recurse -Force }
+$src = "$sbLocal\Ships\Bushy"
+$nob5 = "$sbLocal\Ships\Bushy no b5"; CopyBp $src $nob5; Remove-Item "$nob5\bp.sbcB5" -Force -ErrorAction SilentlyContinue
+$oldb5 = "$sbLocal\Drones\Survey old b5"; CopyBp "$sbLocal\Drones\Survey Drone" $oldb5
+if (Test-Path "$oldb5\bp.sbcB5") { (Get-Item "$oldb5\bp.sbcB5").LastWriteTimeUtc = (Get-Item "$oldb5\bp.sbc").LastWriteTimeUtc.AddHours(-3) } else { Set-Content "$oldb5\bp.sbcB5" 'x'; (Get-Item "$oldb5\bp.sbcB5").LastWriteTimeUtc = (Get-Item "$oldb5\bp.sbc").LastWriteTimeUtc.AddHours(-3) }
+foreach ($sub in 'Ships\Old\Bushy old', 'Ships\Old\Deep\Bushy deep', 'Weapons\Classic\chip classic') { $d = Join-Path $sbLocal $sub; CopyBp $src $d }
+Call $f 'RefreshIndex' @(); Pump 6000
+Call $f 'Reload' @(); Pump 1500
+$sub = Get $f '_subfolders'
+Write-Host ("subfolders toggle default: " + $sub.Checked)
+function TreeText($nodes, $depth) { foreach ($n in $nodes) { ("  " * $depth) + $n.Text; TreeText $n.Nodes ($depth + 1) } }
+Write-Host "tree (off):"; TreeText $tree.Nodes 0
+Shot $f '37-subfolders-off'
+$sub.Checked = $true; Pump 1500
+Write-Host "tree (on):"; TreeText $tree.Nodes 0
+Shot $f '38-subfolders-on'
+$sub.Checked = $false; Pump 800
+$b5box = Get $f '_b5Only'
+Write-Host ("B5 filter label: " + $b5box.Text)
+$b5box.Checked = $true; Pump 1500
+Shot $f '39-b5-filter'
+$detNo = $null; $detOld = $null
+foreach ($e in (Get $f 'Entries')) { if ($e.Name -eq 'Bushy no b5') { $detNo = $e.psobject.BaseObject }; if ($e.Name -eq 'Survey old b5') { $detOld = $e.psobject.BaseObject } }
+Call $f 'ShowDetail' @($detNo); Pump 1500; Shot $f '40-detail-no-b5'
+Call $f 'ShowDetail' @($detOld); Pump 1500; Shot $f '41-detail-old-b5'
+Call $f 'CloseDetail' @(); Pump 500
+$b5box.Checked = $false; Pump 500
 $m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
 $f.Close(); Pump 500

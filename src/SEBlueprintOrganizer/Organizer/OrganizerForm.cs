@@ -53,6 +53,8 @@ namespace SEBlueprintOrganizer
         ListBox _scripts;
         TreeView _folders;
         Button _btnAddProject, _btnCloseProject, _btnClearScripts;
+        CheckBox _subfolders, _b5Only;
+        bool _b5Filter;
         RadioButton _matchAll, _matchAny;
         Label _scriptsHint;
         DataGridView _grid;
@@ -395,6 +397,7 @@ namespace SEBlueprintOrganizer
                 }
             _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
             _statusRight.Text = Entries.Count + " blueprints · " + Entries.Sum(e => e.Blocks).ToString("N0") + " blocks · " + (H == null ? "" : ".history " + H.FormatText);
+            UpdateB5Count();
             RebuildSidebar();
             RebuildFolders();
             RebuildGrid();
@@ -431,7 +434,18 @@ namespace SEBlueprintOrganizer
             _folders.AfterSelect += (o, e) => { if (!_syncing) SelectFolderNode(e.Node); };
             // a click on the node that is already selected does not raise AfterSelect: still navigate (it may be hidden behind a script filter)
             _folders.NodeMouseClick += (o, e) => { if (!_syncing && e.Button == MouseButtons.Left && e.Node == _folders.SelectedNode && e.X >= e.Node.Bounds.Left) SelectFolderNode(e.Node); };
+            // subfolders toggle, off by default: off = only the top-level folders under local; on = nested subfolders too (saved in settings.json)
+            _subfolders = new CheckBox { Text = "Show subfolders", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Checked = S.ShowSubfolders, AccessibleName = "Show subfolders" };
+            new ToolTip().SetToolTip(_subfolders, "Off: only the top-level folders under local (each lists everything inside it). On: nested subfolders too. Saved in settings.json.");
+            _subfolders.CheckedChanged += (o, e) =>
+            {
+                if (_syncing) return;
+                S.ShowSubfolders = _subfolders.Checked;
+                try { S.Save(); } catch (Exception ex) { Log.Warn("Could not save settings.json: " + ex.Message); }
+                RebuildFolders();
+            };
             side.Controls.Add(_folders);
+            side.Controls.Add(_subfolders);
             side.Controls.Add(folderHint);
             side.Controls.Add(folderLabel);
 
@@ -509,6 +523,11 @@ namespace SEBlueprintOrganizer
             thumbs.CheckedChanged += (o, e) => ToggleThumbs(thumbs.Checked);
             head.Controls.Add(thumbs);
             _thumbToggle = thumbs;
+            _b5Only = new CheckBox { Text = "Missing/old B5", AutoSize = true, ForeColor = Theme.Dim, Anchor = AnchorStyles.Top | AnchorStyles.Right, AccessibleName = "Missing or old bp.sbcB5 only" };
+            _b5Only.Location = new Point(head.Width - 260, 4);
+            new ToolTip().SetToolTip(_b5Only, "Only blueprints without bp.sbcB5 (the game writes it when it loads them) or with a bp.sbcB5 older than bp.sbc (the game can load the old content).");
+            _b5Only.CheckedChanged += (o, e) => { _b5Filter = _b5Only.Checked; RebuildGrid(); };
+            head.Controls.Add(_b5Only);
 
             _grid = new DataGridView();
             Theme.StyleGrid(_grid);
@@ -696,22 +715,27 @@ namespace SEBlueprintOrganizer
             _folders.Nodes.Add(all);
             _folders.Nodes.Add(root);
             var map = new Dictionary<string, TreeNode>(StringComparer.OrdinalIgnoreCase) { { "", root } };
+            var showSub = S.ShowSubfolders;
             foreach (var f in folders)
             {
+                if (!showSub && f.Contains("/")) continue;   // subfolders toggle off: top-level folders only
                 var parent = LibraryScan.FolderOf(f);
                 TreeNode pn;
                 if (!map.TryGetValue(parent, out pn)) pn = root;
                 var count = Entries.Count(e => e.RelPath != null && e.RelPath.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase));
-                var n = new TreeNode(f.Substring(f.LastIndexOf('/') + 1) + "  (" + count + ")") { Tag = f };
+                var nested = showSub ? 0 : folders.Count(x => x.StartsWith(f + "/", StringComparison.OrdinalIgnoreCase));
+                var n = new TreeNode(f.Substring(f.LastIndexOf('/') + 1) + "  (" + count + ")" + (nested > 0 ? "  +" + nested + " sub" : "")) { Tag = f };
                 pn.Nodes.Add(n);
                 map[f] = n;
             }
             root.Expand();
             foreach (TreeNode n in AllNodes(_folders.Nodes)) if (expanded.Contains((string)n.Tag)) n.Expand();
             var sel = AllNodes(_folders.Nodes).FirstOrDefault(n => (string)n.Tag == (keep ?? "*"));
+            // a selected subfolder that is hidden by the toggle: highlight its top-level folder, keep listing the subfolder
+            var hl = sel;
+            if (hl == null && keep != null) { var top = keep.Contains("/") ? keep.Substring(0, keep.IndexOf('/')) : keep; hl = AllNodes(_folders.Nodes).FirstOrDefault(n => (string)n.Tag == top); }
             _syncing = true;
-            try { _folders.SelectedNode = sel ?? all; } finally { _syncing = false; }
-            if (sel == null && keep != null) _view.SelectFolder(null);
+            try { _folders.SelectedNode = hl ?? all; } finally { _syncing = false; }
             _folders.EndUpdate();
         }
 
@@ -724,7 +748,20 @@ namespace SEBlueprintOrganizer
             }
         }
 
-        internal IEnumerable<BpEntry> VisibleEntries() { return _view.Filter(Entries, _search); }
+        internal IEnumerable<BpEntry> VisibleEntries()
+        {
+            var q = _view.Filter(Entries, _search);
+            if (_b5Filter) q = q.Where(e => e.B5 == B5State.Missing || e.B5 == B5State.Stale);
+            return q;
+        }
+
+        void UpdateB5Count()
+        {
+            if (_b5Only == null) return;
+            int miss = Entries.Count(e => e.B5 == B5State.Missing), stale = Entries.Count(e => e.B5 == B5State.Stale);
+            _b5Only.Text = "Missing/old B5 (" + miss + (stale > 0 ? " + " + stale + " old" : "") + ")";
+            _b5Only.ForeColor = stale > 0 ? Theme.Warn : Theme.Dim;
+        }
 
         static bool Has(string s, string t) { return s != null && s.IndexOf(t, StringComparison.OrdinalIgnoreCase) >= 0; }
 
@@ -783,6 +820,10 @@ namespace SEBlueprintOrganizer
                 if (exact > 0) badges.Add(exact + " exact");
                 if (near > 0) badges.Add(near + " near");
                 if (noRecipe.Count > 0) badges.Add("no recipe.json: " + string.Join(",", noRecipe));
+                var noB5 = members.Count(m => m.B5 == B5State.Missing);
+                var oldB5 = members.Count(m => m.B5 == B5State.Stale);
+                if (noB5 > 0) badges.Add(noB5 + " no B5");
+                if (oldB5 > 0) badges.Add(oldB5 + " old B5");
                 var collapsed = _collapsed.Contains(f.Key);
                 var hr = new DataGridViewRow();
                 hr.CreateCells(_grid, members.All(m => !_unticked.Contains(m.Path)),
@@ -834,6 +875,8 @@ namespace SEBlueprintOrganizer
             if (d.Length > 0) parts.Add(d);
             if (e.Canonical) parts.Add("CANONICAL");
             if (e.SidecarError != null) parts.Add("BAD SIDECAR");
+            var b5 = B5.ShortText(e.B5);
+            if (b5.Length > 0) parts.Add(b5);
             return string.Join(" · ", parts);
         }
 
@@ -852,7 +895,7 @@ namespace SEBlueprintOrganizer
             if (col == "thumb") { e.Value = SmallThumb(row.Tag as BpEntry); e.FormattingApplied = true; return; }
             var s = e.Value as string ?? "";
             if (col == "status")
-                e.CellStyle.ForeColor = s.StartsWith("ERROR") || s.Contains("EXACT") || s.Contains("BAD") ? Theme.Bad : s.Contains("NEAR") ? Theme.Warn : s.Contains("CANONICAL") ? Theme.Ok : Theme.Dim;
+                e.CellStyle.ForeColor = s.StartsWith("ERROR") || s.Contains("EXACT") || s.Contains("BAD") || s.Contains("OLD B5") ? Theme.Bad : s.Contains("NEAR") || s.Contains("NO B5") ? Theme.Warn : s.Contains("CANONICAL") ? Theme.Ok : Theme.Dim;
             else if (col == "scripts")
                 e.CellStyle.ForeColor = s.Contains("↑") ? Theme.Warn : s.Contains("✓") ? Theme.Ok : Theme.Txt;
             else if (col == "folder" || col == "changed" || col == "tags" || col == "blocks")
@@ -933,10 +976,12 @@ namespace SEBlueprintOrganizer
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
             m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));
+            var b5Item = Item("Delete stale bp.sbcB5…", () => { var e = pick(); if (e != null) DeleteStaleB5(e); });
+            m.Items.Add(b5Item);
             m.Items.Add(Item("Delete (snapshot first)…", () => { var e = pick(); if (e != null) DeleteBlueprints(new List<BpEntry> { e }); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Open folder in Explorer", () => { var e = pick(); if (e != null) OpenFolder(e.Path); }));
-            m.Opening += (o, e) => { if (pick() == null) e.Cancel = true; };
+            m.Opening += (o, e) => { var pk = pick(); if (pk == null) { e.Cancel = true; return; } b5Item.Visible = pk.B5 == B5State.Stale; };
             return m;
         }
 
@@ -1002,6 +1047,29 @@ namespace SEBlueprintOrganizer
                 Bg("Moving " + e.Name, () => { int n; var to = LibraryOps.Move(P.BlueprintsDir, e.Path, dest, out n); return Tuple.Create(to, n); },
                     r => { SetStatus("Moved to " + LibraryScan.RelPath(P.BlueprintsDir, r.Item1) + (r.Item2 > 0 ? ", " + r.Item2 + " sidecar source path(s) updated" : "")); if (_detailEntry != null) CloseDetail(); RefreshIndex(); });
             }
+        }
+
+        /// <summary>Deletes a stale bp.sbcB5 (older than bp.sbc) after a snapshot and a confirm, so the game rebuilds it from bp.sbc.</summary>
+        internal void DeleteStaleB5(BpEntry e)
+        {
+            if (e == null) return;
+            DateTime sbcT, b5T;
+            var st = B5.Check(e.Path, out sbcT, out b5T);
+            if (st != B5State.Stale)
+            {
+                MessageBox.Show(this, e.Name + ": " + B5.Describe(st, sbcT, b5T), "bp.sbcB5", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var msg = e.RelPath + "\n\n" + B5.Describe(st, sbcT, b5T) +
+                      "\n\nThe app cannot write a valid bp.sbcB5 itself (it is the game's protobuf format), so it only removes the stale one.\n\n" +
+                      "The whole folder is snapshotted to .history first; Restore in the History tab puts the old B5 back. bp.sbc is not changed.\n\nDelete the stale bp.sbcB5?";
+            if (MessageBox.Show(this, msg, "Delete stale bp.sbcB5", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            Bg("Deleting stale bp.sbcB5 of " + e.Name, () => B5.DeleteStale(H, e.Path, e.Family), r =>
+            {
+                SetStatus(e.Name + ": " + r.Message);
+                if (!r.Ok) MessageBox.Show(this, r.Message, "bp.sbcB5", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                RefreshIndex();
+            });
         }
 
         internal void SnapshotNow(BpEntry e)

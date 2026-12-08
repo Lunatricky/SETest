@@ -16,7 +16,8 @@ namespace SEBlueprintOrganizer
 
         BpEntry _detailEntry;
         bool _detailDirty, _filling;
-        Label _dName, _dInfo, _dRecipeNote;
+        Label _dName, _dInfo, _dRecipeNote, _dB5;
+        Button _dB5Button;
         TextBox _dFamily, _dVersion, _dSource, _dScripts, _dTags, _dNotes, _dPath;
         CheckBox _dCanonical;
         Button _dSave, _dApply, _dAssign;
@@ -35,6 +36,8 @@ namespace SEBlueprintOrganizer
             _dName = new Label { AutoSize = true, MaximumSize = new Size(220, 0), Font = new Font("Segoe UI Semibold", 11f), ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 2) };
             _dInfo = new Label { AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 0, 0, 14) };
             side.Controls.Add(_dName); side.Controls.Add(_dInfo);
+            _dB5 = new Label { AutoSize = true, MaximumSize = new Size(220, 0), ForeColor = Theme.Warn, Margin = new Padding(0, -8, 0, 10), Visible = false };
+            side.Controls.Add(_dB5);
             _dThumb = new PictureBox { Size = new Size(220, 124), SizeMode = PictureBoxSizeMode.Zoom, BackColor = Theme.Panel, Margin = new Padding(0, 0, 0, 2), AccessibleName = "Thumbnail" };
             _dThumbNote = new Label { AutoSize = true, ForeColor = Theme.Dim, Margin = new Padding(0, 0, 0, 12) };
             side.Controls.Add(_dThumb); side.Controls.Add(_dThumbNote);
@@ -56,6 +59,8 @@ namespace SEBlueprintOrganizer
             act("Set thumbnail…", false, () => SetThumbnail(_detailEntry));
             act("Export Workshop JPG…", false, () => ExportWorkshopJpg(_detailEntry));
             act("Snapshot now", false, () => SnapshotNow(_detailEntry));
+            _dB5Button = act("Delete stale bp.sbcB5…", false, () => DeleteStaleB5(_detailEntry));
+            _dB5Button.Visible = false;
             act("Move to folder…", false, () => MoveBlueprint(_detailEntry));
             act("Open folder in Explorer", false, () => OpenFolder(_detailEntry.Path));
             var del = act("Delete (snapshot first)…", false, () => DeleteBlueprints(new List<BpEntry> { _detailEntry }));
@@ -154,6 +159,12 @@ namespace SEBlueprintOrganizer
             _dName.Text = (e.Canonical ? "★ " : "") + e.Name;
             _dInfo.Text = e.RelPath + "\n" + e.Blocks.ToString("N0") + " blocks · " + e.Grids + " grid(s) · " + e.GridSize + "\n" + FmtSize(e.FolderBytes) + " · changed " + e.Changed.ToString("yyyy-MM-dd HH:mm") +
                 (DupStatus(e).Length > 0 ? "\n" + DupStatus(e) : "") + (e.Error != null ? "\nERROR " + e.Error : "") + (e.SidecarError != null ? "\nSidecar: " + e.SidecarError : "");
+            DateTime sbcT, b5T;
+            var b5State = B5.Check(e.Path, out sbcT, out b5T);
+            _dB5.Text = B5.Describe(b5State, sbcT, b5T);
+            _dB5.ForeColor = b5State == B5State.Stale ? Theme.Bad : Theme.Warn;
+            _dB5.Visible = b5State == B5State.Missing || b5State == B5State.Stale;
+            _dB5Button.Visible = b5State == B5State.Stale;
             _dPath.Text = e.RelPath;
             ShowDetailThumb(e);
             var untaggedPbs = (e.Pbs ?? new List<BpPb>()).Count(pb => !S.Projects.Any(p => (pb.Name ?? "").IndexOf(p.PbTag, StringComparison.OrdinalIgnoreCase) >= 0));

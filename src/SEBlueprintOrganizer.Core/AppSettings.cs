@@ -42,6 +42,8 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 15)] public string SnapshotFormat;
         /// <summary>Full path to 7z.exe; empty = look in Program Files and PATH.</summary>
         [DataMember(Order = 16, EmitDefaultValue = false)] public string SevenZipExe;
+        /// <summary>Folder tree: false (default) = only the top-level folders under local; true = nested subfolders too.</summary>
+        [DataMember(Order = 17)] public bool ShowSubfolders;
 
         public string HistoryRoot
         {

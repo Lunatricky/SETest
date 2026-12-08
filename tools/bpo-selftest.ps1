@@ -316,6 +316,33 @@ $r = Run @('update', '--all-with', 'FS,GM')
 Check "no grid carries FS and GM: exit 3, nothing written" ($r.Code -eq 3 -and $r.Out -match 'No blueprint carries all of FS, GM') $r.Out
 Write-Host $r.Out
 
+# ---------------- v6: bp.sbcB5 check ----------------
+$b5root = "$local\B5Test"
+New-Item -ItemType Directory "$b5root\NoB5", "$b5root\OldB5", "$b5root\OkB5" -Force | Out-Null
+foreach ($n in 'NoB5', 'OldB5', 'OkB5') { Copy-Item "$local\Ships\Bushy\bp.sbc" "$b5root\$n\bp.sbc"; Set-Content "$b5root\$n\bp.sbcB5" 'binary' }
+Remove-Item "$b5root\NoB5\bp.sbcB5"
+$t0 = (Get-Item "$b5root\OldB5\bp.sbc").LastWriteTimeUtc
+(Get-Item "$b5root\OldB5\bp.sbcB5").LastWriteTimeUtc = $t0.AddHours(-2)
+(Get-Item "$b5root\OkB5\bp.sbcB5").LastWriteTimeUtc = $t0.AddMinutes(1)
+$r = Run @('b5', 'check')
+Check "b5 check lists the missing and the stale B5, not the ok one" ($r.Code -eq 0 -and $r.Out -match 'B5Test/NoB5' -and $r.Out -match 'B5Test/OldB5' -and $r.Out -notmatch 'B5Test/OkB5' -and $r.Out -match 'missing\s+B5Test/NoB5' -and $r.Out -match 'older than bp.sbc\s+B5Test/OldB5') $r.Out
+$r = Run @('lib', '--missing-b5')
+Check "lib --missing-b5 lists both" ($r.Out -match 'B5Test/NoB5' -and $r.Out -match 'B5Test/OldB5' -and $r.Out -notmatch 'B5Test/OkB5') $r.Out
+$r = Run @('b5', 'delete-stale', 'B5Test/OkB5', '--yes')
+Check "delete-stale on an up-to-date B5 leaves it" ($r.Out -match 'not stale' -and (Test-Path "$b5root\OkB5\bp.sbcB5")) $r.Out
+$r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--dry-run')
+Check "delete-stale --dry-run lists only the stale one and deletes nothing" ($r.Code -eq 0 -and $r.Out -match 'would delete stale bp.sbcB5: B5Test/OldB5' -and $r.Out -notmatch 'NoB5' -and (Test-Path "$b5root\OldB5\bp.sbcB5")) $r.Out
+$h0 = Hash "$b5root\OldB5\bp.sbc"
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--yes')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+Check "delete-stale --yes removes the stale B5 only" ($r.Code -eq 0 -and -not (Test-Path "$b5root\OldB5\bp.sbcB5") -and (Test-Path "$b5root\OkB5\bp.sbcB5") -and $r.Out -match 'WRITTEN') $r.Out
+Check "delete-stale leaves bp.sbc unchanged and takes one snapshot" ((Hash "$b5root\OldB5\bp.sbc") -eq $h0 -and ($snapA - $snapB) -eq 1) "snapshots $snapB -> $snapA"
+$r = Run @('b5', 'check')
+Check "after delete-stale: OldB5 is listed as missing" ($r.Out -match 'missing\s+B5Test/OldB5') $r.Out
+$r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--yes')
+Check "delete-stale again: nothing to do" ($r.Code -eq 0 -and $r.Out -match 'Nothing to do') $r.Out
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same

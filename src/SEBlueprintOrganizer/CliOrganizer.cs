@@ -11,8 +11,12 @@ namespace SEBlueprintOrganizer
     {
         const string UsageOrganizer = @"
 SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots in Blueprints\.history):
-  bpo lib [--code FS[,CS] [--any]] [--folder Ships] [--name TEXT]
-                                   blueprints with relative path, family, blocks, exact project codes, grid hash
+  bpo lib [--code FS[,CS] [--any]] [--folder Ships] [--name TEXT] [--missing-b5]
+                                   blueprints with relative path, family, blocks, exact project codes, grid hash.
+                                   --missing-b5: only blueprints without bp.sbcB5 or with a bp.sbcB5 older than bp.sbc
+  bpo b5 check                    count and list missing / stale bp.sbcB5 (read-only)
+  bpo b5 delete-stale [<blueprint>...] [--yes] [--dry-run]
+                                   delete bp.sbcB5 files older than bp.sbc (snapshot first); the game rebuilds B5 from bp.sbc
   bpo update <blueprint>... [--code FS[,CS]] [--reset-own] [--wipe-all-customdata] [--force] [--dry-run]
   bpo update --all-with FS[,CS] [--any] [--exclude NAME[,NAME]] [...]
                                    Update scripts: snapshot, push the local build into the tagged PBs, fill only the missing
@@ -72,6 +76,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 case "compare": return CompareCmd(p, a);
                 case "thumb": return ThumbCmd(p, a);
                 case "legacy": return LegacyCmd(p, a);
+                case "b5": return B5Cmd(p, a);
             }
             handled = false;
             return 0;
@@ -101,6 +106,60 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             return d => { var e = idx.Find(d); return e == null ? null : e.Family; };
         }
 
+        static string B5Text(B5State s)
+        {
+            return s == B5State.Missing ? "missing" : s == B5State.Stale ? "older than bp.sbc" : s == B5State.NoSbc ? "no bp.sbc" : "ok";
+        }
+
+        static int B5Cmd(Pusher p, Args a)
+        {
+            var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "check";
+            var idx = LibIndex(p, a);
+            if (sub == "check")
+            {
+                var rows = idx.Entries.Select(e => { DateTime s1, b1; var st = B5.Check(e.Path, out s1, out b1); return new { e, st, s1, b1 }; }).ToList();
+                var bad = rows.Where(x => x.st == B5State.Missing || x.st == B5State.Stale).OrderBy(x => x.st).ThenBy(x => x.e.RelPath, StringComparer.OrdinalIgnoreCase).ToList();
+                Console.WriteLine("B5".PadRight(20) + "REL PATH".PadRight(60) + "bp.sbc".PadRight(18) + "bp.sbcB5");
+                foreach (var x in bad)
+                    Console.WriteLine(B5Text(x.st).PadRight(20) + Trunc(x.e.RelPath, 59).PadRight(60) + x.s1.ToLocalTime().ToString("yyyy-MM-dd HH:mm").PadRight(18) + (x.st == B5State.Missing ? "-" : x.b1.ToLocalTime().ToString("yyyy-MM-dd HH:mm")));
+                int miss = rows.Count(x => x.st == B5State.Missing), stale = rows.Count(x => x.st == B5State.Stale);
+                Console.WriteLine(rows.Count + " blueprints: " + miss + " without bp.sbcB5, " + stale + " with bp.sbcB5 older than bp.sbc");
+                Console.WriteLine("Missing B5 is harmless: Space Engineers writes it from bp.sbc when it loads or opens the blueprint.");
+                Console.WriteLine("A stale B5 can make the game load old content (for local blueprints it reads B5 first): 'bpo b5 delete-stale' removes it after a snapshot.");
+                return 0;
+            }
+            if (sub == "delete-stale")
+            {
+                var dirs = new List<string>();
+                var names = a.Pos.Skip(1).ToList();
+                if (names.Count > 0) foreach (var n in names) dirs.Add(FindBp(p, idx, n));
+                else dirs = idx.Entries.Where(e => B5.Check(e.Path) == B5State.Stale).Select(e => e.Path).ToList();
+                var staleDirs = dirs.Where(d => B5.Check(d) == B5State.Stale).ToList();
+                foreach (var d in dirs.Except(staleDirs)) Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, d) + ": not stale (" + B5Text(B5.Check(d)) + "), left as it is");
+                if (staleDirs.Count == 0) { Console.WriteLine("Nothing to do: no stale bp.sbcB5."); return 0; }
+                foreach (var d in staleDirs) Console.WriteLine((a.Has("--dry-run") ? "would delete stale bp.sbcB5: " : "stale bp.sbcB5: ") + LibraryScan.RelPath(p.BlueprintsDir, d));
+                if (a.Has("--dry-run")) return 0;
+                if (!a.Has("--yes"))
+                {
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to delete " + staleDirs.Count + " stale bp.sbcB5 file(s) (snapshot first)."); return 2; }
+                    Console.Write("Delete " + staleDirs.Count + " stale bp.sbcB5 file(s) (snapshot first)? [y/N] ");
+                    var ans = (Console.ReadLine() ?? "").Trim().ToLowerInvariant();
+                    if (ans != "y" && ans != "yes") { Console.WriteLine("Cancelled."); return 0; }
+                }
+                int failed = 0;
+                foreach (var d in staleDirs)
+                {
+                    var e = idx.Find(d);
+                    var r = B5.DeleteStale(p.History, d, e == null ? null : e.Family);
+                    Console.WriteLine(LibraryScan.RelPath(p.BlueprintsDir, d) + ": " + r.Status.ToUpperInvariant() + " - " + r.Message);
+                    if (!r.Ok) failed++;
+                }
+                return failed > 0 ? 1 : 0;
+            }
+            Console.Error.WriteLine("Usage: bpo b5 check | bpo b5 delete-stale [<blueprint>...] [--yes] [--dry-run]");
+            return 1;
+        }
+
         static int LibCmd(Pusher p, Args a)
         {
             var idx = LibIndex(p, a);
@@ -109,11 +168,17 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             if (a.Get("--folder") != null) { var f = a.Get("--folder").Replace('\\', '/').Trim('/'); rows = rows.Where(e => LibraryScan.FolderOf(e.RelPath).Equals(f, StringComparison.OrdinalIgnoreCase) || LibraryScan.FolderOf(e.RelPath).StartsWith(f + "/", StringComparison.OrdinalIgnoreCase)); }
             if (a.Get("--name") != null) rows = rows.Where(e => e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0);
             if (a.Has("--no-thumb")) rows = rows.Where(e => !e.HasThumb);
+            foreach (var e in idx.Entries) { DateTime s1, b1; e.B5 = B5.Check(e.Path, out s1, out b1); }
+            var b5Only = a.Has("--missing-b5") || a.Has("--b5");
+            if (b5Only) rows = rows.Where(e => e.B5 == B5State.Missing || e.B5 == B5State.Stale);
             var list = rows.OrderBy(e => e.Family, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.RelPath, StringComparer.OrdinalIgnoreCase).ToList();
-            Console.WriteLine("REL PATH".PadRight(44) + "FAMILY".PadRight(24) + "BLOCKS".PadLeft(8) + "  CODES".PadRight(16) + "HASH");
+            Console.WriteLine("REL PATH".PadRight(44) + "FAMILY".PadRight(24) + "BLOCKS".PadLeft(8) + "  CODES".PadRight(16) + "HASH".PadRight(14) + (b5Only ? "B5" : ""));
             foreach (var e in list)
-                Console.WriteLine(Trunc(e.RelPath, 43).PadRight(44) + Trunc(e.Family ?? "", 23).PadRight(24) + e.Blocks.ToString().PadLeft(8) + ("  " + string.Join(",", e.Codes)).PadRight(16) + (e.GridHash == null ? "-" : e.GridHash.Substring(0, 12)) + (e.Canonical ? " ★" : "") + (e.Error != null ? "  ERROR " + e.Error : ""));
+                Console.WriteLine(Trunc(e.RelPath, 43).PadRight(44) + Trunc(e.Family ?? "", 23).PadRight(24) + e.Blocks.ToString().PadLeft(8) + ("  " + string.Join(",", e.Codes)).PadRight(16) + (e.GridHash == null ? "-" : e.GridHash.Substring(0, 12)).PadRight(14) + (e.Canonical ? "★ " : "") + (e.Error != null ? "ERROR " + e.Error + " " : "") + (b5Only ? B5Text(e.B5) : B5.ShortText(e.B5)));
             Console.WriteLine(list.Count + " blueprint(s)");
+            int miss = idx.Entries.Count(e => e.B5 == B5State.Missing), stale = idx.Entries.Count(e => e.B5 == B5State.Stale);
+            if (b5Only || miss + stale > 0)
+                Console.WriteLine("bp.sbcB5: " + miss + " missing (the game writes it when it loads the blueprint), " + stale + " older than bp.sbc (the game can load the old content; 'bpo b5 delete-stale' removes it after a snapshot)");
             return list.Count == 0 ? 3 : 0;
         }
 

@@ -53,6 +53,8 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("DupFamilyTick", DupFamilyTickTests),
                 new KeyValuePair<string, Action>("LibraryView", LibraryViewTests),
                 new KeyValuePair<string, Action>("MultiScript", MultiScriptTests),
+                new KeyValuePair<string, Action>("B5", B5Tests),
+                new KeyValuePair<string, Action>("FolderTree", FolderTreeTests),
             };
             foreach (var t in tests)
             {
@@ -599,6 +601,76 @@ namespace SEBlueprintOrganizer.Core.Tests
             Eq("WithCodes any", "A,B,C,D", string.Join(",", Library.WithCodes(all, new[] { "FS", "CS" }, false).Select(e => e.Name)));
             Eq("WithCodes one code", "A,B,C", string.Join(",", Library.WithCodes(all, new[] { "fs" }, true).Select(e => e.Name)));
             Eq("WithCodes none", 0, Library.WithCodes(all, new string[0], true).Count);
+        }
+
+        static void B5Tests()
+        {
+            var root = Path.Combine(Tmp, "b5");
+            var local = Path.Combine(root, "Blueprints", "local");
+            Func<string, string, string> bp = (name, b5) =>
+            {
+                var d = Path.Combine(local, name);
+                Directory.CreateDirectory(d);
+                File.WriteAllText(Path.Combine(d, "bp.sbc"), "<x/>");
+                if (b5 != null) File.WriteAllText(Path.Combine(d, "bp.sbcB5"), "bin");
+                return d;
+            };
+            var ok = bp("Ok", "y");
+            var miss = bp("Missing", null);
+            var stale = bp("Stale", "y");
+            var near = bp("Near", "y");
+            var t0 = new DateTime(2026, 6, 1, 12, 0, 0, DateTimeKind.Utc);
+            foreach (var d in new[] { ok, miss, stale, near }) File.SetLastWriteTimeUtc(Path.Combine(d, "bp.sbc"), t0);
+            File.SetLastWriteTimeUtc(Path.Combine(ok, "bp.sbcB5"), t0.AddMinutes(1));
+            File.SetLastWriteTimeUtc(Path.Combine(stale, "bp.sbcB5"), t0.AddMinutes(-10));
+            File.SetLastWriteTimeUtc(Path.Combine(near, "bp.sbcB5"), t0.AddSeconds(-1));   // within the 2 s tolerance
+            Eq("B5 present and newer -> Ok", B5State.Ok, B5.Check(ok));
+            Eq("no B5 -> Missing", B5State.Missing, B5.Check(miss));
+            Eq("B5 10 min older -> Stale", B5State.Stale, B5.Check(stale));
+            Eq("B5 1 s older -> Ok (tolerance)", B5State.Ok, B5.Check(near));
+            Eq("no bp.sbc -> NoSbc", B5State.NoSbc, B5.Check(Path.Combine(local, "nope")));
+            Eq("short text missing", "NO B5", B5.ShortText(B5State.Missing));
+            Eq("short text stale", "OLD B5", B5.ShortText(B5State.Stale));
+            Eq("short text ok", "", B5.ShortText(B5State.Ok));
+
+            // index fills the state on every publish
+            var idx = new BlueprintIndex(Path.Combine(root, "bpindex.json"), local);
+            idx.Refresh();
+            var byName = idx.Entries.ToDictionary(e => e.Name, e => e.B5);
+            Check("index: Missing", byName["Missing"] == B5State.Missing);
+            Check("index: Stale", byName["Stale"] == B5State.Stale);
+            Check("index: Ok", byName["Ok"] == B5State.Ok && byName["Near"] == B5State.Ok);
+
+            // delete stale: snapshot first, B5 gone, bp.sbc untouched, restore brings B5 back
+            var h = Store(root);
+            var sbcHash = File.ReadAllBytes(Path.Combine(stale, "bp.sbc"));
+            var r = B5.DeleteStale(h, stale);
+            Check("delete stale: written", r.Ok && r.Status == "Written" && r.B5Deleted, r.Message);
+            Check("delete stale: B5 removed", !File.Exists(Path.Combine(stale, "bp.sbcB5")));
+            Check("delete stale: bp.sbc unchanged", File.ReadAllBytes(Path.Combine(stale, "bp.sbc")).SequenceEqual(sbcHash));
+            Check("delete stale: snapshot taken", r.Snapshot != null && File.Exists(r.Snapshot.ArchivePath));
+            h.Restore(r.Snapshot, stale, false);
+            Check("restore brings the old B5 back", File.Exists(Path.Combine(stale, "bp.sbcB5")));
+
+            var r2 = B5.DeleteStale(h, miss);
+            Check("delete stale on a missing B5: unchanged", r2.Status == "Unchanged" && r2.Snapshot == null, r2.Message);
+            var r3 = B5.DeleteStale(h, ok);
+            Check("delete stale on an up-to-date B5: unchanged, B5 kept", r3.Status == "Unchanged" && File.Exists(Path.Combine(ok, "bp.sbcB5")), r3.Message);
+        }
+
+        static void FolderTreeTests()
+        {
+            var sp = Path.Combine(Tmp, "tree-settings.json");
+            bool created;
+            var s = AppSettings.Load(sp, out created);
+            Check("ShowSubfolders defaults to off", !s.ShowSubfolders);
+            s.ShowSubfolders = true;
+            s.Save(sp);
+            var s2 = AppSettings.Load(sp, out created);
+            Check("ShowSubfolders is saved and loaded", s2.ShowSubfolders);
+            s2.ShowSubfolders = false;
+            s2.Save(sp);
+            Check("ShowSubfolders off is saved", !AppSettings.Load(sp, out created).ShowSubfolders);
         }
 
         static void WorkshopThumbTests()

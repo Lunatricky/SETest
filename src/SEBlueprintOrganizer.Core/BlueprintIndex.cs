@@ -72,6 +72,9 @@ namespace SEBlueprintOrganizer.Core
         public DateTime Created { get { return new DateTime(CreatedTicks, DateTimeKind.Utc).ToLocalTime(); } }
         public DateTime Changed { get { return new DateTime(SbcTicks, DateTimeKind.Utc).ToLocalTime(); } }
         public bool HasPb { get { return Pbs != null && Pbs.Count > 0; } }
+        /// <summary>bp.sbcB5 state, refreshed on every index publish (not cached: B5 can change without bp.sbc changing).</summary>
+        public B5State B5;
+        public long B5Ticks;
         bool? _thumb;
         /// <summary>The folder has a thumb.png (checked once per entry; ResetThumb after changing it).</summary>
         public bool HasThumb { get { if (_thumb == null) _thumb = Path != null && Thumbs.Has(Path); return _thumb.Value; } }
@@ -384,7 +387,13 @@ namespace SEBlueprintOrganizer.Core
 
         void Publish(ConcurrentDictionary<string, BpEntry> result)
         {
-            foreach (var e in result.Values) e.RelPath = LibraryScan.RelPath(Root, e.Path);
+            foreach (var e in result.Values)
+            {
+                e.RelPath = LibraryScan.RelPath(Root, e.Path);
+                DateTime sbc, b5;
+                e.B5 = Core.B5.Check(e.Path, out sbc, out b5);
+                e.B5Ticks = b5.Ticks;
+            }
             _entries = result.Values.OrderBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
             var u = Updated; if (u != null) u();
         }
