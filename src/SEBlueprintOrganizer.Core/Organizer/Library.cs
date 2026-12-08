@@ -11,8 +11,8 @@ namespace SEBlueprintOrganizer.Core
     /// <summary>Finding blueprint folders under local (any depth) and the paths the organizer stores.</summary>
     public static class LibraryScan
     {
-        /// <summary>Folder names the indexer never enters: the snapshot store and leftover SEBlueprintOrganizer backup folders.</summary>
-        public static readonly string[] SkippedFolders = { ".history", "_setest-backup" };
+        /// <summary>Folder names the indexer never enters: the snapshot store.</summary>
+        public static readonly string[] SkippedFolders = { ".history" };
 
         public static bool IsSkipped(string folderName)
         {
@@ -22,7 +22,7 @@ namespace SEBlueprintOrganizer.Core
 
         /// <summary>
         /// Every folder under root (any depth) that holds a bp.sbc. A blueprint folder is not searched further; organisational
-        /// folders are. .history and _setest-backup folders are skipped.
+        /// folders are. .history folders are skipped.
         /// </summary>
         public static List<string> BlueprintDirs(string root)
         {
@@ -128,20 +128,19 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>Blueprints that carry all (matchAll) or any of these codes.</summary>
-        public static List<BpEntry> WithCodes(IEnumerable<BpEntry> entries, IEnumerable<string> codes, bool matchAll, AppSettings s = null)
+        public static List<BpEntry> WithCodes(IEnumerable<BpEntry> entries, IEnumerable<string> codes, bool matchAll)
         {
             var list = (codes ?? new string[0]).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim().ToUpperInvariant()).Distinct().ToList();
-            var per = list.Select(c => new HashSet<string>(WithCode(entries, c, s).Select(e => e.Path), StringComparer.OrdinalIgnoreCase)).ToList();
+            var per = list.Select(c => new HashSet<string>(WithCode(entries, c).Select(e => e.Path), StringComparer.OrdinalIgnoreCase)).ToList();
             if (per.Count == 0) return new List<BpEntry>();
             return entries.Where(e => matchAll ? per.All(h => h.Contains(e.Path)) : per.Any(h => h.Contains(e.Path))).ToList();
         }
 
-        /// <summary>Blueprints that carry this exact code (a group code also matches blueprints carrying all its members).</summary>
-        public static List<BpEntry> WithCode(IEnumerable<BpEntry> entries, string code, AppSettings s = null)
+        /// <summary>Blueprints that carry this exact code.</summary>
+        public static List<BpEntry> WithCode(IEnumerable<BpEntry> entries, string code)
         {
             code = (code ?? "").Trim().ToUpperInvariant();
-            var g = s == null ? null : s.FindGroup(code);
-            return entries.Where(e => e.Codes != null && (e.Codes.Contains(code) || (g != null && g.Members.Count > 0 && g.Members.All(m => e.Codes.Contains(m.Trim().ToUpperInvariant()))))).ToList();
+            return entries.Where(e => e.Codes != null && e.Codes.Contains(code)).ToList();
         }
     }
 
@@ -316,7 +315,7 @@ namespace SEBlueprintOrganizer.Core
             Directory.Move(dir, dest);
             var newRel = LibraryScan.RelPath(root, dest);
             sourcesUpdated = UpdateSources(root, oldRel, newRel, Path.GetFileName(dir));
-            Log.Info("Moved " + oldRel + " to " + newRel + (sourcesUpdated > 0 ? " (" + sourcesUpdated + " sidecar source path(s) updated)" : ""));
+            Log.Info("Moved " + oldRel + " to " + newRel + (sourcesUpdated > 0 ? " (" + Plural.N(sourcesUpdated, "source path") + " updated)" : ""));
             return dest;
         }
 
@@ -333,7 +332,7 @@ namespace SEBlueprintOrganizer.Core
                 bool hit = LibraryScan.SameRel(src, oldRel) || (src.IndexOf('/') < 0 && src.IndexOf('\\') < 0 && string.Equals(src, oldName, StringComparison.OrdinalIgnoreCase) && !Directory.Exists(LibraryScan.FullPath(root, src)));
                 if (!hit) continue;
                 sc.Source = newRel;
-                sc.Save(d, null);
+                sc.Save(d);
                 n++;
             }
             return n;

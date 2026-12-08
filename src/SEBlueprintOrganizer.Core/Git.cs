@@ -33,14 +33,15 @@ namespace SEBlueprintOrganizer.Core
                 g.Branch = b == "HEAD" ? "detached" : b.Replace(' ', '_');
             }
             if (Run(gitExe, repo, "status --porcelain", out o, out e) == 0)
-                // an untracked setest.json or recipe.json (not committed yet) must not make every stamp "+dirty"
-                g.Dirty = o.Split('\n').Select(l => l.TrimEnd('\r')).Any(l => l.Trim().Length > 0 && !(l.StartsWith("??") && IsSetestFile(l.TrimEnd('"'))));
+                // a new (untracked) manifest or recipe.json, and the old manifest that `bpo migrate` renamed, must not make every stamp "+dirty"
+                g.Dirty = o.Split('\n').Select(l => l.TrimEnd('\r')).Any(l => l.Trim().Length > 0 && !IgnoredStatus(l.TrimEnd('"')));
             return g;
         }
 
-        static bool IsSetestFile(string statusLine)
+        static bool IgnoredStatus(string line)
         {
-            return statusLine.EndsWith("setest.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("blueprint-organizer.json", StringComparison.OrdinalIgnoreCase) || statusLine.EndsWith("recipe.json", StringComparison.OrdinalIgnoreCase);
+            if (line.EndsWith("setest.json", StringComparison.OrdinalIgnoreCase)) return true;   // renamed by `bpo migrate`, not committed yet
+            return line.StartsWith("??") && (line.EndsWith("blueprint-organizer.json", StringComparison.OrdinalIgnoreCase) || line.EndsWith("recipe.json", StringComparison.OrdinalIgnoreCase));
         }
 
         public static int Run(string exe, string dir, string args, out string stdout, out string stderr)

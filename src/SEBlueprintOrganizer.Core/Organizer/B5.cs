@@ -47,7 +47,7 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Short status for the Library and details page; "" when fine.</summary>
         public static string ShortText(B5State s)
         {
-            return s == B5State.Missing ? "NO B5" : s == B5State.Stale ? "OLD B5" : "";
+            return s == B5State.Missing ? "Missing .sbcB5" : s == B5State.Stale ? "Outdated .sbcB5" : "";
         }
 
         public static string Describe(B5State s, DateTime sbcUtc, DateTime b5Utc)

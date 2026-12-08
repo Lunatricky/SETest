@@ -5,5 +5,8 @@ obj/
 *.suo
 setest.log
 settings.json
-*.setest-tmp
+*.bpo-tmp
 bpindex.json*
+publish/
+data/
+bpo.log

@@ -188,8 +188,8 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("tagged PB without a program listed", M(tagged, 0) != null && M(tagged, 0).Tagged && M(tagged, 0).Match.Kind == ScriptMatch.Kind.None);
             Check("PB with another project's tag listed with that tag", M(cs, 0) != null && M(cs, 0).OtherTags.SequenceEqual(new[] { "CS" }));
             Check("projected copy found", M(proj, 0) != null && M(proj, 0).Projection != null && M(proj, 0).Current);
-            Check("default ticks: exact untagged, older, tagged, projected; not the CS one", GridFinder.DefaultTick(M(exact, 0), false) && GridFinder.DefaultTick(M(old, 0), false) && GridFinder.DefaultTick(M(tagged, 0), false) && !GridFinder.DefaultTick(M(cs, 0), false));
-            Check("workshop: an up-to-date copy is not ticked", !GridFinder.DefaultTick(M(exact, 0), true));
+            Check("default selects: exact untagged, older, tagged, projected; not the CS one", GridFinder.DefaultTick(M(exact, 0), false) && GridFinder.DefaultTick(M(old, 0), false) && GridFinder.DefaultTick(M(tagged, 0), false) && !GridFinder.DefaultTick(M(cs, 0), false));
+            Check("workshop: an up-to-date copy is not selected", !GridFinder.DefaultTick(M(exact, 0), true));
             Check("summary", res.Summary.Contains("blueprint") && res.Blueprints == 5, res.Summary);
 
             // local update with tagging, one snapshot

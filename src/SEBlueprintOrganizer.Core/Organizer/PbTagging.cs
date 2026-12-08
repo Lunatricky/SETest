@@ -151,7 +151,7 @@ namespace SEBlueprintOrganizer.Core
             if (sc == null) return; // no sidecar: the tag in the name is enough
             if (sc.Scripts != null && sc.Scripts.Any(s => string.Equals(s, code, StringComparison.OrdinalIgnoreCase))) return;
             sc.AddScript(code);
-            sc.Save(dir, null);
+            sc.Save(dir);
         }
     }
 

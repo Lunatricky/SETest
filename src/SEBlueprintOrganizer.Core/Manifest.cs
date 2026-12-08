@@ -10,7 +10,7 @@ using System.Text.RegularExpressions;
 namespace SEBlueprintOrganizer.Core
 {
     /// <summary>
-    /// setest.json at an MDK project root (next to the .csproj). Tells SEBlueprintOrganizer what the script is called,
+    /// blueprint-organizer.json at an MDK project root (next to the .csproj). Tells SEBlueprintOrganizer what the script is called,
     /// where MDK deploys it, which block tag it uses and which Custom Data sections it owns.
     /// </summary>
     [DataContract]
@@ -18,17 +18,13 @@ namespace SEBlueprintOrganizer.Core
     {
         /// <summary>Project manifest name since SE Blueprint Organizer (decided 2026-12-07).</summary>
         public const string FileName = "blueprint-organizer.json";
-        /// <summary>Older name, still read when the folder has no blueprint-organizer.json.</summary>
-        public const string LegacyFileName = "setest.json";
 
-        /// <summary>The manifest in a folder: blueprint-organizer.json, else setest.json, else null.</summary>
+        /// <summary>The manifest in a folder (blueprint-organizer.json), or null. Run `bpo migrate` once to rename an old setest.json.</summary>
         public static string FindIn(string folder)
         {
             if (string.IsNullOrEmpty(folder)) return null;
             var p = Path.Combine(folder, FileName);
-            if (File.Exists(p)) return p;
-            var l = Path.Combine(folder, LegacyFileName);
-            return File.Exists(l) ? l : null;
+            return File.Exists(p) ? p : null;
         }
 
         /// <summary>Where a manifest in this folder is read from or written to: the existing file, or blueprint-organizer.json for a new one.</summary>
@@ -122,7 +118,7 @@ namespace SEBlueprintOrganizer.Core
         }
     }
 
-    /// <summary>A script project loaded from its setest.json.</summary>
+    /// <summary>A script project loaded from its blueprint-organizer.json.</summary>
     public class Project
     {
         public Manifest M;

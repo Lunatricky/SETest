@@ -4,7 +4,7 @@ using System.Threading;
 
 namespace SEBlueprintOrganizer.Core
 {
-    /// <summary>Writes to setest.log next to the exe and raises Line for the window / console.</summary>
+    /// <summary>Writes to bpo.log in the data folder and raises Line for the window / console.</summary>
     public static class Log
     {
         static readonly object Gate = new object();

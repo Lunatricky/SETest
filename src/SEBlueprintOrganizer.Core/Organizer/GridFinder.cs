@@ -59,7 +59,7 @@ namespace SEBlueprintOrganizer.Core
                     li = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Similar && m.Match.IsLikely), po = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Similar && !m.Match.IsLikely),
                     tg = Matches.Count(m => m.Tagged && m.Match.Kind == ScriptMatch.Kind.None);
                 int lk = Matches.Count(m => m.Linked != null);
-                return Matches.Count + " PB(s) in " + Blueprints + " blueprint(s): " + (Script.IsWorkshop ? lk + " linked, " : "") + ex + " exact, " + (Script.IsWorkshop ? "" : st + " by build stamp, " + tg + " tagged (other code), ") + li + " likely, " + po + " possible"
+                return Plural.N(Matches.Count, "PB") + " in " + Plural.N(Blueprints, "blueprint") + ": " + (Script.IsWorkshop ? lk + " linked, " : "") + ex + " exact, " + (Script.IsWorkshop ? "" : st + " by build stamp, " + tg + " tagged (other code), ") + li + " likely, " + po + " possible"
                        + "  ·  " + PbsScanned + " PBs scanned in " + Scanned + " blueprints" + (NotIndexed > 0 ? " (" + NotIndexed + " not fingerprinted yet)" : "");
             }
         }

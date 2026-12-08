@@ -140,8 +140,7 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>
-        /// Snapshot with the recorded blueprint name, relative path and creation time given by the caller (used to import a legacy
-        /// _setest-backup copy under its original name and date). null = from the folder / now.
+        /// Snapshot with the blueprint name, relative path and creation time given by the caller (null = from the folder / now).
         /// </summary>
         public SnapshotInfo SnapshotAs(string dir, string trigger, string family, List<SavedSection> owned, ICollection<string> protectIds, string relPath, string blueprintName, DateTime? createdUtc)
         {

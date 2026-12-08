@@ -8,7 +8,7 @@ using System.Text;
 
 namespace SEBlueprintOrganizer.Core
 {
-    // ---------------- recipe.json (next to a project's setest.json, or a group recipe file) ----------------
+    // ---------------- recipe.json (next to a project's blueprint-organizer.json) ----------------
 
     [DataContract]
     public class RecipeItemBase
@@ -210,8 +210,7 @@ namespace SEBlueprintOrganizer.Core
     /// <summary>Where a recipe comes from and the setup chosen for a blueprint.</summary>
     public class ResolvedRecipe
     {
-        public string Target;           // project or group code
-        public bool IsGroup;
+        public string Target;           // project code
         public string SetupName;
         public RecipeSetup Setup;
         public List<string> Sources = new List<string>();   // recipe files used
@@ -237,15 +236,13 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>
-        /// Recipe for a project or group code. A group uses its own recipe file if settings.json names one,
-        /// otherwise the members' recipe.json setups with the same name are combined.
+        /// Recipe for a project code: the setup of its recipe.json (next to the project's blueprint-organizer.json).
         /// </summary>
         public static ResolvedRecipe Resolve(AppSettings s, string code, string setup)
         {
             var rr = new ResolvedRecipe { Target = (code ?? "").Trim().ToUpperInvariant() };
-            var g = s.FindGroup(rr.Target);
-            var p = g == null ? s.Find(rr.Target) : null;
-            if (g == null && p == null) { rr.Problems.Add("'" + code + "' is not an open project or a group"); return rr; }
+            var p = s.Find(rr.Target);
+            if (p == null) { rr.Problems.Add("'" + code + "' is not a project in the list"); return rr; }
             var merged = new RecipeSetup(); merged.Fix();
             bool any = false;
             Action<Recipe, string> take = (rec, defCode) =>
@@ -260,33 +257,9 @@ namespace SEBlueprintOrganizer.Core
                 rr.Sources.Add(rec.Path + " (setup " + chosen + ")");
                 any = true;
             };
-            if (g != null)
-            {
-                rr.IsGroup = true;
-                var gp = g.RecipePath(s);
-                if (gp != null)
-                {
-                    if (!File.Exists(gp)) rr.Problems.Add("group recipe not found: " + gp);
-                    else try { take(Recipe.Load(gp), null); } catch (Exception ex) { rr.Problems.Add(gp + ": " + ex.Message); }
-                }
-                else
-                {
-                    var missing = new List<string>();
-                    foreach (var m in s.Members(g, missing))
-                    {
-                        var path = PathFor(m);
-                        if (!File.Exists(path)) continue;
-                        try { take(Recipe.Load(path), m.Code); } catch (Exception ex) { rr.Problems.Add(path + ": " + ex.Message); }
-                    }
-                    foreach (var m in missing) rr.Problems.Add("member " + m + " is not an open project");
-                }
-            }
-            else
-            {
-                var path = PathFor(p);
-                if (File.Exists(path)) { try { take(Recipe.Load(path), p.Code); } catch (Exception ex) { rr.Problems.Add(path + ": " + ex.Message); } }
-                else rr.Problems.Add("no " + Recipe.FileName + " in " + p.Folder);
-            }
+            var path = PathFor(p);
+            if (File.Exists(path)) { try { take(Recipe.Load(path), p.Code); } catch (Exception ex) { rr.Problems.Add(path + ": " + ex.Message); } }
+            else rr.Problems.Add("no " + Recipe.FileName + " in " + p.Folder);
             if (!any)
             {
                 if (rr.SetupNames.Count > 0) rr.Problems.Add("no setup '" + (setup ?? "") + "' (available: " + string.Join(", ", rr.SetupNames) + "); use --setup NAME");
@@ -300,7 +273,7 @@ namespace SEBlueprintOrganizer.Core
                 var proj = s.Find(cd.Code);
                 if (proj == null) continue;
                 if (string.IsNullOrWhiteSpace(cd.Section)) { rr.Problems.Add(proj.Code + ": a customData item has no section"); continue; }
-                if (!proj.Owns(cd.Section)) rr.Problems.Add(proj.Code + " does not own Custom Data section [" + cd.Section + "] (not in its setest.json customData), so the recipe may not write it");
+                if (!proj.Owns(cd.Section)) rr.Problems.Add(proj.Code + " does not own Custom Data section [" + cd.Section + "] (not in its blueprint-organizer.json customData), so the recipe may not write it");
             }
             return rr;
         }
@@ -346,7 +319,6 @@ namespace SEBlueprintOrganizer.Core
     public class SetupReport
     {
         public string Blueprint, Dir, Target, SetupName, Description, Error;
-        public bool IsGroup;
         public List<string> Sources = new List<string>();
         public List<string> Problems = new List<string>();
         public List<CheckItem> Items = new List<CheckItem>();
@@ -363,7 +335,7 @@ namespace SEBlueprintOrganizer.Core
 
     public class SetupOptions
     {
-        public string Code;            // project or group; default from TEST-<code>-<setup>
+        public string Code;            // project code; default from TEST-<code>-<setup>
         public string Setup;           // default from the blueprint name
         public bool ReplaceCustomData; // replace whole sections instead of adding missing keys
         /// <summary>code -> PB index to tag when no PB carries the code's tag (CLI --tag MS=#3, or the window's picker).</summary>
@@ -456,12 +428,11 @@ namespace SEBlueprintOrganizer.Core
             if (Recipes.SplitTestName(s.TestPrefix, name, out c2, out s2)) { if (code == null) code = c2; if (setup == null) setup = s2; }
             if (code == null && sidecar != null && sidecar.Scripts.Count > 0)
             {
-                var grp = s.Groups.FirstOrDefault(g => g.Members.Count == sidecar.Scripts.Count && g.Members.All(m => sidecar.Scripts.Contains(m, StringComparer.OrdinalIgnoreCase)));
-                code = grp != null ? grp.CodeU : sidecar.Scripts.Count == 1 ? sidecar.Scripts[0] : null;
+                code = sidecar.Scripts.Count == 1 ? sidecar.Scripts[0] : null;
             }
-            if (code == null) { rep.Error = name + " is not named " + s.TestPrefix + "<code>-<setup>; pass the project or group code (--code FS or --group MSL)"; return rep; }
+            if (code == null) { rep.Error = name + " is not named " + s.TestPrefix + "<code>-<setup>; pass the project code (--code FS)"; return rep; }
             var rr = Recipes.Resolve(s, code, setup);
-            rep.Target = rr.Target; rep.IsGroup = rr.IsGroup; rep.SetupName = rr.SetupName; rep.Sources = rr.Sources; rep.Problems = rr.Problems;
+            rep.Target = rr.Target; rep.SetupName = rr.SetupName; rep.Sources = rr.Sources; rep.Problems = rr.Problems;
             if (rr.Setup == null) { rep.Error = string.Join("; ", rr.Problems); return rep; }
             var st = rr.Setup;
             rep.Description = st.Description;
@@ -491,8 +462,8 @@ namespace SEBlueprintOrganizer.Core
                 int n = gl.Sum(x => { List<int[]> p; return x.Groups.TryGetValue(g.Name ?? "", out p) ? p.Count : 0; });
                 int need = Math.Max(1, g.MinBlocks);
                 if (!gl.Any(x => x.Groups.ContainsKey(g.Name ?? ""))) ci.Found = "not found";
-                else if (n < need) ci.Found = n + " block(s), needs " + need;
-                else { ci.Ok = true; ci.Found = n + " block(s)"; }
+                else if (n < need) ci.Found = Plural.N(n, "block") + ", needs " + need;
+                else { ci.Ok = true; ci.Found = Plural.N(n, "block"); }
                 rep.Items.Add(ci);
             }
             // PB tags (and which PB Apply would tag)
@@ -630,7 +601,7 @@ namespace SEBlueprintOrganizer.Core
                 if (proj == null || string.IsNullOrWhiteSpace(cd.Section)) continue;
                 var allowed = proj.Owns(cd.Section);
                 var ci = new CheckItem { Kind = CheckKind.CustomData, Code = proj.Code, Required = cd.IsRequired, Note = cd.Note, What = "Custom Data [" + cd.Section.Trim() + "] in " + (string.IsNullOrWhiteSpace(cd.BlockName) ? "PB " + proj.PbTag : "“" + cd.BlockName.Trim() + "”") };
-                if (!allowed) { ci.Found = "not written: " + proj.Code + " does not own this section (setest.json customData)"; rep.Items.Add(ci); continue; }
+                if (!allowed) { ci.Found = "not written: " + proj.Code + " does not own this section (blueprint-organizer.json customData)"; rep.Items.Add(ci); continue; }
                 List<BlockInfo> targets;
                 if (!string.IsNullOrWhiteSpace(cd.BlockName)) targets = blocks.Where(b => string.Equals((b.Name ?? "").Trim(), cd.BlockName.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
                 else { List<int> idx; targets = plannedTagged.TryGetValue(proj.Code, out idx) ? pbs.Where(b => idx.Contains(b.PbIndex)).ToList() : pbs.Where(b => Has(b.Name, proj.PbTag)).ToList(); }
@@ -648,7 +619,7 @@ namespace SEBlueprintOrganizer.Core
                         Code = proj.Code, Section = cd.Section.Trim(), Body = cd.Text ?? "", Label = Where(scan, b), PbIndex = b.PbIndex,
                         BlockName = b.PbIndex >= 0 ? null : b.Name, Result = mr, Keys = keys,
                     });
-                    found.Add(b.Label + ": " + (mr == IniSections.MergeResult.Added ? "will add" : mr == IniSections.MergeResult.KeysAdded ? "will add " + keys.Count + " key(s)" : "will replace"));
+                    found.Add(b.Label + ": " + (mr == IniSections.MergeResult.Added ? "will add" : mr == IniSections.MergeResult.KeysAdded ? "will add " + Plural.N(keys.Count, "key") : "will replace"));
                 }
                 ci.Ok = allOk && !rep.CustomData.Any(p => p.Section == cd.Section.Trim() && p.Code == proj.Code && p.Result == IniSections.MergeResult.Added);
                 ci.Fixable = !ci.Ok;
@@ -669,7 +640,7 @@ namespace SEBlueprintOrganizer.Core
             }
             // sidecar
             var after = sidecar != null ? Sidecar.Parse(sidecar.ToJson()) : Sidecar.New(name, null, null, null);
-            var codes = rep.IsGroup ? s.Members(s.FindGroup(rep.Target)).Select(m => m.Code).ToList() : new List<string> { rep.Target };
+            var codes = new List<string> { rep.Target };
             foreach (var c in st.Codes) if (!codes.Contains(c, StringComparer.OrdinalIgnoreCase)) codes.Add(c);
             foreach (var c in codes) after.AddScript(c);
             if (st.Sidecar != null)

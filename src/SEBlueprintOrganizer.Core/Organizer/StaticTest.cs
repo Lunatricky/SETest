@@ -31,7 +31,7 @@ namespace SEBlueprintOrganizer.Core
         public int Fails { get { return Checks.Count(c => c.State == CheckState.Fail); } }
         public int Warns { get { return Checks.Count(c => c.State == CheckState.Warn); } }
         public bool Ok { get { return Error == null && Fails == 0; } }
-        public string Summary { get { return Error != null ? "error: " + Error : Fails + " failed, " + Warns + " warning(s), " + Foreign.Count + " foreign section(s)"; } }
+        public string Summary { get { return Error != null ? "error: " + Error : Fails + " failed, " + Plural.N(Warns, "warning") + ", " + Plural.N(Foreign.Count, "foreign section"); } }
     }
 
     /// <summary>
@@ -55,9 +55,9 @@ namespace SEBlueprintOrganizer.Core
             if (scan.Error != null) { rep.Error = scan.Error; return rep; }
             rep.Codes = codes != null ? codes.Select(c => c.Trim().ToUpperInvariant()).ToList() : Library.CodesOf(entry, s.Projects);
 
-            if (scErr != null) rep.Checks.Add(new StaticCheck { State = CheckState.Warn, Name = "Sidecar", Result = scErr });
-            else rep.Checks.Add(new StaticCheck { State = CheckState.Info, Name = "Sidecar", Result = sc == null ? "no " + Sidecar.FileName + " (created on the first update)" : "family " + (sc.Family ?? "-") + ", scripts " + (sc.Scripts.Count == 0 ? "-" : string.Join(", ", sc.Scripts)) });
-            if (rep.Codes.Count == 0) rep.Checks.Add(new StaticCheck { State = CheckState.Info, Name = "Scripts", Result = "no open project's tag, stamp or sidecar code in this blueprint" });
+            if (scErr != null) rep.Checks.Add(new StaticCheck { State = CheckState.Warn, Name = "Notes file", Result = scErr });
+            else rep.Checks.Add(new StaticCheck { State = CheckState.Info, Name = "Notes file", Result = sc == null ? "no " + Sidecar.FileName + " (created on the first update)" : "family " + (sc.Family ?? "-") + ", scripts " + (sc.Scripts.Count == 0 ? "-" : string.Join(", ", sc.Scripts)) });
+            if (rep.Codes.Count == 0) rep.Checks.Add(new StaticCheck { State = CheckState.Info, Name = "Scripts", Result = "no open project's tag, stamp or notes file code in this blueprint" });
 
             var pbs = scan.AllBlocks.Where(b => b.PbIndex >= 0).OrderBy(b => b.PbIndex).ToList();
             foreach (var code in rep.Codes)
@@ -103,7 +103,7 @@ namespace SEBlueprintOrganizer.Core
                             var st = new StaticCheck { Code = code, Name = title + " (" + chk.SetupName + ")" };
                             if (req.Count > 0) { st.State = CheckState.Fail; st.Result = "missing: " + string.Join("; ", req.Select(i => i.What + (string.IsNullOrEmpty(i.Found) ? "" : " (" + i.Found + ")"))); }
                             else if (opt.Count > 0) { st.State = CheckState.Warn; st.Result = "optional missing: " + string.Join("; ", opt.Select(i => i.What)); }
-                            else { st.State = CheckState.Ok; st.Result = items.Count + " item(s) OK"; }
+                            else { st.State = CheckState.Ok; st.Result = Plural.N(items.Count, "item") + " OK"; }
                             rep.Checks.Add(st);
                         };
                         group("Required groups exist", i => i.Kind == CheckKind.Group);

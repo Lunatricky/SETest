@@ -30,13 +30,12 @@ namespace SEBlueprintOrganizer.Core
         public List<KeyValuePair<BpEntry, string>> Protected = new List<KeyValuePair<BpEntry, string>>();
         public long Bytes { get { return Delete.Sum(d => d.FolderBytes); } }
         public long EstimatedZipBytes;
-        public int Days;
         public string Summary
         {
             get
             {
                 return Delete.Count == 0 ? "nothing to delete"
-                    : "delete " + Delete.Count + " blueprint(s), " + BlueprintIndex.FormatBytes(Bytes) + " (backup zip about " + BlueprintIndex.FormatBytes(EstimatedZipBytes) + ", kept " + Days + " days)";
+                    : "delete " + Plural.N(Delete.Count, "blueprint") + ", " + BlueprintIndex.FormatBytes(Bytes) + " (snapshot about " + BlueprintIndex.FormatBytes(EstimatedZipBytes) + " in .history)";
             }
         }
     }
@@ -53,58 +52,12 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Name = "bytes", Order = 7)] public long Bytes;
         [DataMember(Name = "zipBytes", Order = 8)] public long ZipBytes;
         [DataMember(Name = "files", Order = 9)] public int Files;
-        /// <summary>Set for a delete snapshot in .history (not stored in the legacy catalog).</summary>
+        /// <summary>Set for a delete snapshot in .history.</summary>
         public string SnapshotId;
-        /// <summary>From the legacy _setest-backup\_deleted catalog (read only).</summary>
-        public bool Legacy;
         public bool Expiring { get { return !string.IsNullOrEmpty(ExpiresAt); } }
 
         public DateTime Expires { get { if (string.IsNullOrEmpty(ExpiresAt)) return DateTime.MaxValue; return DateTime.Parse(ExpiresAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); } }
         public DateTime Deleted { get { return DateTime.Parse(DeletedAt, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal); } }
-    }
-
-    [DataContract]
-    public class DeletedCatalog
-    {
-        public const string FolderName = "_deleted";
-        public const string FileName = "deleted.json";
-        [DataMember(Name = "deleted", Order = 1)] public List<DeletedRecord> Records = new List<DeletedRecord>();
-        public string Path;
-
-        [OnDeserialized] void OnDeserialized(StreamingContext c) { if (Records == null) Records = new List<DeletedRecord>(); Records.RemoveAll(r => r == null); }
-
-        public static string Folder(string backupRoot) { return System.IO.Path.Combine(backupRoot, FolderName); }
-
-        public static DeletedCatalog Load(string backupRoot)
-        {
-            var p = System.IO.Path.Combine(Folder(backupRoot), FileName);
-            DeletedCatalog c = null;
-            if (File.Exists(p))
-            {
-                // read as text first so a BOM (e.g. after editing in Notepad) is tolerated
-                var json = File.ReadAllText(p).TrimStart('\uFEFF');
-                using (var ms = new MemoryStream(new UTF8Encoding(false).GetBytes(json))) c = (DeletedCatalog)new DataContractJsonSerializer(typeof(DeletedCatalog)).ReadObject(ms);
-            }
-            c = c ?? new DeletedCatalog();
-            c.Path = p;
-            return c;
-        }
-
-        public void Save()
-        {
-            Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path));
-            var tmp = Path + ".tmp";
-            using (var ms = new MemoryStream())
-            {
-                using (var w = JsonReaderWriterFactory.CreateJsonWriter(ms, new UTF8Encoding(false), false, true, "  "))
-                    new DataContractJsonSerializer(typeof(DeletedCatalog)).WriteObject(w, this);
-                File.WriteAllText(tmp, Encoding.UTF8.GetString(ms.ToArray()).Replace("\\/", "/") + Environment.NewLine, new UTF8Encoding(false));
-            }
-            if (File.Exists(Path)) File.Delete(Path);
-            File.Move(tmp, Path);
-        }
-
-        public List<DeletedRecord> Expired(DateTime utcNow) { return Records.Where(r => { try { return r.Expires <= utcNow; } catch { return false; } }).ToList(); }
     }
 
     public static class Families
@@ -131,9 +84,9 @@ namespace SEBlueprintOrganizer.Core
             return null;
         }
 
-        static DeletePlan Plan(FamilyInfo f, IEnumerable<BpEntry> all, Func<BpEntry, bool> delete, int days)
+        static DeletePlan Plan(FamilyInfo f, IEnumerable<BpEntry> all, Func<BpEntry, bool> delete)
         {
-            var p = new DeletePlan { Family = f.Name, Days = days };
+            var p = new DeletePlan { Family = f.Name };
             var allList = all.ToList();
             foreach (var m in f.Members)
             {
@@ -148,20 +101,20 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>Keep the canonical one (if any) and the newest; delete the rest.</summary>
-        public static DeletePlan KeepNewest(FamilyInfo f, IEnumerable<BpEntry> all, int days)
+        public static DeletePlan KeepNewest(FamilyInfo f, IEnumerable<BpEntry> all)
         {
             var newest = f.Newest;
-            return Plan(f, all, m => m != newest && !m.Canonical, days);
+            return Plan(f, all, m => m != newest && !m.Canonical);
         }
 
-        public static DeletePlan KeepSelected(FamilyInfo f, IEnumerable<BpEntry> all, ICollection<string> keepNames, int days)
+        public static DeletePlan KeepSelected(FamilyInfo f, IEnumerable<BpEntry> all, ICollection<string> keepNames)
         {
-            return Plan(f, all, m => !keepNames.Contains(m.Name, StringComparer.OrdinalIgnoreCase), days);
+            return Plan(f, all, m => !keepNames.Contains(m.Name, StringComparer.OrdinalIgnoreCase));
         }
 
-        public static DeletePlan OlderThan(FamilyInfo f, IEnumerable<BpEntry> all, DateTime localCutoff, int days)
+        public static DeletePlan OlderThan(FamilyInfo f, IEnumerable<BpEntry> all, DateTime localCutoff)
         {
-            return Plan(f, all, m => m.Changed < localCutoff, days);
+            return Plan(f, all, m => m.Changed < localCutoff);
         }
 
         /// <summary>Deflates up to 4 MB of each folder and scales up. Good enough for "about".</summary>
@@ -215,8 +168,6 @@ namespace SEBlueprintOrganizer.Core
 
     public partial class Pusher
     {
-        public int DeletedDays { get { return S.DeletedBackupDays > 0 ? S.DeletedBackupDays : 30; } }
-
         /// <summary>Trigger text of the snapshot taken before a delete; RestoreDeleted looks for it.</summary>
         public static string DeleteTrigger(string name) { return "Before delete of " + name; }
 
@@ -224,7 +175,6 @@ namespace SEBlueprintOrganizer.Core
         /// Snapshots each blueprint folder into Blueprints\.history (checked archive), then deletes the folder. The snapshots of one call
         /// protect each other, so deleting several versions of a family at once keeps all of their snapshots until that family's next
         /// snapshot (then the normal per-family retention applies). Stops at the first failure; nothing is deleted without a snapshot.
-        /// Nothing is written to the legacy _setest-backup folder any more.
         /// </summary>
         public List<DeletedRecord> DeleteBlueprints(IEnumerable<BpEntry> list, Action<string> progress = null)
         {
@@ -255,7 +205,7 @@ namespace SEBlueprintOrganizer.Core
             return done;
         }
 
-        /// <summary>Deleted blueprints that can be put back: delete snapshots in .history (newest first), then the legacy _deleted zips (read only).</summary>
+        /// <summary>Deleted blueprints that can be put back: the delete snapshots in .history, newest first.</summary>
         public List<DeletedRecord> DeletedList()
         {
             var res = new List<DeletedRecord>();
@@ -265,55 +215,22 @@ namespace SEBlueprintOrganizer.Core
                     Name = s.Blueprint, Path = LibraryScan.FullPath(BlueprintsDir, string.IsNullOrEmpty(s.RelPath) ? s.Blueprint : s.RelPath), Zip = s.ArchivePath, SnapshotId = s.Id,
                     Family = s.Family, Bytes = s.OriginalBytes, ZipBytes = s.PackedBytes, Files = s.Files, DeletedAt = s.Created,
                 });
-            try
-            {
-                var cat = DeletedCatalog.Load(BackupRoot);
-                foreach (var r in cat.Records.OrderByDescending(r => r.DeletedAt, StringComparer.Ordinal)) { r.Legacy = true; res.Add(r); }
-            }
-            catch (Exception ex) { Log.Warn("legacy " + DeletedCatalog.FileName + " unreadable: " + ex.Message); }
             return res;
         }
 
-        /// <summary>
-        /// Puts a deleted blueprint back (never over an existing folder): the newest delete snapshot of that name or id in .history, else a
-        /// legacy _deleted zip. Neither the snapshot nor the legacy zip is removed afterwards.
-        /// </summary>
-        public string RestoreDeleted(string nameOrZip)
+        /// <summary>Puts a deleted blueprint back (never over an existing folder): the newest delete snapshot of that name or id in .history. The snapshot is kept.</summary>
+        public string RestoreDeleted(string nameOrId)
         {
-            var arg = (nameOrZip ?? "").Trim();
-            var list = DeletedList();
-            var rec = list.FirstOrDefault(r => !r.Legacy && (string.Equals(r.Name, arg, StringComparison.OrdinalIgnoreCase) || string.Equals(r.SnapshotId, arg.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), arg, StringComparison.OrdinalIgnoreCase)))
-                   ?? list.FirstOrDefault(r => r.Legacy && (string.Equals(r.Name, arg, StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), arg, StringComparison.OrdinalIgnoreCase) || string.Equals(r.Zip, arg, StringComparison.OrdinalIgnoreCase)));
-            if (rec == null) throw new FileNotFoundException("No deleted blueprint '" + nameOrZip + "' in " + History.Root + " or " + DeletedCatalog.Folder(BackupRoot));
-            if (!rec.Legacy)
-            {
-                var s = History.Find(rec.SnapshotId);
-                if (s == null) throw new FileNotFoundException("Snapshot is gone: " + rec.SnapshotId);
-                var target = LibraryScan.FullPath(BlueprintsDir, string.IsNullOrEmpty(s.RelPath) ? s.Blueprint : s.RelPath);
-                if (Directory.Exists(target)) throw new IOException(target + " already exists; not overwriting");
-                var dest = History.Restore(s, target, false);
-                Log.Info("restored deleted blueprint " + rec.Name + " from snapshot " + s.Id);
-                return dest;
-            }
-            if (!File.Exists(rec.Zip)) throw new FileNotFoundException("Backup zip is gone: " + rec.Zip);
-            var ldest = Path.Combine(BlueprintsDir, rec.Name);
-            if (Directory.Exists(ldest)) throw new IOException(ldest + " already exists; not overwriting");
-            var tmp = ldest + ".setest-tmp";
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-            ZipFile.ExtractToDirectory(rec.Zip, tmp);
-            Directory.Move(tmp, ldest);
-            Log.Info("restored deleted blueprint " + rec.Name + " from legacy " + rec.Zip + " (the zip is kept)");
-            return ldest;
-        }
-
-        /// <summary>
-        /// Off since the move to .history: old _setest-backup files are never deleted. Returns the legacy records past their old expiry
-        /// date (for display only); nothing is removed, whatever dryRun says.
-        /// </summary>
-        public List<DeletedRecord> PurgeExpired(bool dryRun)
-        {
-            try { return DeletedCatalog.Load(BackupRoot).Expired(DateTime.UtcNow); }
-            catch { return new List<DeletedRecord>(); }
+            var arg = (nameOrId ?? "").Trim();
+            var rec = DeletedList().FirstOrDefault(r => string.Equals(r.Name, arg, StringComparison.OrdinalIgnoreCase) || string.Equals(r.SnapshotId, arg.Replace('\\', '/'), StringComparison.OrdinalIgnoreCase) || string.Equals(Path.GetFileName(r.Zip), arg, StringComparison.OrdinalIgnoreCase));
+            if (rec == null) throw new FileNotFoundException("No deleted blueprint '" + nameOrId + "' in " + History.Root);
+            var s = History.Find(rec.SnapshotId);
+            if (s == null) throw new FileNotFoundException("Snapshot is gone: " + rec.SnapshotId);
+            var target = LibraryScan.FullPath(BlueprintsDir, string.IsNullOrEmpty(s.RelPath) ? s.Blueprint : s.RelPath);
+            if (Directory.Exists(target)) throw new IOException(target + " already exists; not overwriting");
+            var dest = History.Restore(s, target, false);
+            Log.Info("restored deleted blueprint " + rec.Name + " from snapshot " + s.Id);
+            return dest;
         }
     }
 }

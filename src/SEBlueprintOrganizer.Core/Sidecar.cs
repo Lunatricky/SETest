@@ -66,13 +66,14 @@ namespace SEBlueprintOrganizer.Core
     }
 
     /// <summary>
-    /// setest-bp.json next to bp.sbc: identity and bookkeeping for a blueprint that the game ignores.
-    /// (setest.json is the project manifest in a script repo; this is a different file.)
+    /// bpo-notes.json next to bp.sbc: the blueprint's notes file (family, version, canonical, scripts, tags, notes, last push, workshop links).
+    /// The game ignores it. (blueprint-organizer.json is the project manifest in a script repo; this is a different file.)
+    /// The class keeps its old code name; the user-facing name is "blueprint notes".
     /// </summary>
     [DataContract]
     public class Sidecar
     {
-        public const string FileName = "setest-bp.json";
+        public const string FileName = "bpo-notes.json";
 
         [DataMember(Name = "family", Order = 1)] public string Family;
         [DataMember(Name = "version", Order = 2)] public string Version;
@@ -147,57 +148,16 @@ namespace SEBlueprintOrganizer.Core
             }
         }
 
-        /// <summary>
-        /// Writes the sidecar through a temp file. If a different sidecar is already there and backupRoot is given,
-        /// the old file is copied to backupRoot\&lt;blueprint&gt;\setest-bp-&lt;time&gt;.json first. Returns the backup path or null.
-        /// </summary>
-        public string Save(string dir, string backupRoot)
+        /// <summary>Writes the notes file through a temp file (nothing is written when the content is unchanged).</summary>
+        public void Save(string dir)
         {
             var p = PathIn(dir);
             var json = ToJson();
-            string backup = null;
-            if (File.Exists(p))
-            {
-                var old = File.ReadAllText(p);
-                if (old == json) return null;
-                if (!string.IsNullOrEmpty(backupRoot)) backup = BackupFile(p, Path.GetFileName(dir.TrimEnd('\\', '/')), backupRoot);
-            }
-            var tmp = p + ".setest-tmp";
+            if (File.Exists(p) && File.ReadAllText(p) == json) return;
+            var tmp = p + ".bpo-tmp";
             File.WriteAllText(tmp, json, new UTF8Encoding(false));
             if (File.Exists(p)) File.Delete(p);
             File.Move(tmp, p);
-            return backup;
-        }
-
-        public static string BackupFile(string sidecarPath, string blueprintName, string backupRoot)
-        {
-            var root = Path.Combine(backupRoot, blueprintName);
-            Directory.CreateDirectory(root);
-            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss");
-            var dest = Path.Combine(root, "setest-bp-" + stamp + ".json");
-            for (int i = 2; File.Exists(dest); i++) dest = Path.Combine(root, "setest-bp-" + stamp + "-" + i + ".json");
-            File.Copy(sidecarPath, dest);
-            return dest;
-        }
-
-        /// <summary>Newest sidecar copy in the backups of this blueprint (sidecar backups and push backups), or null.</summary>
-        public static string NewestBackup(string backupRoot, string blueprintName)
-        {
-            var root = Path.Combine(backupRoot ?? "", blueprintName ?? "");
-            if (!Directory.Exists(root)) return null;
-            var files = new List<FileInfo>();
-            try
-            {
-                files.AddRange(new DirectoryInfo(root).GetFiles("setest-bp-*.json"));
-                foreach (var d in new DirectoryInfo(root).GetDirectories())
-                {
-                    var f = new FileInfo(Path.Combine(d.FullName, FileName));
-                    if (f.Exists) files.Add(f);
-                }
-            }
-            catch { return null; }
-            var best = files.OrderByDescending(f => f.LastWriteTimeUtc).FirstOrDefault();
-            return best == null ? null : best.FullName;
         }
 
         public static string NowIso() { return DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture); }

@@ -61,8 +61,8 @@ namespace SEBlueprintOrganizer.Core
         {
             get
             {
-                return Scripts.Count + " workshop script(s) from " + Items + " Space Engineers workshop item(s) in " + (ContentDirs.Count == 0 ? "(no workshop folder found)" : string.Join("; ", ContentDirs))
-                       + (NotSubscribed > 0 ? "; " + NotSubscribed + " script folder(s) not in the subscription list skipped" : "") + (Note != null ? "; " + Note : "");
+                return Plural.N(Scripts.Count, "workshop script") + " from " + Plural.N(Items, "Space Engineers workshop item") + " in " + (ContentDirs.Count == 0 ? "(no workshop folder found)" : string.Join("; ", ContentDirs))
+                       + (NotSubscribed > 0 ? "; " + Plural.N(NotSubscribed, "script folder") + " not in the subscription list skipped" : "") + (Note != null ? "; " + Note : "");
             }
         }
     }

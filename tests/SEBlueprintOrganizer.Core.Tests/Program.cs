@@ -48,18 +48,22 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("Projections", ProjectionTests),
                 new KeyValuePair<string, Action>("Compare", CompareTests),
                 new KeyValuePair<string, Action>("Thumbs", ThumbTests),
-                new KeyValuePair<string, Action>("LegacyBackups", LegacyTests),
+                new KeyValuePair<string, Action>("DeleteRestore", DeleteRestoreTests),
                 new KeyValuePair<string, Action>("WorkshopThumb", WorkshopThumbTests),
                 new KeyValuePair<string, Action>("DupFamilyTick", DupFamilyTickTests),
                 new KeyValuePair<string, Action>("LibraryView", LibraryViewTests),
                 new KeyValuePair<string, Action>("MultiScript", MultiScriptTests),
                 new KeyValuePair<string, Action>("B5", B5Tests),
-                new KeyValuePair<string, Action>("FolderTree", FolderTreeTests),
                 new KeyValuePair<string, Action>("ScriptMatch", ScriptMatchTests),
                 new KeyValuePair<string, Action>("WorkshopScan", WorkshopScanTests),
                 new KeyValuePair<string, Action>("ProjectFinder", ProjectFinderTests),
                 new KeyValuePair<string, Action>("FindGrids", FindGridsTests),
                 new KeyValuePair<string, Action>("WorkshopLinks", WorkshopLinksTests),
+                new KeyValuePair<string, Action>("Plural", PluralTests),
+                new KeyValuePair<string, Action>("AppPaths", AppPathsTests),
+                new KeyValuePair<string, Action>("NotesFileName", NotesFileNameTests),
+                new KeyValuePair<string, Action>("Migration", MigrationTests),
+                new KeyValuePair<string, Action>("WorkshopFilter", WorkshopFilterTests),
             };
             foreach (var t in tests)
             {
@@ -289,7 +293,6 @@ namespace SEBlueprintOrganizer.Core.Tests
             var local = Path.Combine(Tmp, "scan", "local");
             WriteBp(Path.Combine(local, "Top"), Grid("g", "0"));
             WriteBp(Path.Combine(local, "Ships", "Big", "Nau"), Grid("g", "0"));
-            WriteBp(Path.Combine(local, "_setest-backup", "Old"), Grid("g", "0"));
             WriteBp(Path.Combine(local, ".history", "X"), Grid("g", "0"));
             File.WriteAllText(Path.Combine(local, "Top", "thumb.png"), "x");
             Directory.CreateDirectory(Path.Combine(local, "Top", "sub")); // a blueprint folder is not searched further
@@ -309,8 +312,8 @@ namespace SEBlueprintOrganizer.Core.Tests
             var src = WriteBp(Path.Combine(local, "Missiles", "Salvo"), Grid("g", "0"));
             var copy = WriteBp(Path.Combine(local, "Missiles", "Salvo V2"), Grid("g", "0"));
             var legacy = WriteBp(Path.Combine(local, "Legacy copy"), Grid("g", "0"));
-            new Sidecar { Family = "Salvo", Source = "Missiles/Salvo" }.Save(copy, null);
-            new Sidecar { Family = "Salvo", Source = "Salvo" }.Save(legacy, null);
+            new Sidecar { Family = "Salvo", Source = "Missiles/Salvo" }.Save(copy);
+            new Sidecar { Family = "Salvo", Source = "Salvo" }.Save(legacy);
             int n;
             var dest = LibraryOps.Move(local, src, "Archive/2026", out n);
             Check("moved", File.Exists(Path.Combine(dest, "bp.sbc")) && !Directory.Exists(src));
@@ -354,7 +357,7 @@ namespace SEBlueprintOrganizer.Core.Tests
             var dir = WriteBp(Path.Combine(h.LocalRoot, "Ships", "Miner"), Grid("Miner", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0),
                 Pb(null, 1), Pb("Helm [CS]", 2, "// CS 1111111 main\nvoid Main(){}"), Projector("Bay", 3, Grid("Drone", "0", Pb("Drone PB", 0)))));
             File.WriteAllText(Path.Combine(dir, "bp.sbcB5"), "stale");
-            new Sidecar { Family = "Miner", Scripts = new List<string> { "CS" } }.Save(dir, null);
+            new Sidecar { Family = "Miner", Scripts = new List<string> { "CS" } }.Save(dir);
             var fs = Proj("FS"); var cs = Proj("CS");
             var all = new List<Project> { fs, cs };
             var rows = PbTagging.List(dir, all);
@@ -503,27 +506,27 @@ namespace SEBlueprintOrganizer.Core.Tests
             var a = E("Ship", "h", 10); var b = E("Ship_1", "h", 30); var c = E("Ship old", "h", 20);
             g.Members.Add(new DupMember { E = a, Baseline = true }); g.Members.Add(new DupMember { E = b }); g.Members.Add(new DupMember { E = c });
             var ticked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            Eq("nothing ticked -> None", TickState.None, DupTicks.HeaderState(g, ticked));
+            Eq("nothing selected -> None", TickState.None, DupTicks.HeaderState(g, ticked));
             var cand = DupTicks.Candidates(g);
             Check("candidates are all but the newest (Ship_1)", cand.Count == 2 && !cand.Contains(b.Path) && cand.Contains(a.Path) && cand.Contains(c.Path), string.Join(",", cand));
-            Eq("tick family -> All", TickState.All, DupTicks.Toggle(g, ticked));
-            Check("newest stays unticked", !ticked.Contains(b.Path) && ticked.Count == 2);
-            Eq("untick family -> None", TickState.None, DupTicks.Toggle(g, ticked));
-            Eq("untick clears all", 0, ticked.Count);
+            Eq("select family -> All", TickState.All, DupTicks.Toggle(g, ticked));
+            Check("newest stays unselected", !ticked.Contains(b.Path) && ticked.Count == 2);
+            Eq("unselect family -> None", TickState.None, DupTicks.Toggle(g, ticked));
+            Eq("unselect clears all", 0, ticked.Count);
             ticked.Add(c.Path);
             Eq("one of two candidates -> Some (mixed)", TickState.Some, DupTicks.HeaderState(g, ticked));
             Eq("mixed + click -> All", TickState.All, DupTicks.Toggle(g, ticked));
             ticked.Add(b.Path);
-            Eq("newest ticked by hand too -> Some", TickState.Some, DupTicks.HeaderState(g, ticked));
+            Eq("newest selected by hand too -> Some", TickState.Some, DupTicks.HeaderState(g, ticked));
             Eq("mixed with newest + click -> All, newest dropped", TickState.All, DupTicks.Toggle(g, ticked));
             Check("newest dropped", !ticked.Contains(b.Path));
             ticked.Add("C:\\x\\Unrelated");
-            Eq("ticks outside the family do not matter", TickState.All, DupTicks.HeaderState(g, ticked));
+            Eq("selects outside the family do not matter", TickState.All, DupTicks.HeaderState(g, ticked));
             Eq("toggle off leaves other families alone", TickState.None, DupTicks.Toggle(g, ticked));
-            Check("other family's tick kept", ticked.Count == 1 && ticked.Contains("c:\\x\\unrelated"));
+            Check("other family's select kept", ticked.Count == 1 && ticked.Contains("c:\\x\\unrelated"));
             a.Canonical = true;
             cand = DupTicks.Candidates(g);
-            Check("canonical member is never ticked", cand.Count == 1 && cand[0] == c.Path, string.Join(",", cand));
+            Check("canonical member is never selected", cand.Count == 1 && cand[0] == c.Path, string.Join(",", cand));
             var two = new DupGroup { Exact = true, Title = "Reliant" };
             two.Members.Add(new DupMember { E = E("Reliant 2nd oldest", "z", 50), Baseline = true }); two.Members.Add(new DupMember { E = E("Reliant oldest", "z", 40) });
             Eq("baseline status names the copy", "has an exact duplicate: Reliant oldest", DupTicks.BaselineStatus(two));
@@ -561,10 +564,10 @@ namespace SEBlueprintOrganizer.Core.Tests
             var all = new List<BpEntry> { E("A", "A", new[] { "FS" }), E("B", "Ships/B", new[] { "FS", "CS" }), E("C", "Ships/Old/C", new[] { "FS", "CS", "GM" }), E("D", "Bases/D", new[] { "CS" }), E("E", "E", new string[0]) };
             var v = new LibraryView();
             Check("match ALL is the default", v.MatchAll);
-            Check("tick FS -> on", v.ToggleScript("FS") && v.Codes.Count == 1);
-            Check("tick CS -> on", v.ToggleScript("cs") && v.Codes.Count == 2);
+            Check("select FS -> on", v.ToggleScript("FS") && v.Codes.Count == 1);
+            Check("select CS -> on", v.ToggleScript("cs") && v.Codes.Count == 2);
             Eq("FS and CS: only grids with both, any folder", "B,C", string.Join(",", v.Filter(all).Select(e => e.Name)));
-            Check("untick FS keeps CS", !v.ToggleScript("fs") && v.Codes.Count == 1 && v.Code == "cs");
+            Check("unselect FS keeps CS", !v.ToggleScript("fs") && v.Codes.Count == 1 && v.Code == "cs");
             Eq("CS alone", "B,C,D", string.Join(",", v.Filter(all).Select(e => e.Name)));
             v.ToggleScript("FS"); v.ToggleScript("GM");
             Eq("three scripts, all of them", "C", string.Join(",", v.Filter(all).Select(e => e.Name)));
@@ -572,17 +575,17 @@ namespace SEBlueprintOrganizer.Core.Tests
             Eq("any of FS, CS, GM", "A,B,C,D", string.Join(",", v.Filter(all).Select(e => e.Name)));
             v.MatchAll = true;
             v.SelectFolder("Ships");
-            Check("folder click clears every ticked script", v.Codes.Count == 0 && v.Code == null && v.Folder == "Ships");
+            Check("folder click clears every selected script", v.Codes.Count == 0 && v.Code == null && v.Folder == "Ships");
             Eq("folder lists its subtree", "B,C", string.Join(",", v.Filter(all).Select(e => e.Name)));
             v.ToggleScript("CS");
-            Check("ticking a script goes back to all folders", v.Folder == null);
+            Check("selecting a script goes back to all folders", v.Folder == null);
             v.ToggleScript("FS");
             v.ClearScript();
-            Check("Clear untick everything", v.Codes.Count == 0 && v.Filter(all).Count() == 5);
+            Check("Clear unselect everything", v.Codes.Count == 0 && v.Filter(all).Count() == 5);
             v.SetScript("CS", false);
-            Check("unticking an unticked script is harmless", v.Codes.Count == 0);
+            Check("unselecting an unselected script is harmless", v.Codes.Count == 0);
             v.SelectScript("FS"); v.SetScript("FS", true);
-            Eq("no duplicate ticks", 1, v.Codes.Count);
+            Eq("no duplicate selects", 1, v.Codes.Count);
 
             // bulk update plan
             var sel = new[] { "FS", "CS" };
@@ -634,8 +637,8 @@ namespace SEBlueprintOrganizer.Core.Tests
             Eq("B5 10 min older -> Stale", B5State.Stale, B5.Check(stale));
             Eq("B5 1 s older -> Ok (tolerance)", B5State.Ok, B5.Check(near));
             Eq("no bp.sbc -> NoSbc", B5State.NoSbc, B5.Check(Path.Combine(local, "nope")));
-            Eq("short text missing", "NO B5", B5.ShortText(B5State.Missing));
-            Eq("short text stale", "OLD B5", B5.ShortText(B5State.Stale));
+            Eq("short text missing", "Missing .sbcB5", B5.ShortText(B5State.Missing));
+            Eq("short text stale", "Outdated .sbcB5", B5.ShortText(B5State.Stale));
             Eq("short text ok", "", B5.ShortText(B5State.Ok));
 
             // index fills the state on every publish
@@ -661,21 +664,6 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("delete stale on a missing B5: unchanged", r2.Status == "Unchanged" && r2.Snapshot == null, r2.Message);
             var r3 = B5.DeleteStale(h, ok);
             Check("delete stale on an up-to-date B5: unchanged, B5 kept", r3.Status == "Unchanged" && File.Exists(Path.Combine(ok, "bp.sbcB5")), r3.Message);
-        }
-
-        static void FolderTreeTests()
-        {
-            var sp = Path.Combine(Tmp, "tree-settings.json");
-            bool created;
-            var s = AppSettings.Load(sp, out created);
-            Check("ShowSubfolders defaults to off", !s.ShowSubfolders);
-            s.ShowSubfolders = true;
-            s.Save(sp);
-            var s2 = AppSettings.Load(sp, out created);
-            Check("ShowSubfolders is saved and loaded", s2.ShowSubfolders);
-            s2.ShowSubfolders = false;
-            s2.Save(sp);
-            Check("ShowSubfolders off is saved", !AppSettings.Load(sp, out created).ShowSubfolders);
         }
 
         static void WorkshopThumbTests()
@@ -725,68 +713,26 @@ namespace SEBlueprintOrganizer.Core.Tests
             return GridHash.Sha(sb.ToString());
         }
 
-        static void LegacyTests()
+        static void DeleteRestoreTests()
         {
-            var root = Path.Combine(Tmp, "legacy");
+            var root = Path.Combine(Tmp, "delrestore");
             var h = Store(root);
-            var backup = Path.Combine(root, "Blueprints", "_setest-backup");
-            WriteBp(Path.Combine(backup, "Nau", "20261101-101010"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
-            WriteBp(Path.Combine(backup, "Nau", "20261102-101010"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
-            File.WriteAllText(Path.Combine(backup, "Nau", "setest-bp-20261101-101010.json"), "{\"family\":\"Nau\"}");
-            var oldSrc = WriteBp(Path.Combine(root, "tmp-old", "Old ship"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0)));
-            Directory.CreateDirectory(DeletedCatalog.Folder(backup));
-            var zip = Path.Combine(DeletedCatalog.Folder(backup), "Old ship-20261103-111111.zip");
-            System.IO.Compression.ZipFile.CreateFromDirectory(oldSrc, zip);
-            var cat = DeletedCatalog.Load(backup);
-            cat.Records.Add(new DeletedRecord { Name = "Old ship", Path = Path.Combine(h.LocalRoot, "Old ship"), Zip = zip, DeletedAt = "2026-11-03T11:11:11Z", ExpiresAt = "2026-11-04T00:00:00Z", Bytes = 100, ZipBytes = 50, Files = 1 });
-            cat.Save();
-            // the live library: Nau exists, Old ship is gone; a full family "Full" already has 2 snapshots
-            var nau = WriteBp(Path.Combine(h.LocalRoot, "Nau"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
-            var full = WriteBp(Path.Combine(h.LocalRoot, "Full"), Grid("g", "0"));
-            h.Snapshot(full, "a", "Full"); h.Snapshot(full, "b", "Full");
-            WriteBp(Path.Combine(backup, "Full", "20261101-090000"), Grid("g", "0"));
-            var tree0 = TreeHash(backup);
-
-            var items = LegacyBackups.Scan(backup);
-            Check("scan: 3 folder copies, 1 deleted zip, 1 sidecar", items.Count(i => i.Kind == "folder") == 3 && items.Count(i => i.Kind == "deleted") == 1 && items.Count(i => i.Kind == "sidecar") == 1, string.Join(",", items.Select(i => i.Kind)));
-            var plan = LegacyBackups.Import(h, backup, true);
-            Check("plan: deleted blueprint first", plan[0].Kind == "deleted" && plan[0].Status == "import");
-            Check("plan: full family skipped", plan.First(i => i.Blueprint == "Full").Status.StartsWith("skipped"));
-            Eq("plan writes nothing", 0, h.List("Nau").Count);
-            var res = LegacyBackups.Import(h, backup, false);
-            Eq("3 imported", 3, res.Count(i => i.Status == "imported"));
-            var nauSnaps = h.List("Nau");
-            Check("Nau: both copies imported with their dates", nauSnaps.Count == 2 && nauSnaps[0].CreatedLocal == new DateTime(2026, 11, 2, 10, 10, 10) && nauSnaps[0].RelPath == "Nau" && nauSnaps[0].Trigger.StartsWith(LegacyBackups.MarkerPrefix),
-                string.Join(",", nauSnaps.Select(s => s.CreatedLocal + " " + s.RelPath)));
-            var old = h.List().FirstOrDefault(s => s.Blueprint == "Old ship");
-            Check("deleted blueprint imported to its old path", old != null && old.RelPath == "Old ship" && old.CreatedLocal == new DateTime(2026, 11, 3, 11, 11, 11, DateTimeKind.Utc).ToLocalTime());
-            Eq("full family still has its 2 own snapshots", "b,a", string.Join(",", h.List("Full").Select(s => s.Trigger)));
-            Check("second import: all already imported or skipped", LegacyBackups.Import(h, backup, false).All(i => i.Status == "already imported" || i.Status.StartsWith("skipped")));
-            Eq("_setest-backup untouched", tree0, TreeHash(backup));
-            Check("import log written", File.Exists(Path.Combine(h.Root, "legacy-import.log")));
-
-            // legacy window paths: delete -> .history, restore deleted (snapshot, then legacy zip kept), purge deletes nothing, sidecar restore from a snapshot
-            var st = new AppSettings { BlueprintsDir = h.LocalRoot, BackupDir = backup };
+            var st = new AppSettings { BlueprintsDir = h.LocalRoot };
             var p = new Pusher(st) { History = h };
             var victim = WriteBp(Path.Combine(h.LocalRoot, "Victim"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
-            new Sidecar { Family = "Victim", Notes = "keep me" }.Save(victim, null);
-            var tree1 = TreeHash(backup);
+            new Sidecar { Family = "Victim", Notes = "keep me" }.Save(victim);
             var done = p.DeleteBlueprints(new[] { BlueprintIndex.Parse(victim) }.Select(x => { x.Family = "Victim"; return x; }).ToList());
-            Check("legacy delete snapshots to .history", done.Count == 1 && done[0].SnapshotId != null && h.Find(done[0].SnapshotId) != null && !Directory.Exists(victim));
-            Eq("legacy delete wrote nothing to _setest-backup", tree1, TreeHash(backup));
-            Check("deleted list has the snapshot and the legacy zip", p.DeletedList().Any(x => !x.Legacy && x.Name == "Victim") && p.DeletedList().Any(x => x.Legacy && x.Name == "Old ship"));
+            Check("delete snapshots to .history", done.Count == 1 && done[0].SnapshotId != null && h.Find(done[0].SnapshotId) != null && !Directory.Exists(victim));
+            Check("deleted list has the snapshot", p.DeletedList().Any(x => x.Name == "Victim"));
             var back = p.RestoreDeleted("Victim");
-            Check("restored from the snapshot", File.Exists(Path.Combine(back, "bp.sbc")) && Sidecar.Load(back).Notes == "keep me");
+            Check("restored from the snapshot, notes file included", File.Exists(Path.Combine(back, "bp.sbc")) && Sidecar.Load(back).Notes == "keep me");
             bool threw = false; try { p.RestoreDeleted("Victim"); } catch (IOException) { threw = true; }
             Check("never restores over an existing folder", threw);
-            var oldBack = p.RestoreDeleted("Old ship");
-            Check("legacy zip restore works and keeps the zip", File.Exists(Path.Combine(oldBack, "bp.sbc")) && File.Exists(zip));
-            Check("purge deletes nothing (record past its old expiry)", p.PurgeExpired(false).Count == 1 && File.Exists(zip));
-            Eq("_setest-backup still untouched", tree1, TreeHash(backup));
             File.Delete(Sidecar.PathIn(back));
             string from;
             p.RestoreSidecar(null, back, out from);
-            Check("sidecar restored from the newest snapshot", from.StartsWith("snapshot ") && Sidecar.Load(back).Notes == "keep me", from);
+            Check("notes file restored from the newest snapshot", from.StartsWith("snapshot ") && Sidecar.Load(back).Notes == "keep me", from);
+            Eq("no legacy _setest-backup folder is created", false, Directory.Exists(Path.Combine(root, "Blueprints", "_setest-backup")));
         }
 
         static void ManifestTests()
@@ -795,7 +741,7 @@ namespace SEBlueprintOrganizer.Core.Tests
             Directory.CreateDirectory(d);
             Eq("new manifest path for an empty folder", Path.Combine(d, "blueprint-organizer.json"), Manifest.PathIn(d));
             File.WriteAllText(Path.Combine(d, "setest.json"), "{}");
-            Eq("falls back to setest.json", Path.Combine(d, "setest.json"), Manifest.FindIn(d));
+            Check("an old-named setest.json is no longer read", Manifest.FindIn(d) == null);
             File.WriteAllText(Path.Combine(d, "blueprint-organizer.json"), "{}");
             Eq("prefers blueprint-organizer.json", Path.Combine(d, "blueprint-organizer.json"), Manifest.FindIn(d));
         }

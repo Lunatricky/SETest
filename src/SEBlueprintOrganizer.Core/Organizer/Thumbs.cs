@@ -50,7 +50,7 @@ namespace SEBlueprintOrganizer.Core
                 try
                 {
                     r.Snapshot = h.Snapshot(dir, "Before Set thumbnail", family);
-                    var tmp = dest + ".setest-tmp";
+                    var tmp = dest + ".bpo-tmp";
                     File.WriteAllBytes(tmp, bytes);
                     written = true;
                     File.Copy(tmp, dest, true);

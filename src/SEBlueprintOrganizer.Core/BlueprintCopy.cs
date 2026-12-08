@@ -134,7 +134,7 @@ namespace SEBlueprintOrganizer.Core
             if (!PatchIdSubtype(xml, subtype, out patched))
                 throw new InvalidDataException("Could not find ShipBlueprint Id Subtype in " + sbcPath);
             var outBytes = gzip ? Gzip(patched) : patched;
-            var tmp = sbcPath + ".setest-tmp";
+            var tmp = sbcPath + ".bpo-tmp";
             File.WriteAllBytes(tmp, outBytes);
             File.Copy(tmp, sbcPath, true);
             File.Delete(tmp);
@@ -251,9 +251,8 @@ namespace SEBlueprintOrganizer.Core
         public CopyResult CopyToTest(string sourceNameOrPath, string code, string setup, bool force)
         {
             var def = S.Find(code);
-            var grp = def == null ? S.FindGroup(code) : null;
-            if (def == null && grp == null) throw new ArgumentException("Unknown script or group code '" + code + "'. Open projects: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + (S.Groups.Count > 0 ? "; groups: " + string.Join(", ", S.Groups.Select(g => g.CodeU)) : "") + ".");
-            var targetCode = def != null ? def.Code : grp.CodeU;
+            if (def == null) throw new ArgumentException("Unknown script code '" + code + "'. Projects in the list: " + (S.Projects.Count == 0 ? "(none)" : string.Join(", ", S.Projects.Select(x => x.Code))) + ".");
+            var targetCode = def.Code;
             setup = (setup ?? "").Trim();
             if (!BlueprintCopy.ValidSetupName(setup)) throw new ArgumentException("Setup name must be letters, digits and dashes only (for example DockShip or Hangar-Bay-2).");
             var src = ResolveBlueprintDir(sourceNameOrPath);
@@ -263,7 +262,7 @@ namespace SEBlueprintOrganizer.Core
             if (Directory.Exists(dest) && File.Exists(Path.Combine(dest, "bp.sbc")) && !force) throw new CopyExistsException(dest);
 
             var before = BlueprintCopy.HashTree(src);
-            var tmp = dest + ".setest-tmp";
+            var tmp = dest + ".bpo-tmp";
             if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
             string backup = null;
             try
@@ -296,11 +295,11 @@ namespace SEBlueprintOrganizer.Core
                 var raw = File.ReadAllBytes(destSbc);
                 bool gzip = raw.Length > 2 && raw[0] == 0x1F && raw[1] == 0x8B;
 
-                // sidecar for the copy: same family as the source, scripts = the project (or the group's members), source = where it came from
+                // sidecar for the copy: same family as the source, scripts = the project, source = where it came from
                 string scErr;
                 var srcSc = Sidecar.TryLoad(src, out scErr);
                 var srcName = Path.GetFileName(src.TrimEnd('\\', '/'));
-                var scripts = def != null ? new List<string> { def.Code } : grp.Members.Select(m => m.Trim().ToUpperInvariant()).ToList();
+                var scripts = new List<string> { def.Code };
                 var family = srcSc != null && !string.IsNullOrWhiteSpace(srcSc.Family) ? srcSc.Family : FamilyName.Guess(srcName);
                 var sc = Sidecar.New(destName, family, scripts, srcName);
                 if (srcSc != null) foreach (var t in srcSc.Tags) sc.AddTag(t);
@@ -308,7 +307,7 @@ namespace SEBlueprintOrganizer.Core
                 if (srcSc != null && srcSc.WorkshopLinks != null && srcSc.WorkshopLinks.Count > 0) sc.WorkshopLinks = Sidecar.Parse(srcSc.ToJson()).WorkshopLinks;
                 var scPath = Sidecar.PathIn(dest);
                 if (File.Exists(scPath)) File.Delete(scPath); // the source's sidecar came along with the folder copy
-                sc.Save(dest, null);
+                sc.Save(dest);
 
                 var r = new CopyResult { SourceDir = src, DestDir = dest, DestName = destName, BackupDir = backup, Overwrote = backup != null, Gzip = gzip, Subtype = got };
                 Log.Info(r.ToString() + "  source hash ok (" + before.Count + " files unchanged)");

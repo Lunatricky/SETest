@@ -43,8 +43,8 @@ namespace SEBlueprintOrganizer.Core
     }
 
     /// <summary>
-    /// v7: workshop script links recorded in the blueprint sidecar (setest-bp.json, "workshopLinks"). The links are the app's index for
-    /// workshop scripts (no visible tag). Sidecar-only edits: no snapshot (the sidecar's own backup copy rules apply).
+    /// v7: workshop script links recorded in the blueprint notes file (bpo-notes.json, "workshopLinks"). The links are the app's index for
+    /// workshop scripts (no visible tag). Notes-file-only edits: no snapshot needed.
     /// </summary>
     public static class WorkshopLinks
     {
@@ -124,6 +124,12 @@ namespace SEBlueprintOrganizer.Core
 
         // ---------- reading ----------
 
+        /// <summary>True when the blueprint's notes file records a link to this workshop script (what the library filter uses).</summary>
+        public static bool HasLink(BpEntry e, string workshopId)
+        {
+            return e != null && e.Sidecar != null && Of(e.Sidecar).Any(l => Same(l.WorkshopId, workshopId));
+        }
+
         public static List<WorkshopLink> Of(Sidecar sc) { return sc == null || sc.WorkshopLinks == null ? new List<WorkshopLink>() : sc.WorkshopLinks; }
 
         /// <summary>Every recorded link of one workshop script in the library, resolved against the index.</summary>
@@ -183,7 +189,7 @@ namespace SEBlueprintOrganizer.Core
         /// workshop script gets its hash, title and date refreshed; a PB linked to another workshop script is re-linked to this one.
         /// Creates the sidecar when there is none.
         /// </summary>
-        public static LinkChange Link(string dir, string workshopId, string title, IList<int> picks, string how, bool dryRun = false, string sidecarBackupRoot = null)
+        public static LinkChange Link(string dir, string workshopId, string title, IList<int> picks, string how, bool dryRun = false)
         {
             var r = new LinkChange { Dir = dir, Name = Path.GetFileName(dir.TrimEnd('\\', '/')) };
             BlueprintFile bp = null;
@@ -191,7 +197,7 @@ namespace SEBlueprintOrganizer.Core
             {
                 string err;
                 var sc = Sidecar.TryLoad(dir, out err);
-                if (err != null) throw new InvalidDataException("sidecar cannot be read: " + err);
+                if (err != null) throw new InvalidDataException("notes file cannot be read: " + err);
                 bool created = sc == null;
                 if (created) sc = Sidecar.New(r.Name, null, null, null);
                 if (sc.WorkshopLinks == null) sc.WorkshopLinks = new List<WorkshopLink>();
@@ -219,9 +225,9 @@ namespace SEBlueprintOrganizer.Core
                 if (r.Added + r.Refreshed == 0) { r.Status = "Unchanged"; r.Message = string.Join(", ", notes); return r; }
                 if (dryRun) { r.Status = "Preview"; r.Message = "would record: " + string.Join(", ", notes); return r; }
                 sc.WorkshopLinks = sc.WorkshopLinks.OrderBy(l => l.Pb).ToList();
-                sc.Save(dir, sidecarBackupRoot);
+                sc.Save(dir);
                 r.Status = "Linked";
-                r.Message = string.Join(", ", notes) + (created ? " (sidecar created)" : "") + " in " + Sidecar.FileName;
+                r.Message = string.Join(", ", notes) + (created ? " (notes file created)" : "") + " in " + Sidecar.FileName;
                 return r;
             }
             catch (Exception ex) { r.Status = "Failed"; r.Message = ex.Message; return r; }
@@ -229,7 +235,7 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>Removes links of a workshop script from a blueprint's sidecar: the picked PBs (#N now), or all of them when picks is null.</summary>
-        public static LinkChange Unlink(string dir, string workshopId, IList<int> picks, bool dryRun = false, string sidecarBackupRoot = null)
+        public static LinkChange Unlink(string dir, string workshopId, IList<int> picks, bool dryRun = false)
         {
             var r = new LinkChange { Dir = dir, Name = Path.GetFileName(dir.TrimEnd('\\', '/')) };
             BlueprintFile bp = null;
@@ -237,7 +243,7 @@ namespace SEBlueprintOrganizer.Core
             {
                 string err;
                 var sc = Sidecar.TryLoad(dir, out err);
-                if (err != null) throw new InvalidDataException("sidecar cannot be read: " + err);
+                if (err != null) throw new InvalidDataException("notes file cannot be read: " + err);
                 var links = Of(sc).Where(l => Same(l.WorkshopId, workshopId)).ToList();
                 if (links.Count == 0) { r.Status = "Unchanged"; r.Message = "no link to workshop " + workshopId; return r; }
                 List<WorkshopLink> remove;
@@ -251,12 +257,12 @@ namespace SEBlueprintOrganizer.Core
                 }
                 if (remove.Count == 0) { r.Status = "Unchanged"; r.Message = "the picked PBs are not linked to workshop " + workshopId; return r; }
                 r.Removed = remove.Count;
-                if (dryRun) { r.Status = "Preview"; r.Message = "would remove " + remove.Count + " link(s)"; return r; }
+                if (dryRun) { r.Status = "Preview"; r.Message = "would remove " + Plural.N(remove.Count, "link"); return r; }
                 foreach (var l in remove) sc.WorkshopLinks.Remove(l);
                 if (sc.WorkshopLinks.Count == 0) sc.WorkshopLinks = null;
-                sc.Save(dir, sidecarBackupRoot);
+                sc.Save(dir);
                 r.Status = "Unlinked";
-                r.Message = remove.Count + " link(s) to workshop " + workshopId + " removed from " + Sidecar.FileName;
+                r.Message = Plural.N(remove.Count, "link") + " to workshop " + workshopId + " removed from " + Sidecar.FileName;
                 return r;
             }
             catch (Exception ex) { r.Status = "Failed"; r.Message = ex.Message; return r; }

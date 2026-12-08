@@ -81,7 +81,6 @@ namespace SEBlueprintOrganizer.Core
         public Pusher(AppSettings s) { S = s; }
 
         public string BlueprintsDir { get { return AppSettings.Expand(S.BlueprintsDir); } }
-        public string BackupRoot { get { return AppSettings.Expand(S.BackupDir); } }
 
         public List<string> TestBlueprintDirs(string code)
         {
@@ -305,10 +304,10 @@ namespace SEBlueprintOrganizer.Core
                 foreach (var b in bp.AllBlocks().ToList())
                     if (BlueprintFile.ClearCustomData(b)) { blocks++; Log.Warn(bp.Name + ": wiped all Custom Data of '" + BlueprintFile.BlockLabel(b) + "'"); }
                 r.CustomDataCleared = blocks;
-                return "ALL Custom Data wiped on " + blocks + " block(s)";
+                return "ALL Custom Data wiped on " + Plural.N(blocks, "block");
             }
             bool whole = def.OwnsWholePb, any = whole || def.Sections.Count > 0;
-            if (!any) Log.Warn(def.Code + ": setest.json lists no Custom Data sections and does not own the whole PB data, so nothing was cleared");
+            if (!any) Log.Warn(def.Code + ": blueprint-organizer.json lists no Custom Data sections and does not own the whole PB data, so nothing was cleared");
             foreach (var b in bp.AllBlocks().ToList())
             {
                 var label = BlueprintFile.BlockLabel(b);
@@ -324,7 +323,7 @@ namespace SEBlueprintOrganizer.Core
             }
             r.CustomDataCleared = blocks;
             if (!any) return "no " + def.Code + " Custom Data to clear";
-            return def.Code + " Custom Data cleared on " + blocks + " block(s)" + (sections > 0 ? " (" + sections + " section(s))" : "");
+            return def.Code + " Custom Data cleared on " + Plural.N(blocks, "block") + (sections > 0 ? " (" + Plural.N(sections, "section") + ")" : "");
         }
 
         static PushResult Done(PushResult r, PushOptions o)

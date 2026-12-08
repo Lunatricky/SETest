@@ -304,7 +304,7 @@ namespace SEBlueprintOrganizer.Core
                     });
                 }
                 catch (OperationCanceledException) { st.Cancelled = true; }
-                ProgressPhase = "Reading sidecars";
+                ProgressPhase = "Reading notes files";
                 st.Reparsed = done; st.Errors = errors;
                 st.Removed = old.Keys.Count(k => !dirs.Contains(k, StringComparer.OrdinalIgnoreCase));
                 ReadSidecars(result.Values);

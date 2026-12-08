@@ -6,7 +6,7 @@ using SEBlueprintOrganizer.Core;
 
 namespace SEBlueprintOrganizer.Core.Tests
 {
-    /// <summary>v7: workshop script links recorded in the blueprint sidecar (setest-bp.json "workshopLinks"). All in %TEMP%\bpo-tests.</summary>
+    /// <summary>v7: workshop script links recorded in the blueprint notes file (bpo-notes.json "workshopLinks"). All in %TEMP%\bpo-tests.</summary>
     static partial class Program
     {
         static string WsFake(string prefix, int parts, int v)
@@ -46,7 +46,7 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("missing PB number refused", lc.Status == "Failed" && lc.Message.Contains("#7"), lc.ToString());
 
             // existing sidecar fields kept
-            sc = Sidecar.Load(a); sc.Family = "Fam A"; sc.AddTag("keep"); sc.Save(a, null);
+            sc = Sidecar.Load(a); sc.Family = "Fam A"; sc.AddTag("keep"); sc.Save(a);
             WorkshopLinks.Link(b, "9001", "Test workshop", new[] { 1 }, "marked");
             sc = Sidecar.Load(a);
             Check("existing sidecar fields kept", sc.Family == "Fam A" && sc.Tags.Contains("keep") && sc.WorkshopLinks.Count == 1);
@@ -68,9 +68,9 @@ namespace SEBlueprintOrganizer.Core.Tests
             var src = GridFinder.ForWorkshop(WorkshopScripts.Probe(wsDir)); src.Title = "Test workshop";
             var res = GridFinder.Find(entries, src, new List<Project>());
             var ma = res.Matches.FirstOrDefault(m => m.E.Path == a && m.Pb == 0);
-            Check("Find grids: linked PB shown as linked (workshop script updated) and ticked", ma != null && ma.Linked != null && ma.Linked.State == WsLinkState.ScriptUpdated && GridFinder.DefaultTick(ma, true), ma == null ? "missing" : ma.Linked == null ? "not linked" : ma.Linked.StateText);
+            Check("Find grids: linked PB shown as linked (workshop script updated) and selected", ma != null && ma.Linked != null && ma.Linked.State == WsLinkState.ScriptUpdated && GridFinder.DefaultTick(ma, true), ma == null ? "missing" : ma.Linked == null ? "not linked" : ma.Linked.StateText);
             var mb = res.Matches.FirstOrDefault(m => m.E.Path == b && m.Pb == 1);
-            Check("Find grids: linked and up to date, not ticked", mb != null && mb.Linked != null && mb.Linked.State == WsLinkState.Current && !GridFinder.DefaultTick(mb, true));
+            Check("Find grids: linked and up to date, not selected", mb != null && mb.Linked != null && mb.Linked.State == WsLinkState.Current && !GridFinder.DefaultTick(mb, true));
             var mb0 = res.Matches.FirstOrDefault(m => m.E.Path == b && m.Pb == 0);
             Check("Find grids: unlinked candidate still found (older copy, likely)", mb0 != null && mb0.Linked == null && mb0.Match.IsLikely, mb0 == null ? "missing" : mb0.Match.Text);
             Check("summary counts linked", res.Summary.Contains("2 linked"), res.Summary);
@@ -93,7 +93,7 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("code changed after linking: still listed as linked, code changed", links.Count == 1 && links[0].State == WsLinkState.CodeChanged, string.Join(";", links.Select(l => l.State.ToString())));
             res = GridFinder.Find(new[] { eb }, src, new List<Project>());
             var mc = res.Matches.FirstOrDefault(m => m.Pb == 1);
-            Check("Find grids: linked PB with changed code listed, not ticked", mc != null && mc.Linked != null && mc.Linked.State == WsLinkState.CodeChanged && !GridFinder.DefaultTick(mc, true), mc == null ? "missing" : mc.Linked == null ? "not linked" : mc.Linked.StateText);
+            Check("Find grids: linked PB with changed code listed, not selected", mc != null && mc.Linked != null && mc.Linked.State == WsLinkState.CodeChanged && !GridFinder.DefaultTick(mc, true), mc == null ? "missing" : mc.Linked == null ? "not linked" : mc.Linked.StateText);
 
             // ---- identity: EntityId survives a rename; position fallback when no id
             bp = BlueprintFile.Load(a);

@@ -9,7 +9,7 @@ namespace SEBlueprintOrganizer.Core
     public class ApplyResult
     {
         public SetupReport Before, After;
-        public string Error, BackupDir, SidecarBackup;
+        public string Error, BackupDir;
         /// <summary>Snapshot in Blueprints\.history taken before the write (BackupDir is only the temporary working copy).</summary>
         public string SnapshotId;
         public bool DryRun;
@@ -26,98 +26,19 @@ namespace SEBlueprintOrganizer.Core
             {
                 string err;
                 var sc = Sidecar.TryLoad(dir, out err);
-                if (err != null) { Log.Warn(err + " (left as it is; push not recorded)"); return ", sidecar unreadable"; }
+                if (err != null) { Log.Warn(err + " (left as it is; push not recorded)"); return ", notes file unreadable"; }
                 bool created = sc == null;
                 if (created) sc = Sidecar.New(Path.GetFileName(dir.TrimEnd('\\', '/')), null, null, null);
                 sc.RecordPush(ps.Def.Code, ps.Git);
-                sc.Save(dir, null);
-                return created ? ", sidecar created" : ", sidecar updated";
+                sc.Save(dir);
+                return created ? ", notes file created" : ", notes file updated";
             }
-            catch (Exception ex) { Log.Warn(Path.GetFileName(dir) + ": could not write " + Sidecar.FileName + ": " + ex.Message); return ", sidecar NOT written"; }
+            catch (Exception ex) { Log.Warn(Path.GetFileName(dir) + ": could not write " + Sidecar.FileName + ": " + ex.Message); return ", notes file NOT written"; }
         }
 
-        /// <summary>TEST-&lt;group&gt;-* blueprints, then each member's own TEST-&lt;code&gt;-* ones (a member blueprint can carry PBs of other members too).</summary>
-        public List<string> GroupBlueprintDirs(GroupDef g, bool includeMembers = true)
-        {
-            var list = TestBlueprintDirs(g.CodeU);
-            if (includeMembers)
-                foreach (var m in S.Members(g))
-                    foreach (var d in TestBlueprintDirs(m.Code))
-                        if (!list.Contains(d, StringComparer.OrdinalIgnoreCase)) list.Add(d);
-            return list;
-        }
+        // ---------------- blueprint notes (bpo-notes.json) ----------------
 
-        /// <summary>
-        /// Pushes every member of a group into each TEST-&lt;group&gt;-* blueprint (or o.Blueprint): each member goes to the PBs carrying its own tag.
-        /// A member with no tagged PB is skipped (tag one with Apply setup, or push that member alone); a member already at this clean commit is reported Current.
-        /// </summary>
-        public List<PushResult> PushGroup(string groupCode, PushOptions o, IPushDecider d)
-        {
-            var g = S.FindGroup(groupCode);
-            if (g == null) throw new ArgumentException("Unknown group '" + groupCode + "'");
-            var missing = new List<string>();
-            var members = S.Members(g, missing);
-            foreach (var m in missing) Log.Warn(g.CodeU + ": member " + m + " is not an open project, skipped");
-            var prepared = new List<PreparedScript>();
-            var res = new List<PushResult>();
-            foreach (var m in members)
-            {
-                try
-                {
-                    var ps = Prepare(m.Code, null);
-                    if (ps.TooBig) Log.Warn(ps.Def.Code + ": script is " + ps.Chars.ToString("N0") + " chars, over the PB limit. Pushing anyway.");
-                    prepared.Add(ps);
-                }
-                catch (Exception ex) { res.Add(Done(new PushResult { Blueprint = "(" + g.CodeU + ")", Code = m.Code, Status = PushStatus.Failed, Message = ex.Message }, o)); }
-            }
-            var dirs = o.Blueprint != null ? new List<string> { ResolveBlueprintDir(o.Blueprint) } : GroupBlueprintDirs(g);
-            if (dirs.Count == 0) Log.Warn("No blueprints named " + S.TestPrefix + g.CodeU + "-* in " + BlueprintsDir);
-            foreach (var dir in dirs) res.AddRange(PushGroupInto(dir, prepared, o, d));
-            return res;
-        }
-
-        public List<PushResult> PushGroupInto(string dir, List<PreparedScript> prepared, PushOptions o, IPushDecider d, bool quietUntagged = false)
-        {
-            var res = new List<PushResult>();
-            var name = Path.GetFileName(dir.TrimEnd('\\', '/'));
-            BlueprintInfo info;
-            try { info = BlueprintFile.ReadInfo(dir); }
-            catch (Exception ex) { res.Add(Done(new PushResult { Blueprint = name, Status = PushStatus.Failed, Message = ex.Message }, o)); return res; }
-            if (info.Error != null) { res.Add(Done(new PushResult { Blueprint = name, Status = PushStatus.Failed, Message = info.Error }, o)); return res; }
-            foreach (var ps in prepared)
-            {
-                var tag = ps.Def.PbTag;
-                var tagged = info.Pbs.Where(p => p.HasTag(tag)).ToList();
-                if (tagged.Count == 0)
-                {
-                    if (quietUntagged) continue;
-                    res.Add(Done(new PushResult { Blueprint = name, Code = ps.Def.Code, Status = PushStatus.Skipped, Message = "no PB tagged " + tag + " (tag one with Apply setup, or push " + ps.Def.Code + " to this blueprint alone)" }, o));
-                    continue;
-                }
-                if (o.SkipCurrent && !ps.Git.Dirty && ps.Git.Ok && tagged.All(p => (p.FirstLine ?? "").TrimEnd() == ps.Stamp))
-                {
-                    res.Add(Done(new PushResult { Blueprint = name, Code = ps.Def.Code, Status = PushStatus.Current, Message = "already current (" + ps.Stamp.Substring(3) + " in " + string.Join(", ", tagged.Select(p => p.Name)) + ")", Blocks = tagged.Select(p => p.Name).ToList() }, o));
-                    continue;
-                }
-                var mo = new PushOptions { Code = ps.Def.Code, Blueprint = dir, CustomData = o.CustomData, DryRun = o.DryRun, Unattended = o.Unattended, SkipCurrent = o.SkipCurrent };
-                res.Add(PushOne(dir, ps, mo, new GroupDecider(d)));
-            }
-            return res;
-        }
-
-        /// <summary>In a group push every tagged PB gets its member's script; overwriting another script still asks.</summary>
-        class GroupDecider : IPushDecider
-        {
-            readonly IPushDecider inner;
-            public GroupDecider(IPushDecider d) { inner = d; }
-            public List<PbBlock> PickUntagged(BlueprintFile bp, string tag) { return null; }
-            public List<PbBlock> ChooseAmongTagged(BlueprintFile bp, string tag, List<PbBlock> tagged) { return tagged; }
-            public bool ConfirmOverwrite(BlueprintFile bp, IList<PbBlock> others, string code) { return inner.ConfirmOverwrite(bp, others, code); }
-        }
-
-        // ---------------- sidecars ----------------
-
-        public string SaveSidecar(string dir, Sidecar sc) { return sc.Save(dir, null); }
+        public void SaveSidecar(string dir, Sidecar sc) { sc.Save(dir); }
 
         /// <summary>Sets canonical on one blueprint and clears it on every other blueprint of the family that has a sidecar.</summary>
         public List<string> SetCanonical(BlueprintIndex index, string dir)
@@ -140,7 +61,7 @@ namespace SEBlueprintOrganizer.Core
             return changed;
         }
 
-        /// <summary>Adds (or removes) a tag on every blueprint of a family, creating sidecars where needed.</summary>
+        /// <summary>Adds (or removes) a tag on every blueprint of a family, creating notes files where needed.</summary>
         public int TagFamily(BlueprintIndex index, string family, string addTag, string removeTag)
         {
             int n = 0;
@@ -158,7 +79,7 @@ namespace SEBlueprintOrganizer.Core
             return n;
         }
 
-        /// <summary>Writes back a sidecar that went missing (for example after the game re-saved the blueprint) from the index, else the newest backup.</summary>
+        /// <summary>Writes back a notes file that went missing (for example after the game re-saved the blueprint) from the index, else the newest snapshot.</summary>
         public string RestoreSidecar(BlueprintIndex index, string dir, out string from)
         {
             dir = ResolveBlueprintDir(dir);
@@ -169,7 +90,7 @@ namespace SEBlueprintOrganizer.Core
             if (e != null && !string.IsNullOrEmpty(e.SidecarJson)) { json = e.SidecarJson; from = "index (last seen " + new DateTime(e.SidecarTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm") + ")"; }
             else
             {
-                // newest snapshot of this blueprint that holds a sidecar, then the legacy _setest-backup copies (read only)
+                // the newest snapshot of this blueprint that holds a notes file
                 var name = Path.GetFileName(dir);
                 foreach (var s in History.List().Where(s => string.Equals(s.Blueprint, name, StringComparison.OrdinalIgnoreCase)).Take(10))
                 {
@@ -177,15 +98,10 @@ namespace SEBlueprintOrganizer.Core
                     try { t = History.ReadText(s, Sidecar.FileName); } catch (Exception ex) { Log.Warn("could not read " + s.Id + ": " + ex.Message); }
                     if (t != null) { json = t; from = "snapshot " + s.Id; break; }
                 }
-                if (json == null)
-                {
-                    var b = Sidecar.NewestBackup(BackupRoot, name);
-                    if (b != null) { json = File.ReadAllText(b); from = b + " (legacy backup)"; }
-                }
             }
-            if (json == null) throw new FileNotFoundException("No earlier " + Sidecar.FileName + " for " + Path.GetFileName(dir) + " in the index, the snapshots in " + History.Root + " or the legacy " + BackupRoot);
+            if (json == null) throw new FileNotFoundException("No earlier " + Sidecar.FileName + " for " + Path.GetFileName(dir) + " in the index or in the snapshots in " + History.Root);
             var sc = Sidecar.Parse(json);
-            sc.Save(dir, null);
+            sc.Save(dir);
             Log.Info(Path.GetFileName(dir) + ": restored " + Sidecar.FileName + " from " + from);
             return Sidecar.PathIn(dir);
         }
@@ -193,7 +109,7 @@ namespace SEBlueprintOrganizer.Core
         // ---------------- Apply setup ----------------
 
         /// <summary>
-        /// Writes what Check setup planned: PB tags, Custom Data sections the scripts own, and the sidecar. Never creates blocks.
+        /// Writes what Check setup planned: PB tags, Custom Data sections the scripts own, and the notes file. Never creates blocks.
         /// One load, one backup, verify by re-checking; restores the backup if the write cannot be verified.
         /// </summary>
         public ApplyResult ApplySetup(string nameOrDir, SetupOptions o, bool dryRun)
@@ -289,7 +205,7 @@ namespace SEBlueprintOrganizer.Core
                     }
                     finally { if (bp != null) bp.Release(); Mem.Release(); }
                 }
-                // sidecar (re-read: the planned one was made before the write)
+                // notes file (re-read: the planned one was made before the write)
                 try
                 {
                     string err;
@@ -298,7 +214,7 @@ namespace SEBlueprintOrganizer.Core
                     if (cur != null && after != null) { after.LastPushed = cur.LastPushed; }
                     if (after != null && (cur == null || cur.ToJson() != after.ToJson()))
                     {
-                        ar.SidecarBackup = SaveSidecar(dir, after);
+                        SaveSidecar(dir, after);
                         ar.Wrote.Add(Sidecar.FileName + (cur == null ? " created" : " updated") + " (scripts " + string.Join(", ", after.Scripts) + (after.Tags.Count > 0 ? "; tags " + string.Join(", ", after.Tags) : "") + ")");
                     }
                 }

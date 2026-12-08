@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SEBlueprintOrganizer.Core
 {
-    /// <summary>What the Library list shows: one folder, or a script filter (one or more project codes, all of them or any of them).
+    /// <summary>What the Library list shows: one folder, or a script filter (ticked local project codes and/or ticked workshop scripts, all of them or any of them).
     /// Picking a folder clears the script filter and ticking a script shows every blueprint carrying it (all folders), so the title
     /// always says what you are looking at.</summary>
     public class LibraryView
@@ -12,6 +12,11 @@ namespace SEBlueprintOrganizer.Core
         readonly List<string> _codes = new List<string>();
         /// <summary>The ticked project codes, in the order they were ticked.</summary>
         public IReadOnlyList<string> Codes { get { return _codes; } }
+        readonly List<string> _ws = new List<string>();
+        /// <summary>The ticked workshop script ids. A blueprint carries one when its notes file (bpo-notes.json "workshopLinks") has a link to it.</summary>
+        public IReadOnlyList<string> WorkshopIds { get { return _ws; } }
+        /// <summary>How many scripts are ticked, local and workshop together.</summary>
+        public int TickedCount { get { return _codes.Count + _ws.Count; } }
         /// <summary>The first ticked code, or null when no script filter is on.</summary>
         public string Code { get { return _codes.Count > 0 ? _codes[0] : null; } }
         /// <summary>true (default) = a blueprint must carry ALL the ticked scripts; false = ANY of them.</summary>
@@ -19,33 +24,44 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>null = all folders, "" = only directly in local, else a folder relative to local ("Ships/Old").</summary>
         public string Folder { get; private set; }
 
-        public void SelectFolder(string folder) { Folder = folder; _codes.Clear(); }
+        public void SelectFolder(string folder) { Folder = folder; _codes.Clear(); _ws.Clear(); }
         /// <summary>Only this script (null = none).</summary>
-        public void SelectScript(string code) { _codes.Clear(); if (code != null) _codes.Add(code); Folder = null; }
+        public void SelectScript(string code) { _codes.Clear(); _ws.Clear(); if (code != null) _codes.Add(code); Folder = null; }
         public bool IsSelected(string code) { return code != null && _codes.Any(c => string.Equals(c, code, StringComparison.OrdinalIgnoreCase)); }
         public void SetScript(string code, bool on)
         {
             if (code == null) return;
             if (on && !IsSelected(code)) _codes.Add(code);
             else if (!on) _codes.RemoveAll(c => string.Equals(c, code, StringComparison.OrdinalIgnoreCase));
-            if (_codes.Count > 0) Folder = null;
+            if (TickedCount > 0) Folder = null;
         }
         /// <summary>Ticks or unticks one script; returns whether it is ticked now.</summary>
         public bool ToggleScript(string code) { var on = !IsSelected(code); SetScript(code, on); return on; }
-        public void ClearScript() { _codes.Clear(); }
+        public bool IsWorkshopSelected(string id) { return id != null && _ws.Any(c => string.Equals(c, id, StringComparison.OrdinalIgnoreCase)); }
+        public void SetWorkshop(string id, bool on)
+        {
+            if (id == null) return;
+            if (on && !IsWorkshopSelected(id)) _ws.Add(id);
+            else if (!on) _ws.RemoveAll(c => string.Equals(c, id, StringComparison.OrdinalIgnoreCase));
+            if (TickedCount > 0) Folder = null;
+        }
+        public bool ToggleWorkshop(string id) { var on = !IsWorkshopSelected(id); SetWorkshop(id, on); return on; }
+        public void ClearScript() { _codes.Clear(); _ws.Clear(); }
 
         public bool Matches(BpEntry e)
         {
-            if (_codes.Count == 0) return true;
+            if (TickedCount == 0) return true;
             var have = e.Codes ?? new List<string>();
             Func<string, bool> carries = c => have.Contains(c, StringComparer.OrdinalIgnoreCase);
-            return MatchAll ? _codes.All(carries) : _codes.Any(carries);
+            Func<string, bool> linked = id => WorkshopLinks.HasLink(e, id);
+            // the same AND / ANY rule for both kinds: local scripts by the codes the blueprint carries, workshop scripts by the notes-file links
+            return MatchAll ? _codes.All(carries) && _ws.All(linked) : _codes.Any(carries) || _ws.Any(linked);
         }
 
         public IEnumerable<BpEntry> Filter(IEnumerable<BpEntry> entries, string search = null)
         {
             var q = entries ?? Enumerable.Empty<BpEntry>();
-            if (_codes.Count > 0) q = q.Where(Matches);
+            if (TickedCount > 0) q = q.Where(Matches);
             if (Folder != null)
                 q = Folder == "" ? q.Where(e => LibraryScan.FolderOf(e.RelPath) == "")
                                  : q.Where(e => e.RelPath != null && e.RelPath.StartsWith(Folder + "/", StringComparison.OrdinalIgnoreCase));
@@ -88,14 +104,14 @@ namespace SEBlueprintOrganizer.Core
         public static string Summary(List<Row> rows)
         {
             int b = rows.Count, sc = Scripts(rows), u = Updates(rows);
-            var bp = b + (b == 1 ? " blueprint" : " blueprints");
-            var us = u + (u == 1 ? " script update" : " script updates");
-            if (u == b * sc) return bp + " × " + sc + (sc == 1 ? " script" : " scripts") + " = " + us;
-            return bp + ", " + sc + (sc == 1 ? " script" : " scripts") + ", " + us + " (each blueprint gets the ones it carries)";
+            var bp = Plural.N(b, "blueprint");
+            var us = Plural.N(u, "script update");
+            if (u == b * sc) return bp + " × " + Plural.N(sc, "script") + " = " + us;
+            return bp + ", " + Plural.N(sc, "script") + ", " + us + " (each blueprint gets the ones it carries)";
         }
 
         /// <summary>Short form for a button: "5 blueprints, 6 script updates".</summary>
-        public static string Short(List<Row> rows) { var u = Updates(rows); return rows.Count + (rows.Count == 1 ? " blueprint, " : " blueprints, ") + u + (u == 1 ? " script update" : " script updates"); }
+        public static string Short(List<Row> rows) { var u = Updates(rows); return Plural.N(rows.Count, "blueprint") + ", " + Plural.N(u, "script update"); }
     }
 
     public enum TickState { None, Some, All }

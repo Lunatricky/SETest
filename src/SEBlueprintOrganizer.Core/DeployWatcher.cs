@@ -37,7 +37,7 @@ namespace SEBlueprintOrganizer.Core
                 if (Path.GetFullPath(dir).StartsWith(Path.GetFullPath(root).TrimEnd('\\') + "\\", StringComparison.OrdinalIgnoreCase)) continue;
                 AddWatcher(dir, Path.GetFileName(p.DeployPath), false);
             }
-            Log.Info("Watcher on: " + root + " (" + (S.Projects.Count == 0 ? "no projects open" : string.Join(", ", S.Projects.Select(x => x.Code))) + (S.Groups.Count > 0 ? "; groups " + string.Join(", ", S.Groups.Select(g => g.CodeU)) : "") + "; Custom Data: " + CustomData.ToString().ToLowerInvariant() + ")");
+            Log.Info("Watcher on: " + root + " (" + (S.Projects.Count == 0 ? "no projects open" : string.Join(", ", S.Projects.Select(x => x.Code))) + "; Custom Data: " + CustomData.ToString().ToLowerInvariant() + ")");
         }
 
         void AddWatcher(string dir, string filter, bool sub)
@@ -124,22 +124,6 @@ namespace SEBlueprintOrganizer.Core
                 Log.Info("MDK deploy detected: " + Path.GetFileName(Path.GetDirectoryName(path)) + "\\script.cs (" + bytes.Length.ToString("N0") + " bytes)");
                 var cd = CustomData == CustomDataMode.WipeAll ? CustomDataMode.Manifest : CustomData;
                 var res = P.Push(new PushOptions { Code = def.Code, CustomData = cd, Unattended = true }, new UnattendedDecider());
-                // groups this script belongs to: push it into their TEST-<group>-* blueprints too (only into PBs tagged for it)
-                var done = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var g in S.GroupsWith(def.Code))
-                {
-                    // the script's own TEST-<code>-* blueprints were pushed above; here: the group's and the other members' ones,
-                    // only where a PB carries this script's tag (others are skipped quietly)
-                    var own = P.TestBlueprintDirs(def.Code);
-                    var dirs = P.GroupBlueprintDirs(g).Where(x => !own.Contains(x, StringComparer.OrdinalIgnoreCase) && !done.Contains(x)).ToList();
-                    if (dirs.Count == 0) continue;
-                    var ps = P.Prepare(def.Code);
-                    foreach (var dir in dirs)
-                    {
-                        done.Add(dir);
-                        res.AddRange(P.PushGroupInto(dir, new List<PreparedScript> { ps }, new PushOptions { Code = def.Code, CustomData = cd, Unattended = true }, new UnattendedDecider(), quietUntagged: true));
-                    }
-                }
                 var h = Pushed;
                 if (h != null) h(def.Code, res);
             }

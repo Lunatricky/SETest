@@ -228,8 +228,8 @@ namespace SEBlueprintOrganizer.Core
                     }
                     if (o.DryRun)
                     {
-                        foreach (var pl in plans) { pl.Result.Status = "Preview"; pl.Result.Message = "would push " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (tagging " + pl.Result.Tagged + " PB(s) first)" : ""); }
-                        r.Status = "Preview"; r.Message = plans.Count + " script(s) would be pushed";
+                        foreach (var pl in plans) { pl.Result.Status = "Preview"; pl.Result.Message = "would push " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (tagging " + Plural.N(pl.Result.Tagged, "PB") + " first)" : ""); }
+                        r.Status = "Preview"; r.Message = Plural.N(plans.Count, "script") + " would be pushed";
                         return r;
                     }
 
@@ -317,7 +317,7 @@ namespace SEBlueprintOrganizer.Core
                     foreach (var pl in plans)
                     {
                         pl.Result.Status = "Updated";
-                        pl.Result.Message = "pushed " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (" + pl.Result.Tagged + " PB(s) tagged)" : "") + (pl.Result.RecipeSkipped ? "; " + pl.Result.RecipeNote : pl.Result.MissingKeys > 0 ? "; " + pl.Result.MissingKeys + " missing key(s) filled" : "");
+                        pl.Result.Message = "pushed " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (" + Plural.N(pl.Result.Tagged, "PB") + " tagged)" : "") + (pl.Result.RecipeSkipped ? "; " + pl.Result.RecipeNote : pl.Result.MissingKeys > 0 ? "; " + Plural.N(pl.Result.MissingKeys, "missing key") + " filled" : "");
                     }
                     var skipped = r.Codes.Where(c => c.Status == "Skipped" || c.Status == "Failed").ToList();
                     r.Status = "Updated";
@@ -437,7 +437,7 @@ namespace SEBlueprintOrganizer.Core
             {
                 string err;
                 var sc = Sidecar.TryLoad(dir, out err);
-                if (err != null) { Log.Warn(err + " (left as it is; update not recorded)"); return ", sidecar unreadable"; }
+                if (err != null) { Log.Warn(err + " (left as it is; update not recorded)"); return ", notes file unreadable"; }
                 bool created = sc == null;
                 if (created) sc = Sidecar.New(Path.GetFileName(dir), null, null, null);
                 foreach (var pl in plans)
@@ -445,10 +445,10 @@ namespace SEBlueprintOrganizer.Core
                     sc.RecordPush(pl.P.Code, pl.Ps.Git);
                     if (pl.Result.FreshSections.Count > 0) sc.LastPushed[pl.P.Code].FreshSections = new List<string>(pl.Result.FreshSections);
                 }
-                sc.Save(dir, null);
-                return created ? ", sidecar created" : ", sidecar updated";
+                sc.Save(dir);
+                return created ? ", notes file created" : ", notes file updated";
             }
-            catch (Exception ex) { Log.Warn(Path.GetFileName(dir) + ": could not write " + Sidecar.FileName + ": " + ex.Message); return ", sidecar NOT written"; }
+            catch (Exception ex) { Log.Warn(Path.GetFileName(dir) + ": could not write " + Sidecar.FileName + ": " + ex.Message); return ", notes file NOT written"; }
         }
 
         static GridUpdateResult Done(GridUpdateResult r)

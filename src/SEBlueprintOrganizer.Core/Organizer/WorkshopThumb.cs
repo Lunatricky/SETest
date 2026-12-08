@@ -86,7 +86,7 @@ namespace SEBlueprintOrganizer.Core
             if (!File.Exists(r.Source)) { r.Message = source == null ? "no thumb.png in " + dir : "picture not found: " + source; return r; }
             r.Output = Path.GetFullPath(output ?? Path.Combine(dir, DefaultFileName));
             if (string.Equals(r.Output, Path.GetFullPath(Thumbs.PathIn(dir)), StringComparison.OrdinalIgnoreCase) || string.Equals(r.Output, Path.GetFullPath(Path.Combine(dir, "bp.sbc")), StringComparison.OrdinalIgnoreCase))
-            { r.Message = "the Workshop JPG cannot replace " + Path.GetFileName(r.Output); return r; }
+            { r.Message = "the Preview JPG cannot replace " + Path.GetFileName(r.Output); return r; }
             try
             {
                 int w, h, q;
@@ -98,10 +98,10 @@ namespace SEBlueprintOrganizer.Core
                 if (File.Exists(r.Output)) File.Delete(r.Output);
                 File.Move(tmp, r.Output);
                 r.Width = w; r.Height = h; r.Quality = q; r.Bytes = jpg.Length; r.Written = true;
-                r.Message = "Workshop JPG " + r.Output + ": " + w + "x" + h + " (source " + r.SourceWidth + "x" + r.SourceHeight + "), quality " + q + ", " + BlueprintIndex.FormatBytes(jpg.Length);
+                r.Message = "Preview JPG " + r.Output + ": " + w + "x" + h + " (source " + r.SourceWidth + "x" + r.SourceHeight + "), quality " + q + ", " + BlueprintIndex.FormatBytes(jpg.Length);
                 Log.Info(Path.GetFileName(dir.TrimEnd('\\', '/')) + ": " + r.Message);
             }
-            catch (Exception ex) { r.Message = "Workshop JPG failed: " + ex.Message; }
+            catch (Exception ex) { r.Message = "Preview JPG failed: " + ex.Message; }
             return r;
         }
     }

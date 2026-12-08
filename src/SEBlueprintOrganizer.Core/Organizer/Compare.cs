@@ -71,8 +71,8 @@ namespace SEBlueprintOrganizer.Core
                 if (Reoriented > 0) parts.Add(Reoriented.ToString("N0") + " turned");
                 if (Repainted > 0) parts.Add(Repainted.ToString("N0") + " repainted");
                 int onlyA = Grids.Count(g => g.OnlyInA), onlyB = Grids.Count(g => g.OnlyInB);
-                if (onlyA > 0) parts.Add(onlyA + " grid(s) only in A");
-                if (onlyB > 0) parts.Add(onlyB + " grid(s) only in B");
+                if (onlyA > 0) parts.Add(Plural.N(onlyA, "grid") + " only in A");
+                if (onlyB > 0) parts.Add(Plural.N(onlyB, "grid") + " only in B");
                 if (parts.Count == 0) parts.Add("blocks match, grid sizes or projection layout differ");
                 return "different: " + string.Join(", ", parts);
             }
@@ -82,8 +82,8 @@ namespace SEBlueprintOrganizer.Core
         {
             var l = new List<string>
             {
-                "A: " + LabelA + "   (" + GridsA + " grid(s), " + BlocksA.ToString("N0") + " blocks" + (ProjectedBlocksA > 0 ? " + " + ProjectedBlocksA.ToString("N0") + " projected" : "") + ", " + BlueprintIndex.FormatBytes(BytesA) + ")",
-                "B: " + LabelB + "   (" + GridsB + " grid(s), " + BlocksB.ToString("N0") + " blocks" + (ProjectedBlocksB > 0 ? " + " + ProjectedBlocksB.ToString("N0") + " projected" : "") + ", " + BlueprintIndex.FormatBytes(BytesB) + ")",
+                "A: " + LabelA + "   (" + Plural.N(GridsA, "grid") + ", " + BlocksA.ToString("N0") + " blocks" + (ProjectedBlocksA > 0 ? " + " + ProjectedBlocksA.ToString("N0") + " projected" : "") + ", " + BlueprintIndex.FormatBytes(BytesA) + ")",
+                "B: " + LabelB + "   (" + Plural.N(GridsB, "grid") + ", " + BlocksB.ToString("N0") + " blocks" + (ProjectedBlocksB > 0 ? " + " + ProjectedBlocksB.ToString("N0") + " projected" : "") + ", " + BlueprintIndex.FormatBytes(BytesB) + ")",
                 "Hash: " + (HashA ?? "-") + (SameHash ? " = " : " vs ") + (HashB ?? "-"),
                 Summary,
                 "",

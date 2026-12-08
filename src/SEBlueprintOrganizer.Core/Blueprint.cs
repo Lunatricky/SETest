@@ -271,7 +271,7 @@ namespace SEBlueprintOrganizer.Core
                     bytes = ms.ToArray();
                 }
             }
-            var tmp = SbcPath + ".setest-tmp";
+            var tmp = SbcPath + ".bpo-tmp";
             File.WriteAllBytes(tmp, bytes);
             File.Copy(tmp, SbcPath, true);
             File.Delete(tmp);
