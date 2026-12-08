@@ -235,5 +235,31 @@ $pd = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectFind
 $pd.Show($f); Pump 3000; Shot $pd '49-project-finder'
 $pg = Get $pd '_g'; foreach ($row in $pg.Rows) { if (-not $row.Tag.Added) { $row.Cells['tick'].Value = $true } }; Call $pd 'Sync' @(); Pump 500; Shot $pd '50-project-finder-ticked'
 $pd.Close(); $pd.Dispose()
+# ---- v7: workshop links recorded in the sidecar ----
+$wl = $core.GetType('SEBlueprintOrganizer.Core.WorkshopLinks')
+$marked = "$sbLocal\Ws\Sorter marked"
+if ((Test-Path $marked) -and $w9001 -ne $null) {
+  $r = (SInv $wl.GetMethod('Link') @($marked, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
+  Write-Host ("mark Sorter marked: " + $r)
+  $older = "$sbLocal\Ws\Sorter older"
+  if (Test-Path $older) {
+    $r = (SInv $wl.GetMethod('Link') @($older, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
+    Write-Host ("mark Sorter older: " + $r)
+    $t = [IO.File]::ReadAllText("$older\bp.sbc"); [IO.File]::WriteAllText("$older\bp.sbc", $t.Replace('Isy sorting part', 'Isy sorted part'))
+  }
+}
+Call $f 'RefreshIndex' @(); Pump 6000
+Call $f 'Reload' @(); Pump 1500
+$showWs.Checked = $true; Pump 1000
+Shot $f '51-scripts-workshop-linked-count'
+$showAll.Checked = $true; Pump 800
+$entries = $f.GetType().GetField('Entries', $BF).GetValue($f)
+if ($w9001 -ne $null) {
+  $src = (SInv $gf.GetMethod('ForWorkshop') @($w9001))
+  $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
+  Write-Host ("find ws:9001 with links: " + $res.Summary)
+  foreach ($mm in $res.Matches) { Write-Host ("  " + $mm.E.RelPath + " #" + $mm.Pb + " " + $mm.Match.Text + " | " + $(if ($mm.Linked -ne $null) { $mm.Linked.StateText } else { "-" })) }
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '52-find-grids-workshop-links'; $d.Close(); $d.Dispose()
+}
 $m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
 $f.Close(); Pump 500

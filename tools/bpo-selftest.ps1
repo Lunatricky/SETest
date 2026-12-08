@@ -444,6 +444,63 @@ Check "project find: one MDK project, build output and plain libraries skipped" 
 $r = Run @('project', 'find', "$sb\proj")
 Check "project find: an open project is marked open" ($r.Out -match 'open\s+FS\s+yes') $r.Out
 
+# ---------------- v7: workshop links in the sidecar ----------------
+$scPath = "$wsBp\setest-bp.json"
+Check "v7: the workshop update recorded the link in setest-bp.json" ((Test-Path $scPath) -and ([IO.File]::ReadAllText($scPath) -match '"workshopLinks"' ) -and ([IO.File]::ReadAllText($scPath) -match '"workshopId":\s*"9001"') -and ([IO.File]::ReadAllText($scPath) -match '"how":\s*"updated"')) $(if (Test-Path $scPath) { [IO.File]::ReadAllText($scPath) } else { 'no sidecar' })
+$r = Run @('find-grids', 'ws:9001')
+Check "v7: find-grids shows the linked PB as linked and up to date" ($r.Out -match 'Ws/Sorter ship.*linked . up to date' -and $r.Out -match '1 linked') $r.Out
+$r = Run @('workshop', 'links')
+Check "v7: workshop links lists it" ($r.Code -eq 0 -and $r.Out -match 'Isy Inventory Sorter \(workshop 9001\): 1 linked PB' -and $r.Out -match 'Ws/Sorter ship\s+#0 Sorter\s+linked . up to date') $r.Out
+
+# mark only: another grid with an older copy, sidecar only
+$wsMark = "$local\Ws\Sorter marked"
+Copy-Item "$realBp\Bushy nuke trigger script" $wsMark -Recurse
+SetPb0 $wsMark (FakeWs 'Isy' 22 4) 'Cargo sorter'
+$hm = Hash "$wsMark\bp.sbc"
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('workshop', 'link', 'ws:9001', 'Ws/Sorter marked#0', '--dry-run')
+Check "v7: workshop link --dry-run records nothing" ($r.Code -eq 0 -and $r.Out -match 'would record' -and -not (Test-Path "$wsMark\setest-bp.json")) $r.Out
+$r = Run @('find-grids', 'ws:9001', '--mark', '--pick', 'Ws/Sorter marked#0')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+Check "v7: find-grids --mark records the link, bp.sbc unchanged, no snapshot" ($r.Code -eq 0 -and (Test-Path "$wsMark\setest-bp.json") -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -match '"how":\s*"marked"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+$r = Run @('find-grids', 'ws:9001')
+Check "v7: find-grids lists both linked PBs (the marked older copy: workshop script updated) and ticks only that one" ($r.Out -match '\[x\]\s+Ws/Sorter marked.*linked . workshop script updated' -and $r.Out -match '\[ \]\s+Ws/Sorter ship.*linked . up to date' -and $r.Out -match '2 linked') $r.Out
+Write-Host $r.Out
+
+# the workshop script gets a new version on Steam
+$wsText2 = (FakeWs 'Isy' 30 1) + "void IsyNewFeature() { Echo(`"Isy new feature`"); }`n"
+[IO.File]::WriteAllText("$wsContent\9001\Script.cs", $wsText2.Replace("`n", "`r`n"))
+$hs = Hash "$wsBp\bp.sbc"; $hm = Hash "$wsMark\bp.sbc"
+$r = Run @('workshop', 'update-linked', '9001', '--dry-run')
+Check "v7: update-linked --dry-run lists the 2 linked PBs to update and writes nothing" ($r.Code -eq 0 -and $r.Out -match '2 linked PB\(s\): 2 to update' -and (Hash "$wsBp\bp.sbc") -eq $hs -and (Hash "$wsMark\bp.sbc") -eq $hm) $r.Out
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('workshop', 'update-linked', 'ws:9001', '--yes')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$t1 = [IO.File]::ReadAllText("$wsBp\bp.sbc"); $t2 = [IO.File]::ReadAllText("$wsMark\bp.sbc")
+Check "v7: update-linked writes the new Script.cs into both linked PBs, names kept" ($r.Code -eq 0 -and $t1.Contains('IsyNewFeature') -and $t2.Contains('IsyNewFeature') -and $t1 -match '<CustomName>Sorter</CustomName>' -and $t2 -match '<CustomName>Cargo sorter</CustomName>') $r.Out
+Check "v7: update-linked: one snapshot per blueprint" (($snapA - $snapB) -eq 2) "snapshots $snapB -> $snapA"
+$r = Run @('workshop', 'links', 'ws:9001')
+Check "v7: after update-linked both links are up to date" ($r.Out -match '2 linked PB\(s\) in 2 blueprint' -and ([regex]::Matches($r.Out, 'linked . up to date')).Count -eq 2) $r.Out
+
+# code changed after linking (edited in game)
+$t = [IO.File]::ReadAllText("$wsMark\bp.sbc"); [IO.File]::WriteAllText("$wsMark\bp.sbc", $t.Replace('IsyNewFeature', 'IsyEditedFeature'))
+$r = Run @('workshop', 'links', 'ws:9001')
+Check "v7: a linked PB whose code changed still shows: linked . code changed" ($r.Out -match 'Ws/Sorter marked\s+#0 Cargo sorter\s+linked . code changed') $r.Out
+$hm = Hash "$wsMark\bp.sbc"
+$r = Run @('workshop', 'update-linked', 'ws:9001', '--yes')
+Check "v7: update-linked leaves a changed code alone" ($r.Code -eq 0 -and $r.Out -match '1 code changed \(left alone' -and (Hash "$wsMark\bp.sbc") -eq $hm) $r.Out
+
+# unlink
+$r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked')
+Check "v7: unlink without --yes refuses" ($r.Code -eq 2 -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -match '"workshopLinks"')) $r.Out
+$hm = Hash "$wsMark\bp.sbc"
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked#0', '--yes')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+Check "v7: unlink removes the link from the sidecar only (no snapshot, bp.sbc unchanged)" ($r.Code -eq 0 -and $r.Out -match 'Unlinked' -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -notmatch '"workshopLinks"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+$r = Run @('workshop', 'links')
+Check "v7: one link left" ($r.Out -match '1 recorded link\(s\) for 1 workshop script') $r.Out
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same

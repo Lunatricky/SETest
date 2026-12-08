@@ -59,6 +59,7 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("WorkshopScan", WorkshopScanTests),
                 new KeyValuePair<string, Action>("ProjectFinder", ProjectFinderTests),
                 new KeyValuePair<string, Action>("FindGrids", FindGridsTests),
+                new KeyValuePair<string, Action>("WorkshopLinks", WorkshopLinksTests),
             };
             foreach (var t in tests)
             {

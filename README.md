@@ -75,6 +75,32 @@ The window is **SE Blueprint Organizer**. The previous window (push, watcher, fa
   - Either way: **one confirmation** for the whole selection, **one snapshot per blueprint** before its first write, `bp.sbcB5` deleted after the write, the program read back and checked (a failed check restores the snapshot), and **one results window**.
 - **CLI**: `bpo project find [<root>]`, `bpo workshop [--titles-from-steam]`, `bpo find-grids <CODE | ws:<id> | title> [--min 0.3] [--script <file>]` (read-only list, `[x]` = ticked by default), and `... --update (--all [--include-possible] | --pick "<blueprint>#<pb>,...") [--replace-tags] [--dry-run] [--yes]`.
 
+## v7: workshop script links recorded in the sidecar
+
+Daniel's decision: the app works standalone, so a workshop script is not marked with a visible tag. Instead the app records in the blueprint's own sidecar (`setest-bp.json`, next to `bp.sbc`) which PB uses which workshop script. The sidecar already existed for this kind of bookkeeping, so no new file was added.
+
+- **Sidecar format**: a new optional array `workshopLinks`, one entry per linked PB:
+  ```json
+  "workshopLinks": [
+    { "workshopId": "9001", "title": "Isy Inventory Sorter", "hash": "de58c61586ff933239c6",
+      "linkedAt": "2026-12-08T13:02:05Z", "how": "updated",
+      "entityId": "132717232800715776", "name": "Sorter", "pos": "0,0,-1", "pb": 0 }
+  ]
+  ```
+  - `workshopId` / `title`: the Steam Workshop item and its title at the time.
+  - `hash`: `ScriptMatch.ExactHash` of the program in the PB when it was linked or last written by the app (stamp line and whitespace ignored).
+  - `linkedAt`: UTC time; `how`: `updated` (the app wrote Script.cs) or `marked` (link only).
+  - Which PB: `entityId` (the PB's EntityId), then `name` + `pos` (block Min x,y,z; `projection` for a PB inside a projector), with `pb` (#N) as a last hint. Resolution order: EntityId (if exactly one PB has it), name + position + projection, name alone only if the PB has no recorded position, stored #N if its name still matches. Otherwise the PB counts as missing.
+  - Existing sidecar fields are kept. An older build of the app reads such a sidecar fine but ignores `workshopLinks`, so links are only used by this version or newer.
+- **Recording**: Find grids → **Update ticked** on a workshop script writes Script.cs (snapshot first, B5 deleted, checked) and records/refreshes the link in the same step. **Mark only, don't update** records the link in the sidecar only: no bp.sbc write, no snapshot. PB names and Custom Data are never changed for workshop scripts.
+- **Using the links**:
+  - The Scripts panel shows `N linked` for a workshop script when it has recorded links (otherwise the older hint "N with this exact copy").
+  - Find grids lists recorded links first with a state: `linked · up to date`, `linked · workshop script updated` (the PB has the linked code, but Script.cs changed since; ticked), `linked · code changed` (the PB's code changed after linking, e.g. edited in game; listed, not ticked), `linked · PB missing`. Unlinked candidates found by the fingerprints are listed below.
+  - **Update linked grids…** (right-click a workshop script) updates every linked PB whose workshop script changed, straight from the sidecars, without rescanning. Linked PBs with changed code are left alone.
+  - **Unlink ticked** removes the recorded links (sidecar only).
+- **Writes**: sidecar-only edits (mark, unlink) take no snapshot, like other sidecar edits. Any bp.sbc write snapshots first and deletes `bp.sbcB5` after writing.
+- **CLI**: `bpo workshop links [<ws:id | title>]`, `bpo workshop link <ws:id | title> <blueprint>#<pb>[,...] [--dry-run]`, `bpo workshop unlink <ws:id | title> [<blueprint>[#<pb>],...] [--yes] [--dry-run]`, `bpo workshop update-linked <ws:id | title> [--include-changed] [--yes] [--dry-run]`, `bpo find-grids ws:<id> --mark [--all | --pick ...]`.
+
 ## Build and publish
 
 - Visual Studio 2022 (".NET desktop development" workload), C# on .NET Framework 4.8. No NuGet packages.
