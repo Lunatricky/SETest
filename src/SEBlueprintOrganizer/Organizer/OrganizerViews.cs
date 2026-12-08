@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Windows.Forms;
 using SEBlueprintOrganizer.Core;
+using CheckState = System.Windows.Forms.CheckState;
 
 namespace SEBlueprintOrganizer
 {
@@ -339,7 +340,7 @@ namespace SEBlueprintOrganizer
             Theme.StyleGrid(_dupGrid);
             _dupGrid.Dock = DockStyle.Fill;
             _dupGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
-            _dupGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "Delete", Width = 54 });
+            _dupGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "Delete", Width = 54, ThreeState = true, TrueValue = CheckState.Checked, FalseValue = CheckState.Unchecked, IndeterminateValue = CheckState.Indeterminate });
             AddCol(_dupGrid, "name", "Blueprint", 300);
             AddCol(_dupGrid, "folder", "Folder", 170);
             AddCol(_dupGrid, "blocks", "Blocks", 80, DataGridViewContentAlignment.MiddleRight);
@@ -356,12 +357,18 @@ namespace SEBlueprintOrganizer
             };
             _dupGrid.CellMouseClick += (o, e) =>
             {
-                if (e.RowIndex < 0 || _dupGrid.Columns[e.ColumnIndex].Name != "tick") return;
-                var m = _dupGrid.Rows[e.RowIndex].Tag as DupMember;
-                if (m == null) return;
-                if (!_dupTicked.Remove(m.E.Path)) _dupTicked.Add(m.E.Path);
-                _dupGrid.Rows[e.RowIndex].Cells["tick"].Value = _dupTicked.Contains(m.E.Path);
-                UpdateDupButton();
+                if (e.RowIndex < 0 || e.ColumnIndex < 0 || _dupGrid.Columns[e.ColumnIndex].Name != "tick") return;
+                var tag = _dupGrid.Rows[e.RowIndex].Tag;
+                var g = tag as DupGroup;
+                if (g != null) DupTicks.Toggle(g, _dupTicked);   // family box: every grid except the newest (and a canonical one), or clear
+                else
+                {
+                    var m = tag as DupMember;
+                    if (m == null) return;
+                    if (!_dupTicked.Remove(m.E.Path)) _dupTicked.Add(m.E.Path);
+                }
+                _dupGrid.EndEdit();
+                RefreshDupTicks();
             };
             _dupGrid.CellDoubleClick += (o, e) =>
             {
@@ -375,6 +382,20 @@ namespace SEBlueprintOrganizer
             _dupPanel.Controls.Add(head);
         }
 
+        static CheckState ToCheck(TickState t) { return t == TickState.All ? CheckState.Checked : t == TickState.Some ? CheckState.Indeterminate : CheckState.Unchecked; }
+
+        /// <summary>Re-reads every tick box from _dupTicked: members on/off, family boxes on / mixed / off.</summary>
+        void RefreshDupTicks()
+        {
+            foreach (DataGridViewRow r in _dupGrid.Rows)
+            {
+                var g = r.Tag as DupGroup; var m = r.Tag as DupMember;
+                if (g != null) r.Cells["tick"].Value = ToCheck(DupTicks.HeaderState(g, _dupTicked));
+                else if (m != null) r.Cells["tick"].Value = _dupTicked.Contains(m.E.Path) ? CheckState.Checked : CheckState.Unchecked;
+            }
+            UpdateDupButton();
+        }
+
         void UpdateDupButton() { _dupDelete.Text = "Snapshot and delete ticked (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0; }
 
         void RebuildDups()
@@ -386,18 +407,18 @@ namespace SEBlueprintOrganizer
             _dupGrid.Rows.Clear();
             foreach (var g in Dups.OrderByDescending(x => x.Exact).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase))
             {
-                var i = _dupGrid.Rows.Add(false, (g.Exact ? "EXACT  " : "NEAR  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints");
+                var i = _dupGrid.Rows.Add(ToCheck(DupTicks.HeaderState(g, _dupTicked)), (g.Exact ? "EXACT  " : "NEAR  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints  ·  tick to select all but the newest");
                 _dupGrid.Rows[i].Tag = g;
                 foreach (var m in g.Members.OrderByDescending(x => x.Baseline).ThenByDescending(x => x.E.SbcTicks))
                 {
-                    var r = _dupGrid.Rows.Add(_dupTicked.Contains(m.E.Path), "     " + (m.Baseline ? "◆ " : "") + m.E.Name,
+                    var r = _dupGrid.Rows.Add(_dupTicked.Contains(m.E.Path) ? CheckState.Checked : CheckState.Unchecked, "     " + (m.Baseline ? "◆ " : "") + m.E.Name,
                         LibraryScan.FolderOf(m.E.RelPath) == "" ? "local" : LibraryScan.FolderOf(m.E.RelPath),
                         m.E.Blocks.ToString("N0"), m.Baseline ? "baseline" : m.DeltaPct.ToString("+0.0;-0.0;0") + " %",
                         m.E.Changed.ToString("yyyy-MM-dd HH:mm"), m.Baseline ? (m.E.Canonical ? "canonical (keep)" : "newest (baseline)") : m.Why);
                     _dupGrid.Rows[r].Tag = m;
                 }
             }
-            if (Dups.Count == 0) _dupGrid.Rows.Add(false, "No duplicates found.", "", "", "", "", "");
+            if (Dups.Count == 0) _dupGrid.Rows.Add(CheckState.Unchecked, "No duplicates found.", "", "", "", "", "");
             GridSort.Apply(_dupGrid);
             UpdateDupButton();
         }
