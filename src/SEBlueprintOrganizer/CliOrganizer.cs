@@ -11,13 +11,15 @@ namespace SEBlueprintOrganizer
     {
         const string UsageOrganizer = @"
 SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots in Blueprints\.history):
-  bpo lib [--code FS] [--folder Ships] [--name TEXT]
+  bpo lib [--code FS[,CS] [--any]] [--folder Ships] [--name TEXT]
                                    blueprints with relative path, family, blocks, exact project codes, grid hash
   bpo update <blueprint>... [--code FS[,CS]] [--reset-own] [--wipe-all-customdata] [--force] [--dry-run]
-  bpo update --all-with FS [--exclude NAME[,NAME]] [...]
+  bpo update --all-with FS[,CS] [--any] [--exclude NAME[,NAME]] [...]
                                    Update scripts: snapshot, push the local build into the tagged PBs, fill only the missing
                                    owned Custom Data keys from recipe.json (optional), check, restore on failure. --all-with
-                                   runs it on every blueprint carrying that project code, each grid independently.
+                                   runs it on every blueprint carrying that project code, each grid independently. With
+                                   several codes it takes the blueprints that carry ALL of them (--any: at least one) and
+                                   updates every listed script each blueprint carries in one pass, one snapshot per blueprint.
   bpo static-test <blueprint> [--setup Full] [--code FS]
                                    read-only file check (exit 0 ok, 2 something failed)
   bpo dupes                     exact duplicates (grid hash) and near duplicates (similar names, blocks within 10 %)
@@ -103,7 +105,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
         {
             var idx = LibIndex(p, a);
             IEnumerable<BpEntry> rows = idx.Entries;
-            if (a.Get("--code") != null) rows = Library.WithCode(rows, a.Get("--code"), p.S);
+            if (a.Get("--code") != null) rows = Library.WithCodes(rows, CommaList(a.Get("--code")), !a.Has("--any"), p.S);
             if (a.Get("--folder") != null) { var f = a.Get("--folder").Replace('\\', '/').Trim('/'); rows = rows.Where(e => LibraryScan.FolderOf(e.RelPath).Equals(f, StringComparison.OrdinalIgnoreCase) || LibraryScan.FolderOf(e.RelPath).StartsWith(f + "/", StringComparison.OrdinalIgnoreCase)); }
             if (a.Get("--name") != null) rows = rows.Where(e => e.Name.IndexOf(a.Get("--name"), StringComparison.OrdinalIgnoreCase) >= 0);
             if (a.Has("--no-thumb")) rows = rows.Where(e => !e.HasThumb);
@@ -121,27 +123,32 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
         {
             var idx = LibIndex(p, a);
             var dirs = new List<string>();
-            if (a.Get("--all-with") != null)
+            var withCodes = a.Get("--all-with") != null ? CommaList(a.Get("--all-with")).Select(x => x.ToUpperInvariant()).ToList() : null;
+            var matchAll = !a.Has("--any");
+            if (withCodes != null && withCodes.Count > 0)
             {
                 var ex = (a.Get("--exclude") ?? "").Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).Where(x => x.Length > 0).ToList();
-                foreach (var e in Library.WithCode(idx.Entries, a.Get("--all-with"), p.S))
+                foreach (var e in Library.WithCodes(idx.Entries, withCodes, matchAll, p.S))
                     if (!ex.Any(x => string.Equals(x, e.Name, StringComparison.OrdinalIgnoreCase) || LibraryScan.SameRel(x, e.RelPath))) dirs.Add(e.Path);
-                if (dirs.Count == 0) { Console.Error.WriteLine("No blueprint carries " + a.Get("--all-with")); return 3; }
+                if (dirs.Count == 0) { Console.Error.WriteLine("No blueprint carries " + (withCodes.Count > 1 ? (matchAll ? "all of " : "any of ") : "") + string.Join(", ", withCodes)); return 3; }
             }
             foreach (var arg in a.Pos) dirs.Add(FindBp(p, idx, arg));
-            if (dirs.Count == 0) { Console.Error.WriteLine("Usage: bpo update <blueprint>... | --all-with CODE"); return 1; }
+            if (dirs.Count == 0) { Console.Error.WriteLine("Usage: bpo update <blueprint>... | --all-with CODE[,CODE] [--any]"); return 1; }
             var o = new UpdateOptions
             {
-                Codes = a.Get("--code") != null ? CommaList(a.Get("--code")) : a.Get("--all-with") != null ? new List<string> { a.Get("--all-with").ToUpperInvariant() } : null,
+                Codes = a.Get("--code") != null ? CommaList(a.Get("--code")) : withCodes != null && withCodes.Count > 0 ? withCodes : null,
                 ResetOwnSections = a.Has("--reset-own"), WipeAll = a.Has("--wipe-all-customdata"), Force = a.Has("--force"), DryRun = a.Has("--dry-run"),
             };
             var up = new ScriptUpdater(p.S, p.History) { FamilyOf = FamilyLookup(idx) };
+            // with several scripts, each blueprint gets the ones it carries (all of them with --all-with A,B; the carried subset with --any), one snapshot each
+            var carried = idx.Entries.GroupBy(e => e.Path, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+            Func<string, List<string>> codesFor = o.Codes == null || o.Codes.Count < 2 || a.Get("--code") != null ? (Func<string, List<string>>)null : d => { BpEntry en; return carried.TryGetValue(d, out en) ? UpdatePlan.CodesFor(en, o.Codes) : null; };
             var results = up.UpdateAll(dirs, o, r =>
             {
                 Console.WriteLine((r.RelPath ?? r.Name) + ": " + r.Status.ToUpperInvariant() + " - " + r.Message);
                 foreach (var c in r.Codes) Console.WriteLine("    " + c.Code.PadRight(4) + " " + (c.Status ?? "-").PadRight(8) + " " + (c.Message ?? "") + (c.Status == "Preview" ? "  [" + c.CdSummary + "]" : ""));
                 if (o.DryRun) foreach (var m in r.Merge) Console.WriteLine("      [" + m.Section + "] " + m.Key + ": current " + (m.Current ?? "(missing)") + ", default " + m.Default + " -> " + m.Result);
-            });
+            }, codesFor);
             int failed = results.Count(r => r.Status == "Failed"), updated = results.Count(r => r.Ok);
             Console.WriteLine(updated + " updated" + (o.DryRun ? " (dry run)" : "") + ", " + results.Count(r => r.Status == "Skipped") + " skipped, " + failed + " failed");
             return failed > 0 ? 1 : updated == 0 ? 3 : 0;

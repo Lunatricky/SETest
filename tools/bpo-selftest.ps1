@@ -282,6 +282,40 @@ Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy cs" -Recurse
 $r = Run @('tag', 'Ships/Bushy cs', '--code', 'CS', '--pb', '#0')
 Check "setup: Bushy cs tagged [CS]" ($r.Code -eq 0 -and ([IO.File]::ReadAllText("$local\Ships\Bushy cs\bp.sbc") -match '<CustomName>Programmable Block \[CS\]</CustomName>')) $r.Out
 
+# ---------------- v5: several scripts at once (FS + CS) ----------------
+# the duplicated PB still holds the FS program, so --force is needed for the CS script to overwrite it (the normal guard)
+$two = "$local\Ships\Bushy two"
+Copy-Item "$local\Ships\Bushy v2test" $two -Recurse
+Remove-Item "$two\setest-bp.json" -Force -ErrorAction SilentlyContinue
+$t = [IO.File]::ReadAllText("$two\bp.sbc")
+$m = [regex]::Match($t, '<MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_MyProgrammableBlock"[^>]*>.*?</MyObjectBuilder_CubeBlock>', 'Singleline')
+Check "setup: found the PB block to duplicate" $m.Success
+$dup = $m.Value -replace '<Min x="-?\d+"', '<Min x="9"' -replace '<EntityId>\d+</EntityId>', '<EntityId>777001</EntityId>'
+[IO.File]::WriteAllText("$two\bp.sbc", $t.Replace($m.Value, $m.Value + $dup))
+$r = Run @('tag', 'Ships/Bushy two', '--code', 'CS', '--pb', '#1', '--force')
+Check "setup: Bushy two has an FS PB and a CS PB" ($r.Code -eq 0) $r.Out
+$r = Run @('pbs', 'Ships/Bushy two')
+Check "pbs lists #0 FS and #1 CS" ($r.Out -match '#0\s.*FS' -and $r.Out -match '#1\s.*CS') $r.Out
+$r = Run @('lib', '--code', 'FS,CS')
+Check "lib --code FS,CS lists only the grid with both" ($r.Out -match 'Bushy two' -and $r.Out -notmatch 'Bushy cs' -and $r.Out -match '1 blueprint') $r.Out
+$r = Run @('lib', '--code', 'FS,CS', '--any')
+Check "lib --code FS,CS --any lists grids with either" ($r.Out -match 'Bushy two' -and $r.Out -match 'Bushy cs' -and $r.Out -match 'Bushy v2test') $r.Out
+$r = Run @('update', '--all-with', 'FS,CS', '--force', '--dry-run')
+Check "update --all-with FS,CS (all of them) dry run: only Bushy two, both scripts" ($r.Code -eq 0 -and $r.Out -match 'Ships/Bushy two: PREVIEW' -and $r.Out -notmatch 'Bushy cs: ' -and $r.Out -match '\n\s+FS\s+Preview' -and $r.Out -match '\n\s+CS\s+Preview' -and $r.Out -match '1 updated \(dry run\)') $r.Out
+$h2 = Hash "$two\bp.sbc"
+Check "dry run wrote nothing" ((Hash "$two\bp.sbc") -eq $h2)
+$snapBefore = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('update', '--all-with', 'FS,CS', '--force')
+$snapAfter = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$t2 = [IO.File]::ReadAllText("$two\bp.sbc")
+Check "multi-script update: one grid, both scripts stamped" ($r.Code -eq 0 -and $r.Out -match 'Ships/Bushy two: UPDATED' -and $t2 -match '// FS [0-9a-f]{7}' -and $t2 -match '// CS [0-9a-f]{7}' -and $r.Out -match '1 updated') $r.Out
+Check "exactly one snapshot for the two scripts" (($snapAfter - $snapBefore) -eq 1) "before $snapBefore after $snapAfter"
+$r = Run @('update', '--all-with', 'FS,CS', '--any', '--dry-run')
+Check "--any: every grid carrying FS or CS, each with the scripts it carries" ($r.Out -match 'Ships/Bushy two: PREVIEW' -and $r.Out -match 'Ships/Bushy cs: PREVIEW' -and $r.Out -match 'Ships/Bushy v2test: PREVIEW') $r.Out
+$r = Run @('update', '--all-with', 'FS,GM')
+Check "no grid carries FS and GM: exit 3, nothing written" ($r.Code -eq 3 -and $r.Out -match 'No blueprint carries all of FS, GM') $r.Out
+Write-Host $r.Out
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same

@@ -52,6 +52,7 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("WorkshopThumb", WorkshopThumbTests),
                 new KeyValuePair<string, Action>("DupFamilyTick", DupFamilyTickTests),
                 new KeyValuePair<string, Action>("LibraryView", LibraryViewTests),
+                new KeyValuePair<string, Action>("MultiScript", MultiScriptTests),
             };
             foreach (var t in tests)
             {
@@ -545,6 +546,59 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("clear script -> all", v.Code == null && v.Folder == null && v.Filter(all).Count() == 4);
             v.SelectFolder("Ship");
             Eq("folder prefix needs a slash (Ship is not Ships)", 0, v.Filter(all).Count());
+        }
+
+        static void MultiScriptTests()
+        {
+            Func<string, string, string[], BpEntry> E = (name, rel, codes) => new BpEntry { Name = name, Path = "C:\\l\\" + rel.Replace('/', '\\'), RelPath = rel, Codes = codes.ToList() };
+            var all = new List<BpEntry> { E("A", "A", new[] { "FS" }), E("B", "Ships/B", new[] { "FS", "CS" }), E("C", "Ships/Old/C", new[] { "FS", "CS", "GM" }), E("D", "Bases/D", new[] { "CS" }), E("E", "E", new string[0]) };
+            var v = new LibraryView();
+            Check("match ALL is the default", v.MatchAll);
+            Check("tick FS -> on", v.ToggleScript("FS") && v.Codes.Count == 1);
+            Check("tick CS -> on", v.ToggleScript("cs") && v.Codes.Count == 2);
+            Eq("FS and CS: only grids with both, any folder", "B,C", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            Check("untick FS keeps CS", !v.ToggleScript("fs") && v.Codes.Count == 1 && v.Code == "cs");
+            Eq("CS alone", "B,C,D", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.ToggleScript("FS"); v.ToggleScript("GM");
+            Eq("three scripts, all of them", "C", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.MatchAll = false;
+            Eq("any of FS, CS, GM", "A,B,C,D", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.MatchAll = true;
+            v.SelectFolder("Ships");
+            Check("folder click clears every ticked script", v.Codes.Count == 0 && v.Code == null && v.Folder == "Ships");
+            Eq("folder lists its subtree", "B,C", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.ToggleScript("CS");
+            Check("ticking a script goes back to all folders", v.Folder == null);
+            v.ToggleScript("FS");
+            v.ClearScript();
+            Check("Clear untick everything", v.Codes.Count == 0 && v.Filter(all).Count() == 5);
+            v.SetScript("CS", false);
+            Check("unticking an unticked script is harmless", v.Codes.Count == 0);
+            v.SelectScript("FS"); v.SetScript("FS", true);
+            Eq("no duplicate ticks", 1, v.Codes.Count);
+
+            // bulk update plan
+            var sel = new[] { "FS", "CS" };
+            Eq("codes for a grid carrying both", "FS,CS", string.Join(",", UpdatePlan.CodesFor(all[1], sel)));
+            Eq("codes for a grid carrying one of them", "CS", string.Join(",", UpdatePlan.CodesFor(all[3], sel)));
+            Eq("only the selected ones, not GM", "FS,CS", string.Join(",", UpdatePlan.CodesFor(all[2], sel)));
+            Check("grid with none of them -> null (falls back to its own)", UpdatePlan.CodesFor(all[4], sel) == null);
+            Check("nothing selected -> null", UpdatePlan.CodesFor(all[1], null) == null);
+            var rows = UpdatePlan.Build(new[] { all[1], all[2] }, sel);
+            Eq("plan: 2 blueprints x 2 scripts = 4 updates", "2 blueprints × 2 scripts = 4 script updates", UpdatePlan.Summary(rows));
+            rows = UpdatePlan.Build(new[] { all[1], all[3] }, sel);
+            Eq("plan with the any filter counts what each carries", 3, UpdatePlan.Updates(rows));
+            Eq("any-mode summary says each grid gets what it carries", "2 blueprints, 2 scripts, 3 script updates (each blueprint gets the ones it carries)", UpdatePlan.Summary(rows));
+            Eq("short summary", "2 blueprints, 3 script updates", UpdatePlan.Short(rows));
+            Eq("plan: one blueprint x one script", "1 blueprint × 1 script = 1 script update", UpdatePlan.Summary(UpdatePlan.Build(new[] { all[3] }, new[] { "CS" })));
+            rows = UpdatePlan.Build(new[] { all[2] }, null);
+            Eq("no selection: every script on the grid", "FS,CS,GM", string.Join(",", rows[0].Codes));
+
+            // Library.WithCodes (CLI --all-with FS,CS [--any])
+            Eq("WithCodes all", "B,C", string.Join(",", Library.WithCodes(all, new[] { "FS", "CS" }, true).Select(e => e.Name)));
+            Eq("WithCodes any", "A,B,C,D", string.Join(",", Library.WithCodes(all, new[] { "FS", "CS" }, false).Select(e => e.Name)));
+            Eq("WithCodes one code", "A,B,C", string.Join(",", Library.WithCodes(all, new[] { "fs" }, true).Select(e => e.Name)));
+            Eq("WithCodes none", 0, Library.WithCodes(all, new string[0], true).Count);
         }
 
         static void WorkshopThumbTests()

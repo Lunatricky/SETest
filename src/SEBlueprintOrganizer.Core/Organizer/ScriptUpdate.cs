@@ -121,13 +121,21 @@ namespace SEBlueprintOrganizer.Core
             S = s; History = history; _pusher = new Pusher(s) { History = history };
         }
 
-        public List<GridUpdateResult> UpdateAll(IEnumerable<string> dirs, UpdateOptions o, Action<GridUpdateResult> progress = null)
+        /// <summary>Update every blueprint in turn. codesFor (optional) gives the scripts to update on each one (null = the options' codes);
+        /// all scripts of one blueprint are written in one pass with one snapshot.</summary>
+        public List<GridUpdateResult> UpdateAll(IEnumerable<string> dirs, UpdateOptions o, Action<GridUpdateResult> progress = null, Func<string, List<string>> codesFor = null)
         {
             var res = new List<GridUpdateResult>();
             foreach (var d in dirs)
             {
                 GridUpdateResult r;
-                try { r = Update(d, o); }
+                try
+                {
+                    var oo = o;
+                    var cf = codesFor == null ? null : codesFor(d);
+                    if (cf != null) oo = new UpdateOptions { Codes = cf, ResetOwnSections = o.ResetOwnSections, WipeAll = o.WipeAll, Force = o.Force, DryRun = o.DryRun, ScriptPaths = o.ScriptPaths };
+                    r = Update(d, oo);
+                }
                 catch (Exception ex) { r = new GridUpdateResult { Dir = d, Name = Path.GetFileName(d), Status = "Failed", Message = ex.Message }; }
                 res.Add(r);
                 if (progress != null) progress(r);

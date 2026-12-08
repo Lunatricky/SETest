@@ -127,6 +127,15 @@ namespace SEBlueprintOrganizer.Core
             return set;
         }
 
+        /// <summary>Blueprints that carry all (matchAll) or any of these codes.</summary>
+        public static List<BpEntry> WithCodes(IEnumerable<BpEntry> entries, IEnumerable<string> codes, bool matchAll, AppSettings s = null)
+        {
+            var list = (codes ?? new string[0]).Where(c => !string.IsNullOrWhiteSpace(c)).Select(c => c.Trim().ToUpperInvariant()).Distinct().ToList();
+            var per = list.Select(c => new HashSet<string>(WithCode(entries, c, s).Select(e => e.Path), StringComparer.OrdinalIgnoreCase)).ToList();
+            if (per.Count == 0) return new List<BpEntry>();
+            return entries.Where(e => matchAll ? per.All(h => h.Contains(e.Path)) : per.Any(h => h.Contains(e.Path))).ToList();
+        }
+
         /// <summary>Blueprints that carry this exact code (a group code also matches blueprints carrying all its members).</summary>
         public static List<BpEntry> WithCode(IEnumerable<BpEntry> entries, string code, AppSettings s = null)
         {
