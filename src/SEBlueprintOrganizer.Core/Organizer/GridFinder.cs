@@ -39,6 +39,10 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>The PB already holds exactly this script.</summary>
         public bool Current { get { return Match != null && Match.Kind == ScriptMatch.Kind.Exact; } }
         public string Where { get { return Projection == null ? "" : Projection; } }
+        /// <summary>v7: the recorded workshop link of this PB to the searched workshop script (null when not linked).</summary>
+        public LinkedPb Linked;
+        /// <summary>v7: the PB is recorded as running another workshop script.</summary>
+        public List<string> OtherLinks = new List<string>();
     }
 
     public class FindResult
@@ -54,7 +58,8 @@ namespace SEBlueprintOrganizer.Core
                 int ex = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Exact), st = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Stamp),
                     li = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Similar && m.Match.IsLikely), po = Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Similar && !m.Match.IsLikely),
                     tg = Matches.Count(m => m.Tagged && m.Match.Kind == ScriptMatch.Kind.None);
-                return Matches.Count + " PB(s) in " + Blueprints + " blueprint(s): " + ex + " exact, " + (Script.IsWorkshop ? "" : st + " by build stamp, " + tg + " tagged (other code), ") + li + " likely, " + po + " possible"
+                int lk = Matches.Count(m => m.Linked != null);
+                return Matches.Count + " PB(s) in " + Blueprints + " blueprint(s): " + (Script.IsWorkshop ? lk + " linked, " : "") + ex + " exact, " + (Script.IsWorkshop ? "" : st + " by build stamp, " + tg + " tagged (other code), ") + li + " likely, " + po + " possible"
                        + "  ·  " + PbsScanned + " PBs scanned in " + Scanned + " blueprints" + (NotIndexed > 0 ? " (" + NotIndexed + " not fingerprinted yet)" : "");
             }
         }
@@ -76,27 +81,55 @@ namespace SEBlueprintOrganizer.Core
                 for (int i = 0; i < e.Pbs.Count; i++)
                 {
                     var pb = e.Pbs[i];
-                    if (!pb.HasProgram && script.PbTag == null) continue;
+                    bool linkedHere = script.IsWorkshop && WorkshopLinks.Of(e.Sidecar).Any(l => WorkshopLinks.ResolveIndexed(l, e.Pbs) == i);
+                    if (!pb.HasProgram && script.PbTag == null && !linkedHere) continue;
                     res.PbsScanned++;
                     var name = pb.Name ?? "";
                     bool tagged = script.PbTag != null && name.IndexOf(script.PbTag, StringComparison.OrdinalIgnoreCase) >= 0;
                     var m = pb.HasProgram ? ScriptMatch.Compare(sig, pb.Sig, pb.Code, script.Code) : new ScriptMatch.Result();
-                    if (m.Kind == ScriptMatch.Kind.None && !tagged) continue;
-                    if (m.Kind == ScriptMatch.Kind.Similar && m.Score < min && !tagged) continue;
+                    var links = script.IsWorkshop ? WorkshopLinks.Of(e.Sidecar).Where(l => WorkshopLinks.ResolveIndexed(l, e.Pbs) == i).ToList() : new List<WorkshopLink>();
+                    var mine = links.FirstOrDefault(l => string.Equals(l.WorkshopId, script.Workshop.Id, StringComparison.OrdinalIgnoreCase));
+                    if (m.Kind == ScriptMatch.Kind.None && !tagged && mine == null) continue;
+                    if (m.Kind == ScriptMatch.Kind.Similar && m.Score < min && !tagged && mine == null) continue;
                     var gm = new GridMatch { E = e, Pb = i, PbName = name, Projection = pb.Projection, Stamp = pb.Stamp, Match = m, Tagged = tagged, ProgChars = pb.ProgChars };
+                    if (mine != null) gm.Linked = MakeLinked(e, mine, i, script);
+                    gm.OtherLinks = links.Where(l => l != mine).Select(l => l.Title ?? ("workshop " + l.WorkshopId)).ToList();
                     foreach (var p in ps)
                         if (!string.Equals(p.Code, script.Code, StringComparison.OrdinalIgnoreCase) && name.IndexOf(p.PbTag, StringComparison.OrdinalIgnoreCase) >= 0) gm.OtherTags.Add(p.Code);
                     res.Matches.Add(gm);
                 }
             }
-            res.Matches = res.Matches.OrderByDescending(m => m.Match.Score).ThenBy(m => m.E.RelPath ?? m.E.Name, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.Pb).ToList();
+            if (script.IsWorkshop)
+            {
+                // recorded links whose PB is gone still show ("linked · PB missing")
+                foreach (var lp in WorkshopLinks.Linked(entries, script.Workshop.Id, ScriptMatch.ExactHash(script.Text)).Where(x => x.State == WsLinkState.PbMissing))
+                    res.Matches.Add(new GridMatch { E = lp.E, Pb = lp.Link.Pb, PbName = lp.Link.Name, Projection = lp.Link.Projection, Match = new ScriptMatch.Result(), Linked = lp });
+            }
+            res.Matches = res.Matches.OrderByDescending(m => m.Linked != null).ThenByDescending(m => m.Match.Score).ThenBy(m => m.E.RelPath ?? m.E.Name, StringComparer.OrdinalIgnoreCase).ThenBy(m => m.Pb).ToList();
             return res;
+        }
+
+        static LinkedPb MakeLinked(BpEntry e, WorkshopLink l, int i, ScriptSource script)
+        {
+            var lp = new LinkedPb { E = e, Link = l, Pb = i, PbInfo = e.Pbs[i] };
+            var now = lp.PbInfo.ProgHash;
+            if (!string.Equals(now ?? "", l.Hash ?? "", StringComparison.OrdinalIgnoreCase)) lp.State = WsLinkState.CodeChanged;
+            else if (!string.Equals(now ?? "", ScriptMatch.ExactHash(script.Text) ?? "", StringComparison.OrdinalIgnoreCase)) lp.State = WsLinkState.ScriptUpdated;
+            else lp.State = WsLinkState.Current;
+            return lp;
         }
 
         /// <summary>Ticked by default: exact, stamped and likely matches that are not current yet, plus tagged PBs; never a PB tagged for another project.</summary>
         public static bool DefaultTick(GridMatch m, bool workshop)
         {
             if (m.OtherTags.Count > 0) return false;
+            if (workshop)
+            {
+                if (m.Linked != null && m.Linked.State == WsLinkState.PbMissing) return false;
+                // a recorded link is the index: update it when the workshop script changed; never overwrite a code the player changed after linking
+                if (m.Linked != null) return m.Linked.State == WsLinkState.ScriptUpdated;
+                if (m.OtherLinks.Count > 0) return false;
+            }
             // already the same code: nothing to write for a workshop script; a local one still needs its tag
             if (m.Current) return !workshop && !m.Tagged;
             return m.Tagged || m.Match.IsLikely;

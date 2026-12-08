@@ -105,7 +105,7 @@ namespace SEBlueprintOrganizer.Core
         public bool Restored;
         public List<CodeUpdate> Codes = new List<CodeUpdate>();
         public List<CdMergeRow> Merge = new List<CdMergeRow>();
-        public bool Ok { get { return Status == "Updated" || Status == "Preview"; } }
+        public bool Ok { get { return Status == "Updated" || Status == "Preview" || Status == "Linked" || Status == "Unlinked" || Status == "Unchanged"; } }
         public override string ToString() { return (RelPath ?? Name) + ": " + Status + (string.IsNullOrEmpty(Message) ? "" : " - " + Message); }
     }
 

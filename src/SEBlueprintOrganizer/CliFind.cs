@@ -14,6 +14,13 @@ Workshop scripts, project finder, find grids (v6):
   bpo workshop [--titles-from-steam]
                                    subscribed workshop scripts (Steam libraries > steamapps\workshop\content\244850\<id>\Script.cs);
                                    --titles-from-steam asks the public Steam web API for the titles (only the ids are sent)
+  bpo workshop links [<ws:<id> | title>]   recorded workshop links (sidecar setest-bp.json workshopLinks) with their state
+  bpo workshop link <ws:<id> | title> <blueprint>#<pb>[,<blueprint>#<pb>...] [--dry-run]
+                                   record that these PBs use the workshop script (sidecar only: no bp.sbc write, no snapshot)
+  bpo workshop unlink <ws:<id> | title> [<blueprint>[#<pb>],...] [--yes] [--dry-run]
+                                   remove recorded links (all of the script's links when no blueprint is given)
+  bpo workshop update-linked <ws:<id> | title> [--include-changed] [--yes] [--dry-run]
+                                   write the current Script.cs into the linked PBs whose workshop script changed (snapshot per blueprint)
   bpo project find [<root>]       MDK script projects under <root> (default: last used, else %USERPROFILE%\source\repos)
   bpo find-grids <CODE | ws:<id> | <workshop title>> [--min 0.3] [--script <file>]
                                    PBs running the script: exact (whitespace ignored), build stamp, tag, or similar (older
@@ -21,7 +28,9 @@ Workshop scripts, project finder, find grids (v6):
   bpo find-grids ... --update [--all | --pick Ships/Bushy#0,Other#2] [--include-possible] [--replace-tags] [--yes] [--dry-run]
                                    --all = the default ticks (exact/stamp/likely/tagged, never another project's tag).
                                    Local project: tags the picked PBs (default name + tag) and runs Update scripts in one pass.
-                                   Workshop script: writes Script.cs into the picked PBs. Snapshot per blueprint first.
+                                   Workshop script: writes Script.cs into the picked PBs and records the link in the sidecar.
+  bpo find-grids <ws:...> --mark [--all | --pick ...] [--include-possible] [--dry-run]
+                                   record the link of the picked PBs in the sidecar only (no bp.sbc write, no snapshot)
 ";
 
         static readonly string[] FindValueFlags = { "--min", "--pick", "--script" };
@@ -36,6 +45,8 @@ Workshop scripts, project finder, find grids (v6):
 
         static int WorkshopCmd(Pusher p, Args a)
         {
+            var sub = a.Pos.Count > 0 ? a.Pos[0].ToLowerInvariant() : "";
+            if (sub == "links" || sub == "list-links" || sub == "link" || sub == "unlink" || sub == "update-linked") return WorkshopLinksCmd(p, a, sub == "list-links" ? "links" : sub);
             var scan = ScanWorkshop(p.S);
             if (a.Has("--titles-from-steam") && scan.Scripts.Count > 0)
             {
@@ -62,6 +73,124 @@ Workshop scripts, project finder, find grids (v6):
                 Console.WriteLine((f.Added ? "open" : f.CodeTaken ? "code used" : "").PadRight(10) + (f.Code ?? "?").PadRight(6) + (f.HasManifest ? "yes" : "guess").PadRight(10) + (f.DeployFound ? "yes" : "no").PadRight(8) + f.Rel + (f.ManifestError != null ? "  (" + f.ManifestError + ")" : ""));
             Console.WriteLine(found.Count + " project(s), " + found.Count(f => f.Added) + " already open, " + found.Count(f => f.HasManifest) + " with a manifest. Add one with: bpo project add <folder> [--create]");
             return 0;
+        }
+
+        /// <summary>"Ships/Bushy#0,Other" -> (blueprint dir, pb or -1 for the whole blueprint).</summary>
+        static string WsArg(string x) { return x.StartsWith("ws:", StringComparison.OrdinalIgnoreCase) ? x : "ws:" + x; }
+
+        static List<KeyValuePair<string, int>> ParseBpPicks(Pusher p, BlueprintIndex idx, string list)
+        {
+            var res = new List<KeyValuePair<string, int>>();
+            foreach (var part in (list ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = part.Trim();
+                var h = t.LastIndexOf('#');
+                int n = -1;
+                if (h >= 0 && int.TryParse(t.Substring(h + 1), out n)) t = t.Substring(0, h).Trim();
+                else n = -1;
+                res.Add(new KeyValuePair<string, int>(FindBp(p, idx, t), n));
+            }
+            return res;
+        }
+
+        static int WorkshopLinksCmd(Pusher p, Args a, string sub)
+        {
+            WorkshopScan scan;
+            var idx = LibIndex(p, a);
+            if (sub == "links")
+            {
+                scan = ScanWorkshop(p.S);
+                var filter = a.Pos.Count > 1 ? ResolveScript(p, WsArg(a.Pos[1]), null, out scan) : null;
+                var ids = idx.Entries.Where(e => e.Sidecar != null).SelectMany(e => WorkshopLinks.Of(e.Sidecar)).Select(l => l.WorkshopId).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                if (filter != null) ids = ids.Where(x => string.Equals(x, filter.Workshop.Id, StringComparison.OrdinalIgnoreCase)).ToList();
+                if (ids.Count == 0) { Console.WriteLine("No recorded workshop links" + (filter != null ? " for " + filter.Label : "") + "."); return 0; }
+                int total = 0;
+                foreach (var id in ids.OrderBy(x => x))
+                {
+                    var w = scan.Scripts.FirstOrDefault(x => x.Id == id);
+                    string hash = null, title = null;
+                    if (w != null) { try { hash = ScriptMatch.ExactHash(w.ReadText()); title = w.Title; } catch { } }
+                    var links = WorkshopLinks.Linked(idx.Entries, id, hash);
+                    if (title == null) title = links.Select(l => l.Link.Title).FirstOrDefault(x => x != null) ?? ("workshop " + id);
+                    Console.WriteLine(title + " (workshop " + id + ")" + (w == null ? "  [not subscribed / not found]" : "") + ": " + links.Count + " linked PB(s) in " + links.Select(l => l.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count() + " blueprint(s)");
+                    Console.WriteLine("  " + "BLUEPRINT".PadRight(44) + "PB".PadRight(30) + "STATE".PadRight(36) + "LINKED (UTC)  HOW");
+                    foreach (var l in links)
+                        Console.WriteLine("  " + Trunc(l.E.RelPath ?? l.E.Name, 42).PadRight(44) + Trunc(l.Pb >= 0 ? "#" + l.Pb + " " + (l.PbInfo != null ? l.PbInfo.Name : "") : "#" + l.Link.Pb + " " + l.Link.Name, 28).PadRight(30) +
+                            l.StateText.PadRight(36) + (l.Link.LinkedAt ?? "").PadRight(22) + (l.Link.How ?? ""));
+                    total += links.Count;
+                }
+                Console.WriteLine(total + " recorded link(s) for " + ids.Count + " workshop script(s)");
+                return 0;
+            }
+
+            if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo workshop " + sub + " <ws:<id> | title> ..."); return 1; }
+            var src = ResolveScript(p, WsArg(a.Pos[1]), null, out scan);
+            bool dry = a.Has("--dry-run");
+            if (sub == "link")
+            {
+                if (a.Pos.Count < 3) { Console.Error.WriteLine("Usage: bpo workshop link <ws:<id> | title> <blueprint>#<pb>[,...]"); return 1; }
+                int bad = 0;
+                foreach (var g in ParseBpPicks(p, idx, a.Pos[2]).GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    if (g.Any(x => x.Value < 0)) { Console.Error.WriteLine("Give the PB number: <blueprint>#<pb>"); bad++; continue; }
+                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(x => x.Value).ToList(), "marked", dry);
+                    Console.WriteLine("  " + lc);
+                    if (!lc.Ok) bad++;
+                }
+                return bad == 0 ? 0 : 1;
+            }
+            if (sub == "unlink")
+            {
+                var targets = new List<KeyValuePair<string, List<int>>>();
+                if (a.Pos.Count > 2)
+                {
+                    foreach (var g in ParseBpPicks(p, idx, string.Join(",", a.Pos.Skip(2))).GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
+                        targets.Add(new KeyValuePair<string, List<int>>(g.Key, g.Any(x => x.Value < 0) ? null : g.Select(x => x.Value).ToList()));
+                }
+                else
+                    foreach (var e in idx.Entries.Where(e => WorkshopLinks.Of(e.Sidecar).Any(l => string.Equals(l.WorkshopId, src.Workshop.Id, StringComparison.OrdinalIgnoreCase))))
+                        targets.Add(new KeyValuePair<string, List<int>>(e.Path, null));
+                if (targets.Count == 0) { Console.WriteLine("No recorded links for " + src.Label + "."); return 0; }
+                foreach (var t in targets) Console.WriteLine("  " + (idx.Find(t.Key) != null ? idx.Find(t.Key).RelPath : t.Key) + (t.Value != null ? " " + string.Join(", ", t.Value.Select(x => "#" + x)) : " (all links)"));
+                if (!dry && !a.Has("--yes"))
+                {
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to remove the links (sidecar only)."); return 2; }
+                    Console.Write("Remove these links? [y/N] ");
+                    var ans = Console.ReadLine();
+                    if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
+                }
+                int bad = 0;
+                foreach (var t in targets) { var lc = WorkshopLinks.Unlink(t.Key, src.Workshop.Id, t.Value, dry); Console.WriteLine("  " + lc); if (!lc.Ok) bad++; }
+                return bad == 0 ? 0 : 1;
+            }
+            // update-linked
+            {
+                var links = WorkshopLinks.Linked(idx.Entries, src.Workshop.Id, ScriptMatch.ExactHash(src.Text));
+                if (links.Count == 0) { Console.WriteLine("No recorded links for " + src.Label + "."); return 0; }
+                foreach (var l in links)
+                    Console.WriteLine("  " + Trunc(l.E.RelPath ?? l.E.Name, 42).PadRight(44) + ("#" + (l.Pb >= 0 ? l.Pb : l.Link.Pb)).PadRight(6) + l.StateText);
+                var todo = links.Where(l => l.State == WsLinkState.ScriptUpdated || (a.Has("--include-changed") && l.State == WsLinkState.CodeChanged)).ToList();
+                Console.WriteLine(links.Count + " linked PB(s): " + todo.Count + " to update, " + links.Count(l => l.State == WsLinkState.Current) + " up to date, " +
+                    links.Count(l => l.State == WsLinkState.CodeChanged) + " code changed" + (a.Has("--include-changed") ? " (included)" : " (left alone; --include-changed)") + ", " + links.Count(l => l.State == WsLinkState.PbMissing) + " PB missing");
+                if (todo.Count == 0) return 0;
+                if (!dry && !a.Has("--yes"))
+                {
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to write (snapshot first)."); return 2; }
+                    Console.Write("Continue? [y/N] ");
+                    var ans = Console.ReadLine();
+                    if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
+                }
+                var fam = FamilyLookup(idx);
+                int bad = 0, n = 0;
+                foreach (var g in todo.GroupBy(l => l.E.Path, StringComparer.OrdinalIgnoreCase))
+                {
+                    var r = WorkshopUpdate.Update(p.History, g.Key, src, g.Select(l => l.Pb).ToList(), fam(g.Key), dry, g.First().E.RelPath);
+                    Console.WriteLine("  " + r);
+                    n++; if (!r.Ok) bad++;
+                }
+                Console.WriteLine((n - bad) + " of " + n + " blueprint(s) ok");
+                return bad == 0 ? 0 : 1;
+            }
         }
 
         internal static ScriptSource ResolveScript(Pusher p, string arg, string scriptFile, out WorkshopScan scan)
@@ -98,10 +227,16 @@ Workshop scripts, project finder, find grids (v6):
                 if (m.OtherTags.Count > 0) state.Add("tag " + string.Join(",", m.OtherTags));
                 if (m.Stamp != null) state.Add("stamp " + m.Stamp);
                 if (m.Current) state.Add("current");
+                if (m.Linked != null) state.Add(m.Linked.StateText);
+                if (m.OtherLinks.Count > 0) state.Add("linked to " + string.Join(", ", m.OtherLinks));
                 Console.WriteLine((GridFinder.DefaultTick(m, src.IsWorkshop) ? "[x]   " : "[ ]   ") + Trunc(m.E.RelPath ?? m.E.Name, 42).PadRight(44) + Trunc("#" + m.Pb + " " + m.PbName + (m.Projection != null ? " (projected)" : ""), 32).PadRight(34) + Trunc(m.Match.Text, 44).PadRight(46) + string.Join(", ", state));
             }
             Console.WriteLine(res.Summary);
-            if (!a.Has("--update")) return 0;
+            if (a.Has("--mark"))
+            {
+                if (!src.IsWorkshop) { Console.Error.WriteLine("--mark is for workshop scripts (local projects use their PB tag)."); return 1; }
+            }
+            else if (!a.Has("--update")) return 0;
 
             // ---- picks
             List<GridMatch> picks;
@@ -120,7 +255,7 @@ Workshop scripts, project finder, find grids (v6):
                 }
             }
             else if (a.Has("--all")) picks = res.Matches.Where(m => GridFinder.DefaultTick(m, src.IsWorkshop) || (a.Has("--include-possible") && m.OtherTags.Count == 0 && !(src.IsWorkshop && m.Current))).ToList();
-            else { Console.Error.WriteLine("--update needs --all or --pick <blueprint>#<pb>,..."); return 1; }
+            else { Console.Error.WriteLine("--update / --mark needs --all or --pick <blueprint>#<pb>,..."); return 1; }
             if (picks.Count == 0) { Console.WriteLine("Nothing to update."); return 0; }
             var conflicts = picks.Where(m => m.OtherTags.Count > 0).ToList();
             if (conflicts.Count > 0 && !a.Has("--replace-tags"))
@@ -130,13 +265,26 @@ Workshop scripts, project finder, find grids (v6):
                 return 2;
             }
             var groups = picks.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
-            Console.WriteLine((a.Has("--dry-run") ? "Would update " : "Update ") + picks.Count + " PB(s) in " + groups.Count + " blueprint(s) with " + src.Label + " (one snapshot per blueprint)");
-            if (!a.Has("--yes") && !a.Has("--dry-run"))
+            if (a.Has("--mark")) Console.WriteLine((a.Has("--dry-run") ? "Would record " : "Record ") + picks.Count + " link(s) to " + src.Label + " in " + groups.Count + " blueprint sidecar(s) (sidecar only)");
+            else Console.WriteLine((a.Has("--dry-run") ? "Would update " : "Update ") + picks.Count + " PB(s) in " + groups.Count + " blueprint(s) with " + src.Label + " (one snapshot per blueprint)");
+            if (!a.Has("--yes") && !a.Has("--dry-run") && !a.Has("--mark"))
             {
                 if (!Interactive()) { Console.Error.WriteLine("Add --yes to write (snapshot first)."); return 2; }
                 Console.Write("Continue? [y/N] ");
                 var ans = Console.ReadLine();
                 if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
+            }
+            if (a.Has("--mark"))
+            {
+                int bad = 0;
+                foreach (var g in groups)
+                {
+                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(m => m.Pb).Distinct().ToList(), "marked", a.Has("--dry-run"));
+                    Console.WriteLine("  " + lc);
+                    if (!lc.Ok) bad++;
+                }
+                Console.WriteLine((groups.Count - bad) + " of " + groups.Count + " blueprint(s) ok (sidecar only)");
+                return bad == 0 ? 0 : 1;
             }
             var results = new List<GridUpdateResult>();
             var fam = FamilyLookup(idx);

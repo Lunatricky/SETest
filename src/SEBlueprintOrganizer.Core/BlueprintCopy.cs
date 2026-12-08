@@ -304,6 +304,8 @@ namespace SEBlueprintOrganizer.Core
                 var family = srcSc != null && !string.IsNullOrWhiteSpace(srcSc.Family) ? srcSc.Family : FamilyName.Guess(srcName);
                 var sc = Sidecar.New(destName, family, scripts, srcName);
                 if (srcSc != null) foreach (var t in srcSc.Tags) sc.AddTag(t);
+                // v7: workshop links follow the copy (same PBs, same EntityIds)
+                if (srcSc != null && srcSc.WorkshopLinks != null && srcSc.WorkshopLinks.Count > 0) sc.WorkshopLinks = Sidecar.Parse(srcSc.ToJson()).WorkshopLinks;
                 var scPath = Sidecar.PathIn(dest);
                 if (File.Exists(scPath)) File.Delete(scPath); // the source's sidecar came along with the folder copy
                 sc.Save(dest, null);

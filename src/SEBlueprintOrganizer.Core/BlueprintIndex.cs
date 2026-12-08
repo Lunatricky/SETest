@@ -31,6 +31,10 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>ScriptMatch sketch of the program (Sig.Encode) for "Find grids using this script".</summary>
         [DataMember(Order = 7, EmitDefaultValue = false)] public string ProgSig;
         [DataMember(Order = 8, EmitDefaultValue = false)] public int ProgChars;
+        /// <summary>v7: the PB's EntityId ("" when it has none), to find a linked PB again.</summary>
+        [DataMember(Order = 9, EmitDefaultValue = false)] public string EntityId;
+        /// <summary>v7: block position in its grid, Min x,y,z.</summary>
+        [DataMember(Order = 10, EmitDefaultValue = false)] public string Pos;
         ScriptMatch.Sig _sig;
         /// <summary>The decoded sketch (null when the PB has no program or the entry predates ScriptMatch).</summary>
         public ScriptMatch.Sig Sig { get { if (_sig == null && ProgSig != null) _sig = ScriptMatch.Sig.Decode(ProgHash, ProgSig); return _sig; } }
@@ -504,7 +508,7 @@ namespace SEBlueprintOrganizer.Core
         internal class BlockFields
         {
             public string Subtype, Min, Orientation, Color, Skin;
-            public string Name, Program;
+            public string Name, Program, EntityId;
             public int Number;
         }
 
@@ -534,6 +538,7 @@ namespace SEBlueprintOrganizer.Core
                             if (sub.LocalName == "CustomName") { f.Name = sub.ReadElementContentAsString(); continue; }
                             if (sub.LocalName == "Program") { f.Program = sub.ReadElementContentAsString(); continue; }
                             if (sub.LocalName == "NumberInGrid") { int.TryParse(sub.ReadElementContentAsString(), out f.Number); continue; }
+                            if (sub.LocalName == "EntityId") { f.EntityId = sub.ReadElementContentAsString().Trim(); continue; }
                         }
                         sub.Skip(); continue;
                     }
@@ -545,7 +550,7 @@ namespace SEBlueprintOrganizer.Core
 
         internal static BpPb MakePb(BlockFields f)
         {
-            var pb = new BpPb { Name = string.IsNullOrEmpty(f.Name) ? "Programmable Block" + (f.Number > 1 ? " " + f.Number : "") : f.Name };
+            var pb = new BpPb { Name = string.IsNullOrEmpty(f.Name) ? "Programmable Block" + (f.Number > 1 ? " " + f.Number : "") : f.Name, EntityId = string.IsNullOrEmpty(f.EntityId) ? null : f.EntityId, Pos = f.Min };
             var prog = f.Program;
             if (!string.IsNullOrEmpty(prog))
             {

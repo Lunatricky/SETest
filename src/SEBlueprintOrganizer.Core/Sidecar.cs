@@ -10,6 +10,36 @@ using System.Text.RegularExpressions;
 
 namespace SEBlueprintOrganizer.Core
 {
+    /// <summary>
+    /// v7: a programmable block that the user confirmed runs a Steam Workshop script. The app's own index for workshop scripts: no visible
+    /// tag in the PB name, no Custom Data change. The PB is found again by EntityId, else by name + position (+ projection).
+    /// </summary>
+    [DataContract]
+    public class WorkshopLink
+    {
+        [DataMember(Name = "workshopId", Order = 1)] public string WorkshopId;
+        [DataMember(Name = "title", Order = 2, EmitDefaultValue = false)] public string Title;
+        /// <summary>ScriptMatch.ExactHash of the program in the PB when it was linked or last written by the app (stamp line and whitespace ignored).</summary>
+        [DataMember(Name = "hash", Order = 3, EmitDefaultValue = false)] public string Hash;
+        /// <summary>ISO 8601 UTC.</summary>
+        [DataMember(Name = "linkedAt", Order = 4, EmitDefaultValue = false)] public string LinkedAt;
+        /// <summary>"updated" (the app wrote Script.cs into the PB) or "marked" (link only).</summary>
+        [DataMember(Name = "how", Order = 5, EmitDefaultValue = false)] public string How;
+
+        // ---- which PB
+        [DataMember(Name = "entityId", Order = 6, EmitDefaultValue = false)] public string EntityId;
+        /// <summary>PB name as shown (custom name, or the default "Programmable Block").</summary>
+        [DataMember(Name = "name", Order = 7, EmitDefaultValue = false)] public string Name;
+        /// <summary>Block position in its grid: Min x,y,z.</summary>
+        [DataMember(Name = "pos", Order = 8, EmitDefaultValue = false)] public string Pos;
+        /// <summary>Set for a PB inside a projection: 'Projector "X" &gt; grid Y'.</summary>
+        [DataMember(Name = "projection", Order = 9, EmitDefaultValue = false)] public string Projection;
+        /// <summary>#N of the PB when it was linked (document order, projections included); a hint used last.</summary>
+        [DataMember(Name = "pb", Order = 10)] public int Pb;
+
+        public string PbText { get { return "#" + Pb + " " + (Name ?? ""); } }
+    }
+
     /// <summary>What was last pushed into a blueprint for one script code.</summary>
     [DataContract]
     public class LastPush
@@ -55,6 +85,8 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Blueprint this one was copied from: folder path relative to local with '/' (older sidecars: just the folder name), or null.</summary>
         [DataMember(Name = "source", Order = 8)] public string Source;
         [DataMember(Name = "lastPushed", Order = 9)] public Dictionary<string, LastPush> LastPushed;
+        /// <summary>v7: workshop scripts confirmed for PBs of this blueprint (one link per PB).</summary>
+        [DataMember(Name = "workshopLinks", Order = 10, EmitDefaultValue = false)] public List<WorkshopLink> WorkshopLinks;
 
         public Sidecar() { Fix(); }
 

@@ -29,6 +29,16 @@ namespace SEBlueprintOrganizer.Core
         public string CustomName { get { var c = Child("CustomName"); return c == null ? null : c.InnerText; } }
         public int NumberInGrid { get { int n; var c = Child("NumberInGrid"); return c != null && int.TryParse(c.InnerText, out n) ? n : 0; } }
         public string EntityId { get { var c = Child("EntityId"); return c == null ? "" : c.InnerText; } }
+        /// <summary>Block position in its grid: Min x,y,z ("" when the block has no Min, i.e. 0,0,0).</summary>
+        public string Position
+        {
+            get
+            {
+                var m = Child("Min");
+                if (m == null) return "";
+                return m.GetAttribute("x") + "," + m.GetAttribute("y") + "," + m.GetAttribute("z");
+            }
+        }
         /// <summary>The game's default name when CustomName is absent.</summary>
         public string DefaultName { get { return "Programmable Block" + (NumberInGrid > 1 ? " " + NumberInGrid : ""); } }
         public bool HasCustomName { get { return !string.IsNullOrEmpty(CustomName); } }

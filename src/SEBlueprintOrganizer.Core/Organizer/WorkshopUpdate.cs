@@ -36,13 +36,27 @@ namespace SEBlueprintOrganizer.Core
                 if (chk.Pbs.Count != pbCount) throw new InvalidDataException("check failed: " + chk.Pbs.Count + " PBs after the update, " + pbCount + " before");
                 foreach (var i in idx)
                     if (chk.Pbs[i].Program != text) throw new InvalidDataException("check failed: the script read back from PB #" + i + " '" + chk.Pbs[i].DisplayName + "' differs from Script.cs");
-            }, dryRun, null, family);
+            }, dryRun, d =>
+            {
+                // v7: record the link in the sidecar (after the bp.sbc write and its snapshot; a sidecar failure restores the snapshot)
+                var lc = WorkshopLinks.Link(d, src.Workshop.Id, src.Title, idx, "updated");
+                if (lc.Status == "Failed") throw new IOException("the workshop link could not be recorded: " + lc.Message);
+            }, family);
             r.Snapshot = w.Snapshot; r.Restored = w.Restored;
             switch (w.Status)
             {
                 case "Written": r.Status = cu.Status = "Updated"; break;
                 case "Preview": r.Status = cu.Status = "Preview"; break;
-                case "Unchanged": r.Status = cu.Status = "Updated"; w.Message = "already up to date"; break;
+                case "Unchanged":
+                    r.Status = cu.Status = "Updated"; w.Message = "already up to date";
+                    // nothing written to bp.sbc (no snapshot): still record the link in the sidecar
+                    if (!dryRun)
+                    {
+                        var lc = WorkshopLinks.Link(dir, src.Workshop.Id, src.Title, idx, "updated");
+                        if (lc.Status == "Linked") w.Message += "; " + lc.Message;
+                        else if (lc.Status == "Failed") { r.Status = cu.Status = "Failed"; w.Message += "; link not recorded: " + lc.Message; }
+                    }
+                    break;
                 default: r.Status = cu.Status = "Failed"; break;
             }
             r.Message = cu.Message = w.Message;

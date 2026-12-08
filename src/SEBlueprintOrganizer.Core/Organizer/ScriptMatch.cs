@@ -21,7 +21,7 @@ namespace SEBlueprintOrganizer.Core
     public static class ScriptMatch
     {
         /// <summary>Bump when the fingerprint changes; index entries with programs and an older version are re-read.</summary>
-        public const int Version = 2;
+        public const int Version = 3;   // 3: PB EntityId + position cached (v7 workshop links)
         public const int K = 64;
         const int ShingleLen = 5;
         /// <summary>Score at or above which a match is "likely" (ticked by default).</summary>
