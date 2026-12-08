@@ -232,6 +232,14 @@ $r = Run @('thumb', 'Synthetic/Carrier')
 Check "thumb reports a missing thumb.png (exit 2)" ($r.Code -eq 2) $r.Out
 $r = Run @('lib', '--no-thumb')
 Check "lib --no-thumb lists Synthetic/Carrier" ($r.Out -match 'Synthetic/Carrier') $r.Out
+$wj = "$local\Ships\Bushy v2test\thumb-workshop.jpg"
+$r = Run @('thumb', 'Ships/Bushy v2test', '--workshop-jpg')
+$jb = if (Test-Path $wj) { [IO.File]::ReadAllBytes($wj) } else { @() }
+Check "thumb --workshop-jpg writes a JPG under 2 MB" ($r.Code -eq 0 -and $jb.Length -gt 3 -and $jb[0] -eq 0xFF -and $jb[1] -eq 0xD8 -and $jb.Length -lt 2MB -and $r.Out -match 'quality 90') $r.Out
+Check "thumb --workshop-jpg leaves thumb.png as it is" ((Hash "$local\Ships\Bushy v2test\thumb.png") -eq (Hash $png))
+$r = Run @('thumb', 'Synthetic/Carrier', '--workshop-jpg')
+Check "workshop jpg without thumb.png: exit 2" ($r.Code -eq 2 -and $r.Out -match 'no thumb.png') $r.Out
+
 
 # ---------------- v2: legacy _setest-backup (read only) and import ----------------
 $lb = "$sb\Blueprints\_setest-backup"

@@ -49,6 +49,7 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("Compare", CompareTests),
                 new KeyValuePair<string, Action>("Thumbs", ThumbTests),
                 new KeyValuePair<string, Action>("LegacyBackups", LegacyTests),
+                new KeyValuePair<string, Action>("WorkshopThumb", WorkshopThumbTests),
             };
             foreach (var t in tests)
             {
@@ -483,6 +484,45 @@ namespace SEBlueprintOrganizer.Core.Tests
             e.ResetThumb();
             Check("HasThumb after reset", e.HasThumb);
             Check("snapshot thumb readable", h.ReadBytes(h.Snapshot(dir, "x", "Pic"), Thumbs.FileName).Length == 308);
+        }
+
+        static void WorkshopThumbTests()
+        {
+            var root = Path.Combine(Tmp, "wthumb");
+            var dir = WriteBp(Path.Combine(root, "Blueprints", "local", "Pic"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            // a noisy 1600x900 PNG (noise does not compress, so the size limit matters)
+            var rnd = new Random(7);
+            using (var bmp = new System.Drawing.Bitmap(1600, 900))
+            {
+                var data = new byte[1600 * 900 * 3];
+                rnd.NextBytes(data);
+                var bd = bmp.LockBits(new System.Drawing.Rectangle(0, 0, 1600, 900), System.Drawing.Imaging.ImageLockMode.WriteOnly, System.Drawing.Imaging.PixelFormat.Format24bppRgb);
+                for (int y = 0; y < 900; y++) System.Runtime.InteropServices.Marshal.Copy(data, y * 1600 * 3, bd.Scan0 + y * bd.Stride, 1600 * 3);
+                bmp.UnlockBits(bd);
+                bmp.Save(Thumbs.PathIn(dir), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var pngBefore = File.ReadAllBytes(Thumbs.PathIn(dir));
+            var r = WorkshopThumb.Export(dir);
+            Check("workshop jpg written next to the blueprint", r.Written && File.Exists(Path.Combine(dir, "thumb-workshop.jpg")), r.Message);
+            Check("under 2 MB", r.Bytes > 0 && r.Bytes < WorkshopThumb.Limit, r.Bytes.ToString());
+            var jpg = File.ReadAllBytes(r.Output);
+            Check("output is a JPEG", jpg.Length > 3 && jpg[0] == 0xFF && jpg[1] == 0xD8 && jpg[2] == 0xFF);
+            var r3 = WorkshopThumb.Export(dir, null, Path.Combine(root, "small-limit2.jpg"), 300 * 1024);
+            Check("limit 300 KB: scaled down to fit", r3.Written && r3.Bytes < 300 * 1024 && r3.Width < 1600 && r3.Height < 900 && Math.Abs(r3.Width / (double)r3.Height - 1600 / 900.0) < 0.01, r3.Message);
+            Check("thumb.png unchanged", File.ReadAllBytes(Thumbs.PathIn(dir)).SequenceEqual(pngBefore));
+            // a small smooth picture stays at full size and quality 90
+            var dir2 = WriteBp(Path.Combine(root, "Blueprints", "local", "Small"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            using (var bmp = new System.Drawing.Bitmap(640, 360))
+            {
+                using (var g = System.Drawing.Graphics.FromImage(bmp)) g.Clear(System.Drawing.Color.DarkSlateBlue);
+                bmp.Save(Thumbs.PathIn(dir2), System.Drawing.Imaging.ImageFormat.Png);
+            }
+            var r2 = WorkshopThumb.Export(dir2, null, Path.Combine(root, "small.jpg"));
+            Check("small picture: full size, quality 90", r2.Written && r2.Width == 640 && r2.Height == 360 && r2.Quality == 90, r2.Message);
+            var bad = WorkshopThumb.Export(dir2, null, Thumbs.PathIn(dir2));
+            Check("refuses to overwrite thumb.png", !bad.Written && File.ReadAllBytes(Thumbs.PathIn(dir2)).Length > 0);
+            var none = WorkshopThumb.Export(WriteBp(Path.Combine(root, "Blueprints", "local", "NoPic"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0))));
+            Check("no thumb.png: not written, says so", !none.Written && none.Message.Contains("no thumb.png"), none.Message);
         }
 
         static string TreeHash(string dir)

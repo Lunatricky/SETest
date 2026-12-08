@@ -101,6 +101,26 @@ namespace SEBlueprintOrganizer
             }
         }
 
+        /// <summary>Workshop preview JPG (under 2 MB) from thumb.png; asks where to save it (default thumb-workshop.jpg in the blueprint folder).</summary>
+        internal void ExportWorkshopJpg(BpEntry e)
+        {
+            if (e == null) return;
+            if (!Thumbs.Has(e.Path)) { MessageBox.Show(this, e.Name + " has no thumb.png. Set a thumbnail first.", AppTitle); return; }
+            string outFile;
+            using (var d = new SaveFileDialog { Title = "Workshop JPG for " + e.Name, Filter = "JPEG (*.jpg)|*.jpg", FileName = WorkshopThumb.DefaultFileName, InitialDirectory = e.Path, OverwritePrompt = true })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                outFile = d.FileName;
+            }
+            Bg("Making the Workshop JPG of " + e.Name, () => WorkshopThumb.Export(e.Path, null, outFile), r =>
+            {
+                SetStatus(r.Message);
+                if (!r.Written) MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                else if (MessageBox.Show(this, r.Message + "\n\nOpen the folder?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                    try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + r.Output + "\""); } catch { }
+            });
+        }
+
         // ---------- Assign script / projections / compare / legacy ----------
 
         internal void AssignScript(BpEntry e)

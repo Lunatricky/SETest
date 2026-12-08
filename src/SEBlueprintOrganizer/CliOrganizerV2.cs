@@ -113,9 +113,15 @@ namespace SEBlueprintOrganizer
 
         static int ThumbCmd(Pusher p, Args a)
         {
-            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo thumb <blueprint> [--set picture.png]"); return 1; }
+            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo thumb <blueprint> [--set picture.png] [--workshop-jpg [--out file.jpg]]"); return 1; }
             var idx = LibIndex(p, a);
             var dir = FindBp(p, idx, a.Pos[0]);
+            if (a.Has("--workshop-jpg"))
+            {
+                var w = WorkshopThumb.Export(dir, null, a.Get("--out"));
+                Console.WriteLine(w.Message);
+                return w.Written ? 0 : 2;
+            }
             if (a.Get("--set") == null)
             {
                 var t = Thumbs.PathIn(dir);

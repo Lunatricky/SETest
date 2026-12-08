@@ -53,6 +53,7 @@ namespace SEBlueprintOrganizer
             act("Compare with…", false, () => OpenCompare(_detailEntry));
             act("Projections…", false, () => OpenProjections(_detailEntry));
             act("Set thumbnail…", false, () => SetThumbnail(_detailEntry));
+            act("Export Workshop JPG…", false, () => ExportWorkshopJpg(_detailEntry));
             act("Snapshot now", false, () => SnapshotNow(_detailEntry));
             act("Move to folder…", false, () => MoveBlueprint(_detailEntry));
             act("Open folder in Explorer", false, () => OpenFolder(_detailEntry.Path));
@@ -509,6 +510,19 @@ namespace SEBlueprintOrganizer
                        "strip test-only Custom Data, set the thumbnail and description, and copy it to a ready folder. Nothing is uploaded from here; publishing stays in the game." });
             foreach (var step in new[] { "1. Choose the canonical version", "2. Confirm scripts are current and tested", "3. Clean test Custom Data (snapshot first)", "4. Thumbnail and description", "5. Copy to a ready folder" })
                 flow.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = step, Margin = new Padding(0, 2, 0, 2) });
+            flow.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(760, 0), ForeColor = Theme.Txt, Margin = new Padding(0, 14, 0, 6),
+                Text = "Available now: step 4, the thumbnail. thumb.png stays PNG in the blueprint folder. For the Workshop, Export Workshop JPG makes a JPG under 2 MB " +
+                       "(the Steam preview limit) at the highest resolution that fits: quality starts at 90 and steps down to 60, then the picture is scaled down. " +
+                       "It is on the details page and in the library row menu, or bpo thumb <blueprint> --workshop-jpg." });
+            var wjpg = Theme.Button("Export Workshop JPG for the selected library blueprint…");
+            wjpg.AutoSize = true;
+            wjpg.Click += (o, e) =>
+            {
+                var sel = _grid != null && _grid.CurrentRow != null ? RowEntry(_grid, _grid.CurrentRow.Index) : null;
+                if (sel == null) { MessageBox.Show(this, "Select a blueprint in the Library first, or use Export Workshop JPG… on its details page.", AppTitle); return; }
+                ExportWorkshopJpg(sel);
+            };
+            flow.Controls.Add(wjpg);
             _workPanel.Controls.Add(flow);
         }
     }

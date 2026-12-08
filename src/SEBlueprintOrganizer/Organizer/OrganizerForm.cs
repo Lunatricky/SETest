@@ -785,6 +785,7 @@ namespace SEBlueprintOrganizer
             m.Items.Add(Item("Assign script to PBs…", () => { var e = pick(); if (e != null) AssignScript(e); }));
             m.Items.Add(Item("Compare with…", () => { var e = pick(); if (e != null) OpenCompare(e); }));
             m.Items.Add(Item("Projections…", () => { var e = pick(); if (e != null) OpenProjections(e); }));
+            m.Items.Add(Item("Export Workshop JPG…", () => { var e = pick(); if (e != null) ExportWorkshopJpg(e); }));
             m.Items.Add(new ToolStripSeparator());
             m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
             m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));

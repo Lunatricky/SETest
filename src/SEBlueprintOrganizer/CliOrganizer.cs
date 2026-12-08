@@ -38,6 +38,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   bpo compare <a> <b>           block-by-block comparison (structure + paint), grids, block counts, PB scripts
   bpo compare <blueprint> --snapshot <id>   compare a snapshot (A) with the blueprint as it is now (B)
   bpo thumb <blueprint> [--set picture.png]   show or replace thumb.png (snapshot first)
+  bpo thumb <blueprint> --workshop-jpg [--out file.jpg]
+                                   Workshop preview: JPG under 2 MB from thumb.png (quality from 90 down, then smaller)
   bpo lib --no-thumb            blueprints without a thumb.png
   bpo legacy                    what the legacy window left in _setest-backup (read only)
   bpo legacy import [--yes]     import those backups into .history under their original names and dates
@@ -45,7 +47,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
 <blueprint> is a path relative to local (Ships/Nau), a full path, or a folder name that is unique.
 ";
 
-        static readonly string[] OrgValueFlags = { "--all-with", "--exclude", "--to", "--folder", "--pb", "--snapshot", "--projector", "--set" };
+        static readonly string[] OrgValueFlags = { "--all-with", "--exclude", "--to", "--folder", "--pb", "--snapshot", "--projector", "--set", "--out" };
 
         static int OrganizerCommand(string cmd, Pusher p, Args a, out bool handled)
         {
