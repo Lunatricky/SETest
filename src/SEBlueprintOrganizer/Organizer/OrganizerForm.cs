@@ -484,6 +484,7 @@ namespace SEBlueprintOrganizer
                 if (e.KeyCode == Keys.Space && _code != null) { ToggleRow(_grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex); e.Handled = true; }
             };
             _grid.ContextMenuStrip = BuildRowMenu(() => RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex));
+            GridSort.Enable(_grid, r => r.Tag is FamRow);
             _grid.CellMouseDown += (o, e) => { if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0) _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex]; };
 
             main.Controls.Add(_grid);
@@ -667,6 +668,7 @@ namespace SEBlueprintOrganizer
                 }
             }
             _grid.Rows.AddRange(rows.ToArray());
+            GridSort.Apply(_grid);
             _grid.ResumeLayout();
             if (first >= 0 && first < _grid.Rows.Count) try { _grid.FirstDisplayedScrollingRowIndex = first; } catch { }
             UpdateTickCount();

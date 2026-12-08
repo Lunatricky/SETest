@@ -235,6 +235,7 @@ namespace SEBlueprintOrganizer
                 if (other || already) _g.Rows[i].ReadOnly = true;
             }
             if (_rows.Count == 0) _g.Rows.Add(false, "", "(no programmable blocks)", "", "", "");
+            GridSort.Apply(_g);
             Sync();
         }
 
@@ -324,6 +325,7 @@ namespace SEBlueprintOrganizer
                     if (!r.HasProjection) _g.Rows[i].ReadOnly = true;
                 }
                 if (rows.Count == 0) _g.Rows.Add(false, "", "(no projectors)", "", "", "", "", "");
+                GridSort.Apply(_g);
                 Sync();
             });
         }
@@ -474,6 +476,7 @@ namespace SEBlueprintOrganizer
                     var i = _g.Rows.Add(d.Label + (d.Projected ? "  [projection]" : "") + (d.OnlyInA ? "  (only in A)" : d.OnlyInB ? "  (only in B)" : ""), d.BlocksA.ToString("N0"), d.BlocksB.ToString("N0"), d.Added, d.Removed, d.Replaced, d.Reoriented, d.Repainted);
                     _g.Rows[i].Tag = d;
                 }
+                GridSort.Apply(_g);
                 _report.Text = string.Join("\r\n", r.Lines(40));
                 F.SetStatus("Compare: " + r.Summary);
             });
@@ -544,6 +547,7 @@ namespace SEBlueprintOrganizer
                 foreach (var i in res)
                     _g.Rows.Add(i.WhenUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm"), i.Kind, i.Blueprint, i.Family, OrganizerForm.FmtSize(i.Bytes), i.Status + (i.SnapshotId != null ? " -> " + i.SnapshotId : ""));
                 if (res.Count == 0) _g.Rows.Add("", "", "(nothing to import" + (Directory.Exists(root) ? "" : ": " + root + " does not exist") + ")", "", "", "");
+                GridSort.Apply(_g);
                 int n = res.Count(i => i.Status == "import"), done = res.Count(i => i.Status == "imported");
                 _sum.Text = res.Count + " blueprint backup(s), " + t.Item2 + " sidecar copies (kept for Restore sidecar)  ·  " + (dry ? n + " would be imported, " + (res.Count - n) + " skipped" : done + " imported");
                 _import.Enabled = dry && n > 0;

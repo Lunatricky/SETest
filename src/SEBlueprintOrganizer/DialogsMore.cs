@@ -17,7 +17,12 @@ namespace SEBlueprintOrganizer
         {
             var byPath = filtered.ToDictionary(r => r.E.Path, r => r, StringComparer.OrdinalIgnoreCase);
             var all = _index.Entries;
-            var fams = Families.Build(filtered.Select(r => r.E));
+            // column sort: families in the order of their first member in the sorted list, members in the sorted order
+            var pos = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            for (int k = 0; k < filtered.Count; k++) pos[filtered[k].E.Path] = k;
+            Func<BpEntry, int> rank = m => { int k; return pos.TryGetValue(m.Path, out k) ? k : int.MaxValue; };
+            var fams = Families.Build(filtered.Select(r => r.E)).Select(f => { f.Members = f.Members.OrderBy(rank).ToList(); return f; })
+                .OrderBy(f => f.Members.Count == 0 ? int.MaxValue : f.Members.Min(rank)).ToList();
             var outRows = new List<Row>();
             foreach (var f in fams)
             {
@@ -271,6 +276,7 @@ namespace SEBlueprintOrganizer
             lab("lastPushed", 332);
             _pushes = new DataGridView { Left = 116, Top = 332, Width = 628, Height = 140 };
             Theme.StyleGrid(_pushes);
+            GridSort.Enable(_pushes);
             _pushes.ReadOnly = false;
             foreach (var c in new[] { "Code", "SHA", "Branch", "Dirty", "Pushed at" }) { var col = new DataGridViewTextBoxColumn { Name = c, HeaderText = c, ReadOnly = true }; _pushes.Columns.Add(col); }
             var tested = new DataGridViewComboBoxColumn { Name = "Tested", HeaderText = "Tested", FlatStyle = FlatStyle.Flat, DisplayStyle = DataGridViewComboBoxDisplayStyle.DropDownButton };
@@ -386,8 +392,9 @@ namespace SEBlueprintOrganizer
             _desc = new Label { Left = 12, Top = 64, Width = 900, Height = 24, ForeColor = Theme.Dim };
             top.Controls.Add(_desc);
 
-            _items = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable, Font = Theme.Ui };
+            _items = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Clickable, Font = Theme.Ui };
             _items.Columns.Add("", 28); _items.Columns.Add("Item", 330); _items.Columns.Add("Found / will do", 420); _items.Columns.Add("", 90); _items.Columns.Add("Script", 60);
+            ListSort.Enable(_items);
             var writesHead = new Label { Dock = DockStyle.Bottom, Height = 22, Text = "Will write if you apply  (only each script's own Custom Data sections; other keys left alone; never creates blocks)", ForeColor = Theme.Dim, Padding = new Padding(12, 4, 0, 0) };
             _writes = new TextBox { Dock = DockStyle.Bottom, Height = 150, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, BackColor = Theme.LogBg, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, Font = Theme.Mono };
             _summary = new Label { Dock = DockStyle.Bottom, Height = 44, ForeColor = Theme.Txt, Padding = new Padding(12, 6, 12, 0) };
@@ -536,6 +543,7 @@ namespace SEBlueprintOrganizer
             });
             _list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true, MultiSelect = true, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HideSelection = false };
             _list.Columns.Add("Blueprint", 380); _list.Columns.Add("Sidecar last seen", 160); _list.Columns.Add("bp.sbc changed", 150);
+            ListSort.Enable(_list);
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             var close = Theme.Button("Close"); close.DialogResult = DialogResult.Cancel;
             var restore = Theme.Button("Restore selected", true);

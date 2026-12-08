@@ -36,9 +36,10 @@ namespace SEBlueprintOrganizer
             _list = new ListView
             {
                 View = View.Details, FullRowSelect = true, MultiSelect = true, HideSelection = false, Dock = DockStyle.Fill,
-                BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+                BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HeaderStyle = ColumnHeaderStyle.Clickable,
             };
             _list.Columns.Add("Block", 250); _list.Columns.Add("Grid / location (projections: Projector \"X\" > grid Y)", 300); _list.Columns.Add("Script in it now (first line stamp)", 340);
+            ListSort.Enable(_list);
             foreach (var b in _blocks)
             {
                 var it = new ListViewItem(new[] { b.Name + (b.HasCustomName ? "" : "  (default name)"), b.Grid, b.ScriptSummary });
@@ -248,10 +249,22 @@ namespace SEBlueprintOrganizer
             {
                 if (_grid.Columns[e.ColumnIndex].Name == "Size" && e.Value is long) { e.Value = BlueprintIndex.FormatBytes((long)e.Value); e.FormattingApplied = true; }
             };
+            _grid.CellPainting += (s, e) =>
+            {
+                // sort arrow (the dark header style hides the built-in glyph)
+                if (e.RowIndex != -1 || e.ColumnIndex < 0 || _grid.Columns[e.ColumnIndex].Name != _sortCol) return;
+                e.Paint(e.ClipBounds, DataGridViewPaintParts.All);
+                int size = 5, x = e.CellBounds.Right - 14, y = e.CellBounds.Top + e.CellBounds.Height / 2;
+                var pts = _sortAsc
+                    ? new[] { new Point(x - size, y + size / 2), new Point(x + size, y + size / 2), new Point(x, y - size / 2 - 1) }
+                    : new[] { new Point(x - size, y - size / 2), new Point(x + size, y - size / 2), new Point(x, y + size / 2 + 1) };
+                using (var b = new SolidBrush(Theme.Acc)) e.Graphics.FillPolygon(b, pts);
+                e.Handled = true;
+            };
             _grid.ColumnHeaderMouseClick += (s, e) =>
             {
                 var n = _grid.Columns[e.ColumnIndex].Name;
-                if (n == _sortCol) _sortAsc = !_sortAsc; else { _sortCol = n; _sortAsc = (n == "Name" || n == "GridSize" || n == "Scripts"); }
+                if (n == _sortCol) _sortAsc = !_sortAsc; else { _sortCol = n; _sortAsc = true; }
                 Fill();
             };
             _grid.CellDoubleClick += (s, e) => { if (e.RowIndex >= 0 && Selected != null) { DialogResult = DialogResult.OK; Close(); } };

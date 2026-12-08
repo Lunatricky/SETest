@@ -296,6 +296,7 @@ namespace SEBlueprintOrganizer
 
             _grid = new DataGridView { Dock = DockStyle.Fill };
             Theme.StyleGrid(_grid);
+            GridSort.Enable(_grid);
             _grid.Columns.Add("bp", "Blueprint");
             _grid.Columns.Add("block", "Block");
             _grid.Columns.Add("grid", "Grid / location");
@@ -319,6 +320,7 @@ namespace SEBlueprintOrganizer
             // group view: one column per member, filled in RefreshGroup
             _ggrid = new DataGridView { Dock = DockStyle.Fill, Visible = false };
             Theme.StyleGrid(_ggrid);
+            GridSort.Enable(_ggrid);
             _ggrid.CellContentClick += (o, e) =>
             {
                 if (e.RowIndex < 0 || _ggrid.Columns[e.ColumnIndex].Name != "act" || !(_ggrid.Rows[e.RowIndex].Tag is string)) return;

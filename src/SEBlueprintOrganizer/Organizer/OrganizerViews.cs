@@ -114,6 +114,7 @@ namespace SEBlueprintOrganizer
             AddCol(_dPbs, "stamp", "Stamp", 110);
             AddCol(_dPbs, "state", "vs local build", 120);
             AddCol(_dPbs, "proj", "Where", 110);
+            GridSort.Enable(_dPbs);
             _dPbs.CellFormatting += (o, e) =>
             {
                 if (e.RowIndex < 0 || _dPbs.Columns[e.ColumnIndex].Name != "state") return;
@@ -175,6 +176,7 @@ namespace SEBlueprintOrganizer
                 _dPbs.Rows.Add(pb.Name, pb.Code ?? "", pb.Sha ?? "", state, pb.Projected ? "projection " + pb.Projection : "grid");
             }
             if (_dPbs.Rows.Count == 0) _dPbs.Rows.Add("(no programmable blocks)", "", "", "", "");
+            GridSort.Apply(_dPbs);
 
             var codes = e.Codes.Where(c => S.Find(c) != null).ToList();
             _dApplyCode.Items.Clear();
@@ -367,6 +369,7 @@ namespace SEBlueprintOrganizer
                 if (m == null) return;
                 ShowTab("lib"); ShowDetail(m.E);
             };
+            GridSort.Enable(_dupGrid, r => r.Tag is DupGroup);
             _dupPanel.Controls.Add(_dupGrid);
             _dupPanel.Controls.Add(head);
         }
@@ -394,6 +397,7 @@ namespace SEBlueprintOrganizer
                 }
             }
             if (Dups.Count == 0) _dupGrid.Rows.Add(false, "No duplicates found.", "", "", "", "", "");
+            GridSort.Apply(_dupGrid);
             UpdateDupButton();
         }
 
@@ -442,6 +446,7 @@ namespace SEBlueprintOrganizer
             AddCol(_histGrid, "cd", "Saved Custom Data", 120);
             _histGrid.CellFormatting += (o, e) => { if (e.RowIndex >= 0 && _histGrid.Columns[e.ColumnIndex].Name != "bp" && _histGrid.Columns[e.ColumnIndex].Name != "trigger") e.CellStyle.ForeColor = Theme.Dim; };
             _histGrid.CellDoubleClick += (o, e) => { if (e.RowIndex >= 0) RestoreSelected(false); };
+            GridSort.Enable(_histGrid);
             _histPanel.Controls.Add(_histGrid);
             _histPanel.Controls.Add(head);
         }
@@ -469,6 +474,7 @@ namespace SEBlueprintOrganizer
                         FmtSize(s.PackedBytes) + " / " + FmtSize(s.OriginalBytes), s.OwnedCustomData == null || s.OwnedCustomData.Count == 0 ? "" : s.OwnedCustomData.Count + " section(s)");
                     _histGrid.Rows[i].Tag = s;
                 }
+                GridSort.Apply(_histGrid);
                 SetStatus(shown.Count + " snapshot(s)");
             });
         }

@@ -17,6 +17,7 @@ namespace SEBlueprintOrganizer
             Theme.StyleGrid(g);
             g.Dock = DockStyle.Fill;
             g.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
+            GridSort.Enable(g);
             return g;
         }
 
