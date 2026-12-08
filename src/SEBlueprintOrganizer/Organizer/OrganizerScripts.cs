@@ -1,0 +1,374 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using SEBlueprintOrganizer.Core;
+
+namespace SEBlueprintOrganizer
+{
+    /// <summary>v6: workshop scripts group, All / Local / Workshop filter and search in the Scripts panel, Find grids using this script.</summary>
+    partial class OrganizerForm
+    {
+        WorkshopScan _ws;
+        bool _wsLoading;
+        /// <summary>Workshop id -> exact hash of its Script.cs (for the "N grids" count).</summary>
+        readonly Dictionary<string, string> _wsHash = new Dictionary<string, string>();
+        /// <summary>Exact program hash -> blueprints holding it (rebuilt with the sidebar).</summary>
+        Dictionary<string, int> _hashBps = new Dictionary<string, int>();
+        TextBox _scriptSearch;
+        RadioButton _showAll, _showLocal, _showWs;
+        Button _btnFindGrids;
+        string _scriptQuery = "";
+
+        string ScriptsShow { get { var v = (S.ScriptsShow ?? "all").ToLowerInvariant(); return v == "local" || v == "workshop" ? v : "all"; } }
+
+        /// <summary>The All / Local / Workshop toggle and the search box above the scripts list.</summary>
+        Control[] BuildScriptFilters()
+        {
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 28, WrapContents = false, BackColor = Theme.Side, Padding = new Padding(0, 2, 0, 0) };
+            _showAll = new RadioButton { Text = "All", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 4, 0), AccessibleName = "Show all scripts" };
+            _showLocal = new RadioButton { Text = "Local", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 4, 0), AccessibleName = "Show local projects" };
+            _showWs = new RadioButton { Text = "Workshop", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 3, 0, 0), AccessibleName = "Show workshop scripts" };
+            var cur = ScriptsShow;
+            (cur == "local" ? _showLocal : cur == "workshop" ? _showWs : _showAll).Checked = true;
+            EventHandler changed = (o, e) =>
+            {
+                var rb = (RadioButton)o;
+                if (!rb.Checked || _syncing) return;
+                S.ScriptsShow = rb == _showLocal ? "local" : rb == _showWs ? "workshop" : null;
+                try { S.Save(); } catch (Exception ex) { Log.Warn("Could not save settings.json: " + ex.Message); }
+                RebuildSidebar();
+            };
+            _showAll.CheckedChanged += changed; _showLocal.CheckedChanged += changed; _showWs.CheckedChanged += changed;
+            var tip = new ToolTip();
+            tip.SetToolTip(_showLocal, "Your script projects (MDK): tick to filter the library, update with recipe defaults and tests.");
+            tip.SetToolTip(_showWs, "Steam Workshop scripts you are subscribed to: no tag, recipe or tests; Find grids then update the script only.");
+            bar.Controls.AddRange(new Control[] { _showAll, _showLocal, _showWs });
+
+            var sp = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.Side, Padding = new Padding(0, 3, 0, 3) };
+            _scriptSearch = new TextBox { Dock = DockStyle.Fill, BackColor = Theme.Panel, ForeColor = Theme.Txt, BorderStyle = BorderStyle.FixedSingle, AccessibleName = "Search scripts" };
+            SetCue(_scriptSearch, "Search scripts (name, code, workshop id)");
+            var t = new Timer { Interval = 200 };
+            t.Tick += (o, e) => { t.Stop(); _scriptQuery = _scriptSearch.Text.Trim(); RebuildSidebar(); };
+            _scriptSearch.TextChanged += (o, e) => { t.Stop(); t.Start(); };
+            _scriptSearch.KeyDown += (o, e) => { if (e.KeyCode == Keys.Escape) { _scriptSearch.Text = ""; e.SuppressKeyPress = true; } };
+            sp.Controls.Add(_scriptSearch);
+            return new Control[] { bar, sp };
+        }
+
+        static bool ScriptHas(string s, string q) { return s != null && s.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0; }
+
+        /// <summary>Fills the scripts list: local projects (tick boxes) and workshop scripts, filtered by the toggle and the search box.</summary>
+        void FillScriptItems()
+        {
+            var show = ScriptsShow;
+            var q = _scriptQuery ?? "";
+            _hashBps = new Dictionary<string, int>();
+            foreach (var e in Entries)
+                foreach (var h in (e.Pbs ?? new List<BpPb>()).Where(p => p.ProgHash != null).Select(p => p.ProgHash).Distinct())
+                {
+                    int n; _hashBps.TryGetValue(h, out n); _hashBps[h] = n + 1;
+                }
+            if (show != "workshop")
+            {
+                var ps = S.Projects.OrderBy(x => x.Code).Where(p => q.Length == 0 || ScriptHas(p.Code, q) || ScriptHas(p.Name, q)).ToList();
+                if (show == "all") _scripts.Items.Add(new SideItem { Header = true, Title = "LOCAL PROJECTS  (" + ps.Count + (q.Length > 0 ? " of " + S.Projects.Count : "") + ")" });
+                foreach (var p in ps)
+                {
+                    var n = Entries.Count(e => e.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase));
+                    _scripts.Items.Add(new SideItem { Code = p.Code, Title = p.Code + "  " + p.Name, Sub = (HasRecipe(p.Code) ? "recipe.json" : "no recipe.json") + (LatestStamp(p.Code) != null ? " · build " + LatestStamp(p.Code).Substring(LatestStamp(p.Code).IndexOf(' ') + 1) : ""), Count = n });
+                }
+            }
+            if (show != "local")
+            {
+                var all = _ws == null ? new List<WorkshopScript>() : _ws.Scripts;
+                var list = all.Where(w => q.Length == 0 || ScriptHas(w.Title, q) || ScriptHas(w.Id, q)).ToList();
+                var head = _ws == null ? (_wsLoading ? "WORKSHOP  (looking…)" : "WORKSHOP") : "WORKSHOP  (" + list.Count + (q.Length > 0 ? " of " + all.Count : "") + ")";
+                _scripts.Items.Add(new SideItem { Header = true, Title = head });
+                foreach (var w in list)
+                {
+                    string h; int n = 0;
+                    if (_wsHash.TryGetValue(w.Id, out h) && h != null) _hashBps.TryGetValue(h, out n);
+                    _scripts.Items.Add(new SideItem { Ws = w, Title = w.Title, Sub = "workshop " + w.Id + (n > 0 ? " · " + n + " with this exact copy" : ""), Count = n });
+                }
+                if (_ws != null && all.Count == 0) _scripts.Items.Add(new SideItem { Header = true, Title = "  none found (" + (_ws.Note ?? "no Script.cs in the workshop folders") + ")" });
+            }
+        }
+
+        /// <summary>Scans the Steam workshop folders in the background (read-only), then refreshes the panel.</summary>
+        void LoadWorkshop()
+        {
+            if (_wsLoading) return;
+            _wsLoading = true;
+            Task.Run(() =>
+            {
+                WorkshopScan scan = null; var hashes = new Dictionary<string, string>();
+                try
+                {
+                    scan = Cli.ScanWorkshop(S);
+                    foreach (var w in scan.Scripts) { try { hashes[w.Id] = ScriptMatch.ExactHash(w.ReadText()); } catch { } }
+                    Log.Info("Workshop scripts: " + scan.Summary);
+                }
+                catch (Exception ex) { Log.Warn("Workshop scripts not read: " + ex.Message); scan = new WorkshopScan { Note = ex.Message }; }
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        _wsLoading = false;
+                        if (IsDisposed) return;
+                        _ws = scan;
+                        foreach (var kv in hashes) _wsHash[kv.Key] = kv.Value;
+                        RebuildSidebar();
+                    }));
+                }
+                catch { }
+            });
+        }
+
+        /// <summary>Right-click menu on a script (local or workshop).</summary>
+        void ScriptMenu(SideItem it, Point at)
+        {
+            var m = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkColors()), BackColor = Theme.Panel, ForeColor = Theme.Txt };
+            m.Items.Add(Item("Find grids using this script…", () => FindGrids(it)));
+            if (it.Code != null)
+            {
+                m.Items.Add(Item(_view.IsSelected(it.Code) ? "Untick (stop filtering)" : "Tick (list the grids that carry it)", () => ToggleScript(it.Code)));
+                var p = S.Find(it.Code);
+                if (p != null) m.Items.Add(Item("Open project folder", () => OpenFolder(p.Folder)));
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add(Item("Close project…", () => { HighlightScript(it.Code); CloseProject(); }));
+            }
+            else if (it.Ws != null)
+            {
+                m.Items.Add(Item("Open workshop folder", () => OpenFolder(it.Ws.Folder)));
+                m.Items.Add(Item("Open the Steam Workshop page", () => { try { System.Diagnostics.Process.Start("https://steamcommunity.com/sharedfiles/filedetails/?id=" + it.Ws.Id); } catch { } }));
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add(Item("Get titles from Steam (all workshop scripts)", FetchWorkshopTitles));
+                m.Items.Add(Item("Rescan workshop folders", () => { _ws = null; RebuildSidebar(); LoadWorkshop(); }));
+            }
+            m.Show(_scripts, at);
+        }
+
+        void FetchWorkshopTitles()
+        {
+            if (_ws == null || _ws.Scripts.Count == 0) return;
+            if (MessageBox.Show(this, "Ask the public Steam web API for the titles of " + _ws.Scripts.Count + " workshop scripts?\n\nOnly the workshop item ids are sent (no account, no key). The titles are saved in workshop-titles.json next to the app.",
+                "Get titles from Steam", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            var ids = _ws.Scripts.Select(w => w.Id).ToList();
+            Bg("Getting workshop titles from Steam", () => WorkshopScripts.FetchTitles(ids, Cli.TitlesPath), n =>
+            {
+                SetStatus("Steam titles: " + n + " of " + ids.Count);
+                _ws = null; LoadWorkshop();
+            });
+        }
+
+        SideItem HighlightedScript() { return _scripts == null ? null : _scripts.SelectedItem as SideItem; }
+
+        /// <summary>Find grids using this script: the cached PB fingerprints of every blueprint are compared with the script (local build or Script.cs).</summary>
+        void FindGrids(SideItem it)
+        {
+            if (it == null || (it.Code == null && it.Ws == null))
+            {
+                MessageBox.Show(this, "Click a script in the list on the right first.", "Find grids", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (Idx != null && Idx.IsRefreshing && Entries.Any(e => !e.SigsCurrent))
+                SetStatus("The library is still being read: blueprints not fingerprinted yet are left out (run Find grids again when it is done)");
+            Bg("Finding grids using " + it.Title, () =>
+            {
+                var src = it.Ws != null ? GridFinder.ForWorkshop(it.Ws) : GridFinder.ForProject(P, S.Find(it.Code));
+                var res = GridFinder.Find(Entries, src, S.Projects);
+                var x = src.Sig; // computed off the UI thread
+                return res;
+            }, res =>
+            {
+                SetStatus(res.Summary);
+                using (var d = new FindGridsDialog(this, res))
+                    if (d.ShowDialog(this) == DialogResult.OK) RunFindUpdate(res.Script, d.Picks, d.ReplaceTags);
+            });
+        }
+
+        void RunFindUpdate(ScriptSource src, List<GridMatch> picks, bool replaceTags)
+        {
+            var groups = picks.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            var n = 0;
+            Bg("Updating " + src.Title + " in " + groups.Count + " blueprint(s)", () =>
+            {
+                var results = new List<GridUpdateResult>();
+                foreach (var g in groups)
+                {
+                    var pbs = g.Select(m => m.Pb).Distinct().ToList();
+                    var e = g.First().E;
+                    GridUpdateResult r;
+                    try
+                    {
+                        if (src.IsWorkshop) r = WorkshopUpdate.Update(H, g.Key, src, pbs, e.Family, false, e.RelPath);
+                        else
+                            r = Up.Update(g.Key, new UpdateOptions
+                            {
+                                Codes = new List<string> { src.Code }, ReplaceOtherTags = replaceTags,
+                                TagPicks = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase) { { src.Code, pbs } },
+                            });
+                    }
+                    catch (Exception ex) { r = new GridUpdateResult { Dir = g.Key, Name = e.Name, RelPath = e.RelPath, Status = "Failed", Message = ex.Message }; }
+                    results.Add(r);
+                    Progress("Updated " + (++n) + " of " + groups.Count + ": " + r);
+                }
+                return results;
+            }, results =>
+            {
+                SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + results.Count + " blueprint(s) ok");
+                using (var rd = new ResultsDialog(results)) { rd.Text = "Find grids · " + src.Title + " · results"; rd.ShowDialog(this); }
+                RefreshIndex();
+            });
+        }
+    }
+
+    /// <summary>Find grids results: every PB that runs (a version of) the script, with the confidence; tick and update.</summary>
+    class FindGridsDialog : Form
+    {
+        readonly OrganizerForm F;
+        readonly FindResult R;
+        readonly DataGridView _g;
+        readonly CheckBox _possible;
+        readonly Button _ok;
+        readonly Label _count;
+        readonly HashSet<GridMatch> _ticked = new HashSet<GridMatch>();
+        public List<GridMatch> Picks = new List<GridMatch>();
+        public bool ReplaceTags;
+        bool Ws { get { return R.Script.IsWorkshop; } }
+
+        public FindGridsDialog(OrganizerForm f, FindResult r)
+        {
+            F = f; R = r;
+            Dlg.Sizable(this, 1240, 700);
+            Text = "Find grids · " + r.Script.Label;
+            foreach (var m in r.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m);
+            var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            top.Controls.Add(Dlg.Title("Grids using " + r.Script.Label));
+            top.Controls.Add(Dlg.Note(r.Script.SourcePath + "  ·  " + r.Script.Text.Length.ToString("N0") + " characters", Theme.Dim, 1180));
+            top.Controls.Add(Dlg.Note(Ws
+                ? "Workshop script: ticked PBs get Script.cs as their program. No tag, no Custom Data change, no recipe or tests. Each blueprint is snapshotted first, checked after the write and restored if the check fails."
+                : "Local project: ticked PBs get the " + r.Script.PbTag + " tag (name reset to the default block name + tag, like Assign script) and the current build, with the recipe's missing Custom Data defaults, in one pass. " +
+                  "Older versions and untagged copies are listed too. One snapshot per blueprint first; a failed check restores it.", Theme.Dim, 1180));
+            top.Controls.Add(Dlg.Note("Exact = same code (whitespace ignored). Build stamp = the PB's first line names this project. Likely / possible = similar code, names and texts (older versions, edited copies; possible ones are not ticked). " +
+                                      "Confidence comes from fingerprints cached in the library index.", Theme.Dim, 1180));
+            var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 2, 0, 4) };
+            _possible = new CheckBox { Text = "Show possible matches", AutoSize = true, ForeColor = Theme.Txt, Checked = true, Margin = new Padding(0, 6, 14, 0), AccessibleName = "Show possible matches" };
+            _possible.CheckedChanged += (o, e) => Fill();
+            var tLikely = Theme.Button("Tick the likely ones"); tLikely.Click += (o, e) => { _ticked.Clear(); foreach (var m in R.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m); Fill(); };
+            var tAll = Theme.Button("Tick all shown"); tAll.Click += (o, e) => { foreach (DataGridViewRow row in _g.Rows) { var m = row.Tag as GridMatch; if (m != null && !(Ws && m.Current)) _ticked.Add(m); } Fill(); };
+            var tNone = Theme.Button("Untick all"); tNone.Click += (o, e) => { _ticked.Clear(); Fill(); };
+            bar.Controls.AddRange(new Control[] { _possible, tLikely, tAll, tNone });
+            top.Controls.Add(bar);
+
+            _g = Dlg.Grid();
+            _g.AccessibleName = "Grids using the script";
+            _g.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "", Width = 34 });
+            OrganizerForm.AddCol(_g, "bp", "Blueprint", 270);
+            OrganizerForm.AddCol(_g, "pb", "Programmable block", 240);
+            OrganizerForm.AddCol(_g, "conf", "Confidence", 80, DataGridViewContentAlignment.MiddleRight);
+            OrganizerForm.AddCol(_g, "match", "Match", 300);
+            OrganizerForm.AddCol(_g, "state", "State", 170);
+            OrganizerForm.AddCol(_g, "where", "Where", 200, fill: true);
+            _g.CellMouseClick += (o, e) =>
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex != 0) return;
+                var m = _g.Rows[e.RowIndex].Tag as GridMatch;
+                if (m == null) return;
+                if (_ticked.Contains(m)) _ticked.Remove(m); else _ticked.Add(m);
+                _g.Rows[e.RowIndex].Cells["tick"].Value = _ticked.Contains(m);
+                Sync();
+            };
+            _g.KeyDown += (o, e) =>
+            {
+                if (e.KeyCode != Keys.Space) return;
+                foreach (DataGridViewRow row in _g.SelectedRows) { var m = row.Tag as GridMatch; if (m == null) continue; if (_ticked.Contains(m)) _ticked.Remove(m); else _ticked.Add(m); row.Cells["tick"].Value = _ticked.Contains(m); }
+                Sync(); e.Handled = true;
+            };
+            _g.CellDoubleClick += (o, e) => { if (e.RowIndex >= 0 && e.ColumnIndex > 0) { var m = _g.Rows[e.RowIndex].Tag as GridMatch; if (m != null) { DialogResult = DialogResult.Cancel; F.BeginInvoke((Action)(() => F.ShowDetail(m.E))); } } };
+            _g.CellFormatting += (o, e) =>
+            {
+                if (e.RowIndex < 0) return;
+                var m = _g.Rows[e.RowIndex].Tag as GridMatch;
+                if (m == null) return;
+                var col = _g.Columns[e.ColumnIndex].Name;
+                if (col == "conf" || col == "match")
+                    e.CellStyle.ForeColor = m.Match.Kind == ScriptMatch.Kind.Exact || m.Match.Kind == ScriptMatch.Kind.Stamp ? Theme.Ok : m.Match.IsLikely ? Theme.Acc : m.Match.Kind == ScriptMatch.Kind.None ? Theme.Dim : Theme.Warn;
+                if (col == "state" && m.OtherTags.Count > 0) e.CellStyle.ForeColor = Theme.Warn;
+            };
+
+            _count = Dlg.Note("", Theme.Txt, 600);
+            var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
+            _ok = Theme.Button("Update ticked", true);
+            _ok.Click += (o, e) => Confirm();
+            var close = Theme.Button("Close"); close.Click += (o, e) => DialogResult = DialogResult.Cancel;
+            bottom.Controls.Add(_ok); bottom.Controls.Add(close); bottom.Controls.Add(_count);
+            CancelButton = close;
+            Controls.Add(_g); Controls.Add(bottom); Controls.Add(top);
+            Fill();
+        }
+
+        string State(GridMatch m)
+        {
+            var s = new List<string>();
+            if (m.Current) s.Add(Ws ? "up to date" : "same code");
+            if (m.Tagged) s.Add("tagged " + R.Script.PbTag);
+            else if (!Ws && m.OtherTags.Count == 0) s.Add("untagged");
+            if (m.OtherTags.Count > 0) s.Add("tag of " + string.Join(", ", m.OtherTags));
+            if (m.Stamp != null) s.Add("stamp " + m.Stamp);
+            return string.Join(" · ", s);
+        }
+
+        void Fill()
+        {
+            _g.Rows.Clear();
+            foreach (var m in R.Matches)
+            {
+                if (!_possible.Checked && m.Match.Kind == ScriptMatch.Kind.Similar && !m.Match.IsLikely && !_ticked.Contains(m)) continue;
+                var conf = m.Match.Kind == ScriptMatch.Kind.None ? "-" : Math.Round(m.Match.Score * 100) + " %";
+                var i = _g.Rows.Add(_ticked.Contains(m), m.E.RelPath ?? m.E.Name, "#" + m.Pb + " " + m.PbName, conf,
+                    m.Match.Kind == ScriptMatch.Kind.None ? "tagged, no program" : m.Match.Text, State(m), m.Projection ?? "");
+                _g.Rows[i].Tag = m;
+            }
+            Sync();
+        }
+
+        void Sync()
+        {
+            var t = _ticked.ToList();
+            var bps = t.Select(m => m.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            _count.Text = R.Summary + "\n" + t.Count + " PB(s) ticked in " + bps + " blueprint(s)";
+            _ok.Text = t.Count == 0 ? "Update ticked" : "Update " + t.Count + " PB(s) in " + bps + " blueprint(s)…";
+            _ok.Enabled = t.Count > 0;
+        }
+
+        void Confirm()
+        {
+            var t = R.Matches.Where(_ticked.Contains).ToList();
+            if (t.Count == 0) return;
+            var bps = t.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList();
+            var other = t.Where(m => m.OtherTags.Count > 0).ToList();
+            if (other.Count > 0)
+            {
+                var lines = other.Take(12).Select(m => "• " + (m.E.RelPath ?? m.E.Name) + "  #" + m.Pb + " '" + m.PbName + "' carries " + string.Join(", ", m.OtherTags) + " -> '" + "(default name) " + R.Script.PbTag + "'");
+                var msg = other.Count + " ticked PB(s) carry another project's tag. Replace it with " + R.Script.PbTag + "?\n\n" + string.Join("\n", lines) + (other.Count > 12 ? "\n… +" + (other.Count - 12) + " more" : "") + "\n\nNo = leave those PBs out.";
+                var a = MessageBox.Show(this, msg, "Replace tags?", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                if (a == DialogResult.Cancel) return;
+                if (a == DialogResult.No) { t = t.Except(other).ToList(); bps = t.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList(); if (t.Count == 0) return; }
+                else ReplaceTags = true;
+            }
+            var list = string.Join("\n", bps.Take(14).Select(g => "• " + (g.First().E.RelPath ?? g.First().E.Name) + ": " + string.Join(", ", g.Select(m => "#" + m.Pb))));
+            var what = Ws ? "write " + R.Script.Title + " (Script.cs) into " + t.Count + " PB(s)"
+                          : "tag " + t.Count(m => !m.Tagged) + " PB(s) with " + R.Script.PbTag + " and push the current " + R.Script.Code + " build to " + t.Count + " PB(s) (missing Custom Data defaults filled from recipe.json when there is one)";
+            var text = "Update " + bps.Count + " blueprint(s): " + what + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
+                       "\n\nEach blueprint gets one snapshot in .history before it is written, is checked afterwards and restored if the check fails.";
+            if (MessageBox.Show(this, text, "Update ticked", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            Picks = t;
+            DialogResult = DialogResult.OK;
+        }
+    }
+}

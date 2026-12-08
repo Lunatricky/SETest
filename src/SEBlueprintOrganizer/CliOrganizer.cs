@@ -77,6 +77,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 case "thumb": return ThumbCmd(p, a);
                 case "legacy": return LegacyCmd(p, a);
                 case "b5": return B5Cmd(p, a);
+                case "workshop": return WorkshopCmd(p, a);
+                case "find-grids": return FindGridsCmd(p, a);
             }
             handled = false;
             return 0;

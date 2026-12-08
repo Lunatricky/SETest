@@ -65,7 +65,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 var t = list[i];
                 if (!t.StartsWith("--")) { a.Pos.Add(t); continue; }
-                if (ValueFlags.Contains(t) || MoreValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase) || OrgValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase))
+                if (ValueFlags.Contains(t) || MoreValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase) || OrgValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase) || FindValueFlags.Contains(t, StringComparer.OrdinalIgnoreCase))
                 {
                     if (i + 1 >= list.Count) throw new ArgumentException(t + " needs a value");
                     var v = list[++i];
@@ -108,7 +108,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             {
                 switch (argv[0].ToLowerInvariant())
                 {
-                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore + UsageOrganizer); return 0;
+                    case "help": case "-h": case "--help": case "/?": Console.WriteLine(Usage + UsageMore + UsageOrganizer + UsageFind); return 0;
                     case "config": return Config(s);
                     case "project": return ProjectCmd(s, a);
                     case "list": return IsTableMode(a) ? Table(p, a) : List(p, a);
@@ -170,6 +170,7 @@ Exit codes: 0 ok, 1 error, 2 needs --pick/--all/--force (or --force to replace a
             switch (sub)
             {
                 case "list": return ProjectList(s);
+                case "find": return ProjectFindCmd(s, a);
                 case "remove": case "close":
                     if (a.Pos.Count < 2) { Console.Error.WriteLine("Usage: bpo project remove <code>"); return 1; }
                     if (!s.RemoveProject(a.Pos[1])) { Console.Error.WriteLine("No open project '" + a.Pos[1] + "'."); return 1; }

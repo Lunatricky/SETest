@@ -66,6 +66,13 @@ namespace SEBlueprintOrganizer.Core
         public bool DryRun;
         /// <summary>Use these files instead of the MDK deploy output (code -> script.cs), for tests.</summary>
         public Dictionary<string, string> ScriptPaths;
+        /// <summary>Find grids: PBs (by #N) to tag for a code before the update, in the same pass and snapshot. The name is reset to the
+        /// default block name plus the tag, like Assign script. Picked PBs may hold an older or unstamped copy of the script.</summary>
+        public Dictionary<string, List<int>> TagPicks;
+        /// <summary>A picked PB that carries another open project's tag gets this project's tag instead (the user confirmed).</summary>
+        public bool ReplaceOtherTags;
+
+        public UpdateOptions Copy() { return (UpdateOptions)MemberwiseClone(); }
     }
 
     public class CdMergeRow
@@ -79,6 +86,8 @@ namespace SEBlueprintOrganizer.Core
         public string Code, Name, Status, Message, Stamp;
         public List<string> Blocks = new List<string>();
         public bool RecipeSkipped;
+        /// <summary>PBs tagged in this update (Find grids).</summary>
+        public int Tagged;
         public string RecipeNote;
         public int OwnedKeys, MissingKeys;
         public List<string> FreshSections = new List<string>();
@@ -133,7 +142,7 @@ namespace SEBlueprintOrganizer.Core
                 {
                     var oo = o;
                     var cf = codesFor == null ? null : codesFor(d);
-                    if (cf != null) oo = new UpdateOptions { Codes = cf, ResetOwnSections = o.ResetOwnSections, WipeAll = o.WipeAll, Force = o.Force, DryRun = o.DryRun, ScriptPaths = o.ScriptPaths };
+                    if (cf != null) { oo = o.Copy(); oo.Codes = cf; }
                     r = Update(d, oo);
                 }
                 catch (Exception ex) { r = new GridUpdateResult { Dir = d, Name = Path.GetFileName(d), Status = "Failed", Message = ex.Message }; }
@@ -145,7 +154,7 @@ namespace SEBlueprintOrganizer.Core
 
         public GridUpdateResult Preview(string dir, UpdateOptions o)
         {
-            var p = new UpdateOptions { Codes = o.Codes, ResetOwnSections = o.ResetOwnSections, WipeAll = o.WipeAll, Force = o.Force, DryRun = true, ScriptPaths = o.ScriptPaths };
+            var p = o.Copy(); p.DryRun = true;
             return Update(dir, p);
         }
 
@@ -173,7 +182,10 @@ namespace SEBlueprintOrganizer.Core
                 {
                     bp = BlueprintFile.Load(dir);
                     original = bp.OriginalBytes;
+                    // ---- Find grids: tag the picked PBs first (same DOM, same snapshot)
+                    var pickedByCode = TagPicked(bp, o, r);
                     var codes = o.Codes != null ? o.Codes.Select(c => c.Trim().ToUpperInvariant()).Distinct().ToList() : CarriedCodes(bp, dir);
+                    if (o.Codes == null) foreach (var c in pickedByCode.Keys) if (!codes.Contains(c)) codes.Add(c);
                     if (codes.Count == 0) { r.Status = "Skipped"; r.Message = "no open project's tag or stamp in this blueprint"; return Done(r); }
 
                     // ---- plan every script
@@ -193,9 +205,13 @@ namespace SEBlueprintOrganizer.Core
                         if (tagged.Count == 0) { cu.Status = "Skipped"; cu.Message = "no PB tagged " + p.PbTag; continue; }
                         var targets = Pusher.WithProjectedCopies(bp, tagged, tagged);
                         targets = targets.GroupBy(t => t.Index).Select(g => g.First()).OrderBy(t => t.Index).ToList();
-                        var conflicts = targets.Where(t => t.StampCode != null && t.StampCode != code).ToList();
+                        List<int> picked;
+                        if (!pickedByCode.TryGetValue(code, out picked)) picked = new List<int>();
+                        // a PB the user picked in Find grids may hold another stamp (an old fork): picking it is the confirmation
+                        var conflicts = targets.Where(t => t.StampCode != null && t.StampCode != code && !picked.Contains(t.Index)).ToList();
                         if (conflicts.Count > 0 && !o.Force) { cu.Status = "Skipped"; cu.Message = string.Join(", ", conflicts.Select(t => "'" + t.DisplayName + "' holds a " + t.StampCode + " script")) + " (use force to overwrite)"; continue; }
                         cu.Blocks = targets.Select(t => t.DisplayName + (t.Projected ? " (in " + t.Grid + ")" : "")).ToList();
+                        if (picked.Count > 0) cu.Tagged = picked.Count;
                         var defs = RecipeDefaults.For(p);
                         if (!defs.HasRecipe) { cu.RecipeSkipped = true; cu.RecipeNote = "no recipe.json: recipe steps and INI defaults skipped (not an error)"; }
                         else if (defs.Error != null) { cu.RecipeSkipped = true; cu.RecipeNote = "recipe.json unreadable: " + defs.Error; }
@@ -212,7 +228,7 @@ namespace SEBlueprintOrganizer.Core
                     }
                     if (o.DryRun)
                     {
-                        foreach (var pl in plans) { pl.Result.Status = "Preview"; pl.Result.Message = "would push " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks); }
+                        foreach (var pl in plans) { pl.Result.Status = "Preview"; pl.Result.Message = "would push " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (tagging " + pl.Result.Tagged + " PB(s) first)" : ""); }
                         r.Status = "Preview"; r.Message = plans.Count + " script(s) would be pushed";
                         return r;
                     }
@@ -301,7 +317,7 @@ namespace SEBlueprintOrganizer.Core
                     foreach (var pl in plans)
                     {
                         pl.Result.Status = "Updated";
-                        pl.Result.Message = "pushed " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.RecipeSkipped ? "; " + pl.Result.RecipeNote : pl.Result.MissingKeys > 0 ? "; " + pl.Result.MissingKeys + " missing key(s) filled" : "");
+                        pl.Result.Message = "pushed " + pl.Ps.Stamp.Substring(3) + " to " + string.Join(", ", pl.Result.Blocks) + (pl.Result.Tagged > 0 ? " (" + pl.Result.Tagged + " PB(s) tagged)" : "") + (pl.Result.RecipeSkipped ? "; " + pl.Result.RecipeNote : pl.Result.MissingKeys > 0 ? "; " + pl.Result.MissingKeys + " missing key(s) filled" : "");
                     }
                     var skipped = r.Codes.Where(c => c.Status == "Skipped" || c.Status == "Failed").ToList();
                     r.Status = "Updated";
@@ -333,6 +349,32 @@ namespace SEBlueprintOrganizer.Core
                     if (chk != null) chk.Release();
                 }
             }
+        }
+
+        /// <summary>Renames the TagPicks PBs to their default name + the project's tag. Returns code -> picked PB numbers. Throws when a
+        /// picked PB carries another open project's tag and ReplaceOtherTags is off (nothing is written then).</summary>
+        Dictionary<string, List<int>> TagPicked(BlueprintFile bp, UpdateOptions o, GridUpdateResult r)
+        {
+            var res = new Dictionary<string, List<int>>(StringComparer.OrdinalIgnoreCase);
+            if (o.TagPicks == null) return res;
+            foreach (var kv in o.TagPicks)
+            {
+                var p = S.Find(kv.Key);
+                if (p == null) throw new ArgumentException(kv.Key + " is not an open project");
+                var list = new List<int>();
+                foreach (var i in kv.Value.Distinct().OrderBy(x => x))
+                {
+                    if (i < 0 || i >= bp.Pbs.Count) throw new ArgumentException("no PB #" + i + " (this blueprint has " + bp.Pbs.Count + " PBs)");
+                    var b = bp.Pbs[i];
+                    var other = S.Projects.Where(x => x.Code != p.Code && b.HasTag(x.PbTag)).Select(x => x.Code).ToList();
+                    if (other.Count > 0 && !o.ReplaceOtherTags) throw new InvalidOperationException("PB #" + i + " '" + b.DisplayName + "' carries " + string.Join(", ", other) + " (confirm the replacement)");
+                    var nn = PbTagging.TaggedName(b, p.PbTag);
+                    if (b.DisplayName != nn && !(other.Count == 0 && b.HasTag(p.PbTag))) b.SetCustomName(nn);
+                    list.Add(i);
+                }
+                if (list.Count > 0) res[p.Code] = list;
+            }
+            return res;
         }
 
         List<string> CarriedCodes(BlueprintFile bp, string dir)

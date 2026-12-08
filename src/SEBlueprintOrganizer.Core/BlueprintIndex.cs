@@ -26,6 +26,14 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 4, EmitDefaultValue = false)] public string Projection;
         /// <summary>The block holds a (non-empty) script.</summary>
         [DataMember(Order = 5, EmitDefaultValue = false)] public bool HasProgram;
+        /// <summary>ScriptMatch.ExactHash of the program (stamp line removed, whitespace collapsed).</summary>
+        [DataMember(Order = 6, EmitDefaultValue = false)] public string ProgHash;
+        /// <summary>ScriptMatch sketch of the program (Sig.Encode) for "Find grids using this script".</summary>
+        [DataMember(Order = 7, EmitDefaultValue = false)] public string ProgSig;
+        [DataMember(Order = 8, EmitDefaultValue = false)] public int ProgChars;
+        ScriptMatch.Sig _sig;
+        /// <summary>The decoded sketch (null when the PB has no program or the entry predates ScriptMatch).</summary>
+        public ScriptMatch.Sig Sig { get { if (_sig == null && ProgSig != null) _sig = ScriptMatch.Sig.Decode(ProgHash, ProgSig); return _sig; } }
         public bool Projected { get { return Projection != null; } }
         public string Stamp { get { return Code == null ? null : Code + " " + Sha; } }
     }
@@ -52,6 +60,11 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 14, EmitDefaultValue = false)] public bool SidecarMissing;
         /// <summary>Grid hash for exact-duplicate detection (block names, ownership, entity ids and grid position are not part of it).</summary>
         [DataMember(Order = 15, EmitDefaultValue = false)] public string GridHash;
+        /// <summary>ScriptMatch.Version the PB fingerprints were made with (0 = none; re-read when the entry has programs).</summary>
+        [DataMember(Order = 16, EmitDefaultValue = false)] public int SigV;
+
+        /// <summary>The cached PB fingerprints are current (or there is no program to fingerprint).</summary>
+        public bool SigsCurrent { get { return SigV == ScriptMatch.Version || Pbs == null || !Pbs.Any(p => p.HasProgram); } }
 
         /// <summary>Folder path relative to the index root with '/' (e.g. "Ships/Nau"); set on every refresh.</summary>
         public string RelPath;
@@ -236,7 +249,7 @@ namespace SEBlueprintOrganizer.Core
                     try { sbc = new FileInfo(System.IO.Path.Combine(dir, "bp.sbc")); }
                     catch { continue; }
                     BpEntry cached;
-                    if (old.TryGetValue(dir, out cached) && cached.SbcTicks == sbc.LastWriteTimeUtc.Ticks && cached.SbcSize == sbc.Length)
+                    if (old.TryGetValue(dir, out cached) && cached.SbcTicks == sbc.LastWriteTimeUtc.Ticks && cached.SbcSize == sbc.Length && cached.SigsCurrent)
                     {
                         var e = cached.Clone();
                         e.CreatedTicks = Directory.GetCreationTimeUtc(dir).Ticks;
@@ -434,6 +447,7 @@ namespace SEBlueprintOrganizer.Core
                     }
                 }
                 e.GridSize = small && large ? "Mixed" : small ? "Small" : large ? "Large" : "";
+                e.SigV = ScriptMatch.Version;
             }
             catch (Exception ex) { e.Error = ex.Message; e.Pbs = new List<BpPb>(); }
             return e;
@@ -540,6 +554,11 @@ namespace SEBlueprintOrganizer.Core
                 var first = (i < 0 ? prog : prog.Substring(0, i)).TrimEnd('\r');
                 var m = PbBlock.StampRx.Match(first);
                 if (m.Success) { pb.Code = m.Groups["code"].Value.ToUpperInvariant(); pb.Sha = m.Groups["sha"].Value; }
+                if (pb.HasProgram)
+                {
+                    var sig = ScriptMatch.Compute(prog);
+                    pb.ProgHash = sig.Hash; pb.ProgSig = sig.Encode(); pb.ProgChars = sig.Chars;
+                }
             }
             return pb;
         }

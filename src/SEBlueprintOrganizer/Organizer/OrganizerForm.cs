@@ -99,6 +99,7 @@ namespace SEBlueprintOrganizer
             H.FamilyOf = d => { var e = Idx == null ? null : Idx.Find(d); return e == null ? null : e.Family; };
             Up = new ScriptUpdater(S, H) { FamilyOf = H.FamilyOf };
             RefreshProjectInfo();
+            LoadWorkshop();
             try
             {
                 Idx = BlueprintIndex.LoadCache(Path.Combine(Program.ExeDir, "bpindex.json"), P.BlueprintsDir);
@@ -416,6 +417,8 @@ namespace SEBlueprintOrganizer
         class SideItem
         {
             public string Code, Title, Sub;
+            /// <summary>A workshop script (no tick box: Find grids instead).</summary>
+            public WorkshopScript Ws;
             public int Count;
             public bool Header = false;
             public override string ToString() { return Title; }
@@ -450,8 +453,8 @@ namespace SEBlueprintOrganizer
             side.Controls.Add(folderLabel);
 
             // right: scripts (projects) - tick one or more to filter, bulk update, add and close project
-            var right = new Panel { Dock = DockStyle.Right, Width = 250, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
-            var scriptsLabel = new Label { Text = "SCRIPTS  (tick one or more)", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
+            var right = new Panel { Dock = DockStyle.Right, Width = 270, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
+            var scriptsLabel = new Label { Text = "SCRIPTS  (tick projects to filter)", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
             var matchBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false, BackColor = Theme.Side, Padding = new Padding(0, 2, 0, 0) };
             _matchAll = new RadioButton { Text = "All of them", AutoSize = true, Checked = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 6, 0), AccessibleName = "Match all ticked scripts" };
             _matchAny = new RadioButton { Text = "Any", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 8, 0), AccessibleName = "Match any ticked script" };
@@ -473,9 +476,25 @@ namespace SEBlueprintOrganizer
                 var i = _scripts.IndexFromPoint(e.Location);
                 if (i < 0) return;
                 var it = _scripts.Items[i] as SideItem;
-                if (it == null || it.Header || it.Code == null) return;
+                if (it == null || it.Header) return;
                 _scripts.SelectedIndex = i;
-                ToggleScript(it.Code);
+                if (it.Code != null && e.Clicks == 1) ToggleScript(it.Code);   // a workshop script is only highlighted (it has no tag to filter by)
+            };
+            _scripts.MouseUp += (o, e) =>
+            {
+                if (e.Button != MouseButtons.Right) return;
+                var i = _scripts.IndexFromPoint(e.Location);
+                if (i < 0) return;
+                var it = _scripts.Items[i] as SideItem;
+                if (it == null || it.Header) return;
+                _scripts.SelectedIndex = i;
+                ScriptMenu(it, e.Location);
+            };
+            _scripts.MouseDoubleClick += (o, e) =>
+            {
+                var i = _scripts.IndexFromPoint(e.Location);
+                var it = i < 0 ? null : _scripts.Items[i] as SideItem;
+                if (it != null && it.Ws != null) FindGrids(it);
             };
             _scripts.KeyDown += (o, e) =>
             {
@@ -498,10 +517,21 @@ namespace SEBlueprintOrganizer
             _btnAddProject.Click += (o, e) => AddProject();
             _btnCloseProject.Click += (o, e) => CloseProject();
             pbtns.Controls.Add(_btnAddProject); pbtns.Controls.Add(_btnCloseProject);
-            _scriptsHint = new Label { Dock = DockStyle.Bottom, Height = 58, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f), Text = "Tick scripts to list the grids that carry them (all folders). Update all ticked then updates every ticked script on each grid in one go." };
+            var fbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(0, 2, 0, 0), WrapContents = false, BackColor = Theme.Side };
+            _btnFindGrids = Theme.Button("Find grids using it…");
+            _btnFindGrids.Margin = new Padding(0);
+            _btnFindGrids.AccessibleName = "Find grids using the highlighted script";
+            ptip.SetToolTip(_btnFindGrids, "Every PB in the library that runs the highlighted script, also untagged copies and older versions (matched by code), with the confidence. Then update all or some.");
+            _btnFindGrids.Click += (o, e) => FindGrids(HighlightedScript());
+            fbtns.Controls.Add(_btnFindGrids);
+            _scriptsHint = new Label { Dock = DockStyle.Bottom, Height = 46, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f), Text = "Tick projects to list the grids that carry them. Right-click or double-click a script to find the grids that run it." };
+            var filters = BuildScriptFilters();
             right.Controls.Add(_scripts);
             right.Controls.Add(matchBar);
+            right.Controls.Add(filters[1]);
+            right.Controls.Add(filters[0]);
             right.Controls.Add(scriptsLabel);
+            right.Controls.Add(fbtns);
             right.Controls.Add(_scriptsHint);
             right.Controls.Add(pbtns);
 
@@ -607,6 +637,7 @@ namespace SEBlueprintOrganizer
             var it = _scripts == null ? null : _scripts.SelectedItem as SideItem;
             if (_btnCloseProject != null) _btnCloseProject.Enabled = it != null && it.Code != null && S.Find(it.Code) != null;
             if (_btnClearScripts != null) _btnClearScripts.Enabled = _view.Codes.Count > 0;
+            if (_btnFindGrids != null) _btnFindGrids.Enabled = it != null && !it.Header && (it.Code != null || it.Ws != null);
         }
 
         void SyncFolderTree()
@@ -623,14 +654,15 @@ namespace SEBlueprintOrganizer
 
         void AddProject()
         {
-            var p = ProjectActions.Add(this, S);
-            if (p == null) return;
-            Log.Info("Added project " + p.Code + " (" + p.Folder + ")");
+            var added = ProjectActions.Add(this, S);
+            if (added.Count == 0) return;
+            foreach (var p in added) Log.Info("Added project " + p.Code + " (" + p.Folder + ")");
             RefreshProjectInfo();
             Reload();
-            _view.SetScript(p.Code, true);
-            HighlightScript(p.Code);
+            foreach (var p in added) _view.SetScript(p.Code, true);
+            HighlightScript(added[0].Code);
             ScriptFilterChanged();
+            SetStatus("Added " + string.Join(", ", added.Select(p => p.Code)));
         }
 
         void CloseProject()
@@ -666,8 +698,21 @@ namespace SEBlueprintOrganizer
                 TextRenderer.DrawText(e.Graphics, it.Title, new Font("Segoe UI Semibold", 8f), new Point(r.X + 2, r.Y + 8), Theme.Dim);
                 return;
             }
-            var on = _view.IsSelected(it.Code);
-            if (sel) using (var b = new SolidBrush(Theme.Acc)) e.Graphics.FillRectangle(b, r.X, r.Y + 4, 3, r.Height - 8);
+            var on = it.Code != null && _view.IsSelected(it.Code);
+            var hlOn = (e.State & DrawItemState.Selected) != 0;
+            if (sel || (it.Ws != null && hlOn)) using (var b = new SolidBrush(Theme.Acc)) e.Graphics.FillRectangle(b, r.X, r.Y + 4, 3, r.Height - 8);
+            if (it.Ws != null)
+            {
+                if (hlOn && !sel) using (var b = new SolidBrush(Theme.Sel)) e.Graphics.FillRectangle(b, r.X + 3, r.Y, r.Width - 3, r.Height);
+                var badge = new Rectangle(r.X + 8, r.Y + 12, 16, 16);
+                using (var b = new SolidBrush(Theme.Btn)) e.Graphics.FillRectangle(b, badge);
+                TextRenderer.DrawText(e.Graphics, "W", new Font("Segoe UI Semibold", 7.5f), badge, Theme.Dim, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                var cw = it.Count > 0 ? TextRenderer.MeasureText(it.Count.ToString(), Theme.Ui).Width + 8 : 0;
+                TextRenderer.DrawText(e.Graphics, it.Title, Theme.Ui, new Rectangle(r.X + 32, r.Y + 4, r.Width - 38 - cw, 18), hlOn ? Theme.Acc : Theme.Txt, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                TextRenderer.DrawText(e.Graphics, it.Sub ?? "", new Font("Segoe UI", 8f), new Rectangle(r.X + 32, r.Y + 22, r.Width - 38, 16), Theme.Dim, TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+                if (it.Count > 0) TextRenderer.DrawText(e.Graphics, it.Count.ToString(), Theme.Ui, new Point(r.Right - cw + 2, r.Y + 12), Theme.Dim);
+                return;
+            }
             var box = new Rectangle(r.X + 8, r.Y + 12, 16, 16);
             using (var b = new SolidBrush(on ? Theme.Acc : Theme.Bg)) e.Graphics.FillRectangle(b, box);
             using (var pen = new Pen(on ? Theme.Acc : Theme.Dim, 1.5f)) e.Graphics.DrawRectangle(pen, box);
@@ -683,19 +728,18 @@ namespace SEBlueprintOrganizer
         {
             var hl = _scripts.SelectedItem as SideItem;
             var hlCode = hl == null ? null : hl.Code;
+            var hlWs = hl == null || hl.Ws == null ? null : hl.Ws.Id;
             _syncing = true;
             try
             {
                 _scripts.BeginUpdate();
                 _scripts.Items.Clear();
-                foreach (var p in S.Projects.OrderBy(x => x.Code))
-                {
-                    var n = Entries.Count(e => e.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase));
-                    _scripts.Items.Add(new SideItem { Code = p.Code, Title = p.Code + "  " + p.Name, Sub = (HasRecipe(p.Code) ? "recipe.json" : "no recipe.json") + (LatestStamp(p.Code) != null ? " · build " + LatestStamp(p.Code).Substring(LatestStamp(p.Code).IndexOf(' ') + 1) : ""), Count = n });
-                }
+                FillScriptItems();
                 _scripts.EndUpdate();
                 foreach (var c in _view.Codes.ToList()) if (S.Find(c) == null) _view.SetScript(c, false);   // a closed project cannot filter
                 if (hlCode != null) HighlightScript(hlCode);
+                else if (hlWs != null)
+                    for (int i = 0; i < _scripts.Items.Count; i++) { var x = (SideItem)_scripts.Items[i]; if (x.Ws != null && x.Ws.Id == hlWs) { _scripts.SelectedIndex = i; break; } }
             }
             finally { _syncing = false; }
             UpdateCloseEnabled();
