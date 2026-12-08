@@ -23,7 +23,7 @@ function Call($o, $n, $a) { $arr = New-Object 'object[]' $a.Count; for ($i = 0; 
 $f.Show(); Pump 4000
 Shot $f '01-library'
 $lb = Get $f '_scripts'
-for ($i = 0; $i -lt $lb.Items.Count; $i++) { $it = $lb.Items[$i]; if ($it.GetType().GetField('Code', $BF).GetValue($it) -eq 'FS') { $lb.SelectedIndex = $i } }
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; $f.GetType().GetMethod('ToggleScript', $BF).Invoke($f, [object[]]@('FS')) | Out-Null
 Pump 800; Shot $f '02-script-view'
 $entries = Get $f 'Entries'
 $bushy = $null; foreach ($e in $entries) { if ($e.Name -eq 'Bushy' -and $bushy -eq $null) { $bushy = $e } }; $bushy = $bushy.psobject.BaseObject
@@ -92,7 +92,7 @@ function GridClick($grid, $col, $row, $x) {
   [System.Windows.Forms.DataGridView].GetMethod('OnCellMouseClick', $BF).Invoke($grid.psobject.BaseObject, $arr) | Out-Null
 }
 Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); Pump 300
-for ($i = 0; $i -lt $lb.Items.Count; $i++) { $it = $lb.Items[$i]; if ($it.GetType().GetField('Code', $BF).GetValue($it) -eq 'FS') { $lb.SelectedIndex = $i } }
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; $f.GetType().GetMethod('ToggleScript', $BF).Invoke($f, [object[]]@('FS')) | Out-Null
 Pump 800; Shot $f '25-layout-script-selected'
 Write-Host ("script selected: code=" + (GetP $f '_code') + " folder=" + (GetP $f '_folder'))
 $tree = Get $f '_folders'
@@ -137,5 +137,28 @@ GridClick $dg $tickCol $gi 10; Pump 300
 Write-Host ("dup family box after two more clicks: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
 $f.GetType().GetField('_dupTicked', $BF).GetValue($f).Clear(); Call $f 'RefreshDupTicks' @()
 Call $f 'ShowTab' @('lib'); Pump 300
+# ---- v5: tick several scripts, AND filter, bulk confirm ----
+$vw = Get $f '_view'
+$tg = $f.GetType().GetMethod('ToggleScript', $BF)
+$cl = $f.GetType().GetMethod('ClearScripts', $BF)
+$cl.Invoke($f, @()) | Out-Null
+$tg.Invoke($f, [object[]]@('FS')) | Out-Null; Pump 400
+Shot $f '33-multi-one-script'
+$tg.Invoke($f, [object[]]@('CS')) | Out-Null; Pump 800
+Write-Host ("multi: codes=" + ($vw.Codes -join ',') + " matchAll=" + $vw.MatchAll + " rows=" + $libGrid.Rows.Count + " title=" + (Get $f '_libTitle').Text)
+Shot $f '34-multi-fs-and-cs'
+(Get $f '_matchAny').Checked = $true; Pump 800
+Write-Host ("multi any: rows=" + $libGrid.Rows.Count + " title=" + (Get $f '_libTitle').Text)
+Shot $f '35-multi-fs-or-cs'
+$ticked = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SEBlueprintOrganizer.Core.BpEntry')))
+foreach ($e in $f.GetType().GetMethod('Ticked', $BF).Invoke($f, @())) { $ticked.Add($e.psobject.BaseObject) }
+Write-Host ("bulk confirm targets (any mode): " + $ticked.Count)
+$codesSel = New-Object 'System.Collections.Generic.List[string]'; foreach ($c in $vw.Codes) { [void]$codesSel.Add($c) }
+$ctor = $exe.GetType('SEBlueprintOrganizer.UpdateDialog').GetConstructors() | Where-Object { $_.GetParameters()[2].ParameterType.Name -like 'List*' } | Select-Object -First 1
+$d = $ctor.Invoke([object[]]@($f.psobject.BaseObject, $ticked.psobject.BaseObject, $codesSel.psobject.BaseObject)); $d.Show($f); Pump 2500; Shot $d '36-bulk-confirm-fs-cs'; $d.Close(); $d.Dispose()
+(Get $f '_matchAll').Checked = $true; Pump 500
+foreach ($n in $tree.Nodes) { if ($n.Tag -eq '*') { Call $f 'SelectFolderNode' @($n) } }; Pump 500
+Write-Host ("after folder click: codes=" + (@($vw.Codes).Count))
+if (@($vw.Codes).Count -ne 0) { throw "folder click did not clear the multi-script filter" }
 $m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
 $f.Close(); Pump 500

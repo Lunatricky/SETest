@@ -42,6 +42,13 @@ The window is **SE Blueprint Organizer**. The previous window (push, watcher, fa
 - **Duplicates family box**: ticking a group's box ticks every grid in it except the newest (by `bp.sbc` time; a canonical ★ blueprint is never ticked either). Unticking clears the group. When only some are ticked (or the newest is ticked by hand) the box shows the mixed state; clicking a mixed box ticks all but the newest again. Nothing is deleted until **Snapshot and delete ticked**.
 - **Groups are gone from the window**: no Add group / Edit group, no GROUPS list in the legacy window, no groups in Copy to test or the Setup target list. Groups already in `settings.json` are still read (the watcher and `bpo group` keep working for them); script tags replace them for new work.
 
+## v5: several scripts at once
+
+- **Tick scripts**: the Scripts panel on the right has a tick box on every script. Ticking or unticking filters the list right away (no Ctrl-click needed). **All of them** (default) lists the grids that carry every ticked script (AND); **Any** lists grids that carry at least one. **Clear** unticks everything. The title names the filter, for example `FS + CS · 3 blueprint(s) carry all of [FS], [CS]` (`FS or CS` with Any), and the line under it shows the local build of each script.
+- **Folder click** still clears the script filter (all ticks go off) and lists that folder.
+- **Update all ticked** works across the ticked scripts in one action: for each ticked grid it updates every ticked script that grid carries (with Any, only the ones it carries). One confirmation summarises it (`5 blueprints × 2 scripts = 10 script updates`, with a per-grid list of the scripts and current stamps), **one snapshot per blueprint** is taken before its first write, all of that grid's scripts are written in one pass and checked, a failed check restores the snapshot, and one results window lists every grid and script. Static test ticked checks the same ticked scripts.
+- **CLI**: `bpo update --all-with FS,CS [--any]` (the grids that carry all of them, or any with `--any`; each gets the listed scripts it carries, one snapshot each), `bpo lib --code FS,CS [--any]`, and `bpo update <blueprint> --code FS,CS` as before.
+
 ## Build and publish
 
 - Visual Studio 2022 (".NET desktop development" workload), C# on .NET Framework 4.8. No NuGet packages.
@@ -51,7 +58,7 @@ The window is **SE Blueprint Organizer**. The previous window (push, watcher, fa
   powershell -ExecutionPolicy Bypass -File tools\publish.ps1
   ```
 
-  This builds Release with the VS 2022 msbuild (found with vswhere) and copies the output to `C:\Users\Morto\Tools\SETest`. An existing `settings.json` and `setest.log` there are kept. If the app is running from the destination, publish asks its window to close first. The solution and projects were renamed from `SETest` to `SEBlueprintOrganizer` (folders `src\SEBlueprintOrganizer`, `src\SEBlueprintOrganizer.Core`, `tests\SEBlueprintOrganizer.Core.Tests`); the repo folder on disk is still `SETest`.
+  This builds Release with the VS 2022 msbuild (found with vswhere) and copies the output to `C:\Users\Morto\Tools\SETest`. An existing `settings.json` and `setest.log` there are kept. If the app is running from the destination, publish asks its window to close first. The solution and projects were renamed from `SETest` to `SEBlueprintOrganizer` (folders `src\SEBlueprintOrganizer`, `src\SEBlueprintOrganizer.Core`, `tests\SEBlueprintOrganizer.Core.Tests`); the repo folder on disk is now `SEBlueprintOrganizer` too (`C:\Users\Morto\source\repos\SEBlueprintOrganizer`).
 
 The script projects themselves still build in VS 2019 (MDK 1.4 minify only runs there).
 
