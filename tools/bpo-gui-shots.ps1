@@ -5,16 +5,16 @@ param([string]$App = "$env:TEMP\bpo-sandbox\app", [string]$Out = "$env:TEMP\bpo-
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 New-Item -ItemType Directory -Force $Out | Out-Null
-$core = [Reflection.Assembly]::LoadFrom("$App\SETest.Core.dll")
-$exe = [Reflection.Assembly]::LoadFrom("$App\SETest.exe")
+$core = [Reflection.Assembly]::LoadFrom("$App\SEBlueprintOrganizer.Core.dll")
+$exe = [Reflection.Assembly]::LoadFrom("$App\SEBlueprintOrganizer.exe")
 $BF = [Reflection.BindingFlags]'Instance,Static,Public,NonPublic'
-$prog = $exe.GetType('SETest.Program')
-$core.GetType("SETest.Core.Log").GetMethod("Init").Invoke($null, @("$App\setest.log")) | Out-Null
+$prog = $exe.GetType('SEBlueprintOrganizer.Program')
+$core.GetType("SEBlueprintOrganizer.Core.Log").GetMethod("Init").Invoke($null, @("$App\setest.log")) | Out-Null
 $prog.GetField('ExeDir', $BF).SetValue($null, $App)
 $created = $false
-$s = $core.GetType('SETest.Core.AppSettings').GetMethod('Load').Invoke($null, @("$App\settings.json", $created))
+$s = $core.GetType('SEBlueprintOrganizer.Core.AppSettings').GetMethod('Load').Invoke($null, @("$App\settings.json", $created))
 [System.Windows.Forms.Application]::EnableVisualStyles()
-$ft = $exe.GetType('SETest.OrganizerForm')
+$ft = $exe.GetType('SEBlueprintOrganizer.OrganizerForm')
 $f = [Activator]::CreateInstance($ft, @($s))
 function Pump($ms) { $end = [DateTime]::Now.AddMilliseconds($ms); while ([DateTime]::Now -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 } }
 function Shot($form, $name) { $b = New-Object System.Drawing.Bitmap $form.Width, $form.Height; $form.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height)); $b.Save((Join-Path $Out "$name.png")); "shot $name" }
@@ -28,13 +28,13 @@ Pump 800; Shot $f '02-script-view'
 $entries = Get $f 'Entries'
 $bushy = $null; foreach ($e in $entries) { if ($e.Name -eq 'Bushy' -and $bushy -eq $null) { $bushy = $e } }; $bushy = $bushy.psobject.BaseObject
 Call $f 'ShowDetail' @($bushy); Pump 800; Shot $f '03-detail'
-$list = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SETest.Core.BpEntry')))
+$list = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SEBlueprintOrganizer.Core.BpEntry')))
 $list.Add($bushy)
-$d = [Activator]::CreateInstance($exe.GetType('SETest.UpdateDialog'), @($f, $list, 'FS')); $d.Show($f); Pump 4000; Shot $d '04-update-dialog'; $d.Close(); $d.Dispose()
-$fsAll = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SETest.Core.BpEntry')))
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $list, 'FS')); $d.Show($f); Pump 4000; Shot $d '04-update-dialog'; $d.Close(); $d.Dispose()
+$fsAll = [Activator]::CreateInstance([Collections.Generic.List``1].MakeGenericType($core.GetType('SEBlueprintOrganizer.Core.BpEntry')))
 foreach ($e in $entries) { if ($e.Codes -contains 'FS') { $fsAll.Add($e.psobject.BaseObject) } }
-$d = [Activator]::CreateInstance($exe.GetType('SETest.UpdateDialog'), @($f, $fsAll, 'FS')); $d.Show($f); Pump 1500; Shot $d '05-update-bulk'; $d.Close(); $d.Dispose()
-$d = [Activator]::CreateInstance($exe.GetType('SETest.TestsDialog'), @($f, $bushy, 'FS')); $d.Show($f); Pump 4000; Shot $d '06-tests-dialog'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog'), @($f, $fsAll, 'FS')); $d.Show($f); Pump 1500; Shot $d '05-update-bulk'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TestsDialog'), @($f, $bushy, 'FS')); $d.Show($f); Pump 4000; Shot $d '06-tests-dialog'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('dup'); Pump 800; Shot $f '07-duplicates'
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '08-history'
 Call $f 'ShowTab' @('work'); Pump 500; Shot $f '09-workshop'
@@ -44,20 +44,20 @@ Call $f 'ShowTab' @('lib'); Pump 500
 $v2 = Find 'Bushy v2test'
 Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '10-detail-thumb-actions'
 $fresh = Find 'Bushy fresh'
-$d = [Activator]::CreateInstance($exe.GetType('SETest.AssignScriptDialog'), @($f, $fresh, 'FS')); $d.Show($f); Pump 3000; Shot $d '11-assign-script'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $fresh, 'FS')); $d.Show($f); Pump 3000; Shot $d '11-assign-script'; $d.Close(); $d.Dispose()
 $c2 = Find 'Carrier 2'
-$d = [Activator]::CreateInstance($exe.GetType('SETest.ProjectionsDialog'), @($f, $c2)); $d.Show($f); Pump 2500; Shot $d '12-projections'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectionsDialog'), @($f, $c2)); $d.Show($f); Pump 2500; Shot $d '12-projections'; $d.Close(); $d.Dispose()
 $survey = Find 'Survey Drone'
-$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $bushy, $survey, $null)); $d.Show($f); Pump 3500; Shot $d '13-compare-same'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $survey, $null)); $d.Show($f); Pump 3500; Shot $d '13-compare-same'; $d.Close(); $d.Dispose()
 $chip = Find 'chip_1'
-$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $bushy, $chip, $null)); $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $chip, $null)); $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
 $carrier = Find 'Carrier'
 $hs = Get $f 'H'; $snaps = $hs.GetType().GetMethod('List').Invoke($hs, [object[]]@($null))
 $snap = $null; foreach ($s in $snaps) { if ($s.Trigger -like 'Before Clear projections*' -and $snap -eq $null) { $snap = $s } }
-$d = [Activator]::CreateInstance($exe.GetType('SETest.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
 Call $f 'CloseDetail' @(); Pump 300
 Call $f 'ToggleThumbs' @($true); Pump 1500; Shot $f '16-library-thumbnails'
 Call $f 'ToggleThumbs' @($false); Pump 300
-$d = [Activator]::CreateInstance($exe.GetType('SETest.LegacyImportDialog'), @($f)); $d.Show($f); Pump 3000; Shot $d '17-legacy-import'; $d.Close(); $d.Dispose()
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.LegacyImportDialog'), @($f)); $d.Show($f); Pump 3000; Shot $d '17-legacy-import'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '18-history-v2'
 $f.Close(); Pump 500

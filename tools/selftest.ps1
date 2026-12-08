@@ -1,12 +1,12 @@
 ﻿<#
-  SETest self-test. Never touches a real blueprint or a real setest.json:
-   - Sandbox: copies SETest.exe to %TEMP%\setest-selftest with its own settings.json, project manifests, blueprints, backups and deploy folder.
+  SEBlueprintOrganizer self-test. Never touches a real blueprint or a real setest.json:
+   - Sandbox: copies SEBlueprintOrganizer.exe to %TEMP%\setest-selftest with its own settings.json, project manifests, blueprints, backups and deploy folder.
    - Real-folder check: copies one small real blueprint to Blueprints\local\TEST-FS-SetestSelftest, pushes to the copy with the real settings and
      real FS manifest, verifies, then deletes the copy and its backups.
-  Usage: powershell -ExecutionPolicy Bypass -File tools\selftest.ps1 [-Exe ...\SETest.exe] [-Source "Bushy nuke trigger script"] [-KeepRealCopy]
+  Usage: powershell -ExecutionPolicy Bypass -File tools\selftest.ps1 [-Exe ...\SEBlueprintOrganizer.exe] [-Source "Bushy nuke trigger script"] [-KeepRealCopy]
 #>
 param(
-  [string]$Exe = "$env:USERPROFILE\Tools\SETest\SETest.exe",
+  [string]$Exe = "$env:USERPROFILE\Tools\SETest\SEBlueprintOrganizer.exe",
   [string]$Source = "Bushy nuke trigger script",
   [string]$CdSource = "(Millitary) Drive Controller Module Krab Driveyards",
   [string]$ProjSource = "H2 Missile_1",
@@ -47,7 +47,7 @@ $realBp = "$env:APPDATA\SpaceEngineers\Blueprints\local"
 $fsDeploy = "$env:APPDATA\SpaceEngineers\IngameScripts\local\Flight Systems\script.cs"
 $fsRepo = "$env:USERPROFILE\source\repos\FlightSystems"
 $csRepo = "$env:USERPROFILE\source\repos\Combat Systems"
-if (-not (Test-Path $Exe)) { throw "SETest.exe not found: $Exe" }
+if (-not (Test-Path $Exe)) { throw "SEBlueprintOrganizer.exe not found: $Exe" }
 foreach ($b in $Source, $CdSource) { if (-not (Test-Path "$realBp\$b\bp.sbc")) { throw "source blueprint not found: $b" } }
 
 # ---------------- sandbox ----------------
@@ -69,7 +69,7 @@ $settings = [ordered]@{
   ProjectFolders = @("$sb\proj\FS", "$sb\proj\CS", "$sb\proj\OW", "$sb\proj\Missing")
 }
 WriteJson $settings "$sb\app\settings.json"
-$x = "$sb\app\SETest.exe"
+$x = "$sb\app\SEBlueprintOrganizer.exe"
 $name = 'TEST-FS-SetestSelftest'
 $dir = "$sb\bp\$name"; $sbc = "$dir\bp.sbc"
 Copy-Item "$realBp\$Source" $dir -Recurse
@@ -353,7 +353,7 @@ Check "watcher saw the full-path (outside the scripts folder) deploy of OW" ($wo
 $app2 = "$sb\app2"; New-Item -ItemType Directory $app2 | Out-Null
 Copy-Item (Join-Path (Split-Path $x) '*') $app2 -Exclude settings.json, setest.log
 Set-Content "$app2\settings.json" '{ "TestPrefix": "TEST-", "StableMs": 1500, "Scripts": [ { "Code": "FS", "Name": "Flight Systems", "Repo": "x", "Project": "x", "Deploy": "y" } ] }' -Encoding UTF8
-$r = Run "$app2\SETest.exe" @('project', 'list')
+$r = Run "$app2\SEBlueprintOrganizer.exe" @('project', 'list')
 $mj = Get-Content "$app2\settings.json" -Raw
 Check "old settings.json migrates: ProjectFolders added, script map dropped" ($mj -match 'ProjectFolders' -and $mj -notmatch '"Scripts"' -and $r.Out -match '(?m)^FS ')
 Remove-Item $app2 -Recurse -Force
@@ -364,7 +364,7 @@ Copy-Item (Join-Path (Split-Path $x) '*') $app3 -Exclude settings.json, setest.l
 $s3 = [ordered]@{}; foreach ($pr in (Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json).PSObject.Properties) { $s3[$pr.Name] = $pr.Value }
 $s3.BlueprintsDir = "$sb\bp3"; $s3.ProjectFolders = @("$sb\proj\FS")
 WriteJson $s3 "$app3\settings.json"
-$x3 = "$app3\SETest.exe"; $bi = "$app3\bpindex.json"
+$x3 = "$app3\SEBlueprintOrganizer.exe"; $bi = "$app3\bpindex.json"
 Copy-Item "$realBp\$Source" "$sb\bp3\Alpha one" -Recurse
 Copy-Item "$realBp\$CdSource" "$sb\bp3\Beta two" -Recurse
 Copy-Item "$realBp\$Source" "$sb\bp3\Gamma gz" -Recurse
@@ -463,7 +463,7 @@ foreach ($bad in @('Dock Ship','Dock_Ship','Dock.Ship','../x','Dock--Ship','-Doc
   Check "copy rejects setup '$bad'" ($r.Code -eq 1 -and $r.Out -match 'letters, digits and dashes') $r.Out
 }
 $r = Run $x @('copy')
-Check "copy without args -> exit 1 and a usage line" ($r.Code -eq 1 -and $r.Out -match 'Usage: setest copy')
+Check "copy without args -> exit 1 and a usage line" ($r.Code -eq 1 -and $r.Out -match 'Usage: bpo copy')
 $r = Run $x @('copy', 'CrawlerSrc', '--setup', 'DockShip')
 Check "copy without --code -> exit 1" ($r.Code -eq 1)
 $r = Run $x @('copy', 'CrawlerSrc', '--code', 'FS', '--setup', 'DockShip')
@@ -607,7 +607,7 @@ Copy-Item (Join-Path (Split-Path $x) '*') $app5 -Exclude settings.json, setest.l
 $s5 = [ordered]@{}; foreach ($pr in (Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json).PSObject.Properties) { $s5[$pr.Name] = $pr.Value }
 $s5.BlueprintsDir = "$sb\bp5"
 WriteJson $s5 "$app5\settings.json"
-$x5 = "$app5\SETest.exe"
+$x5 = "$app5\SEBlueprintOrganizer.exe"
 foreach ($n in 'Nau', 'Nau_5', 'Nau_6', 'IFV_4', 'IFV_4_1', 'IFV_4_2', 'Ship', 'Ship - Copy', 'Lone_2') { Copy-Item "$realBp\$Source" "$sb\bp5\$n" -Recurse; Remove-Item "$sb\bp5\$n\bp.sbcB5" -ErrorAction SilentlyContinue }
 (Get-Item "$sb\bp5\Nau\bp.sbc").LastWriteTime = [datetime]'2026-01-01 10:00'
 (Get-Item "$sb\bp5\Nau_5\bp.sbc").LastWriteTime = [datetime]'2026-02-01 10:00'
@@ -963,7 +963,7 @@ Check "line match: apply appended the exact line after the existing text; the pa
 # ambiguity, optional, bad value
 $f = TgCopy 'TEST-FS-TgAmb'; $h = Hash $f
 $r = Run $x @('check-setup', 'TEST-FS-TgAmb')
-Check "two timers could take the tag: SETest will not guess (MISSING, exit 2), says to narrow the item" ($r.Code -eq 2 -and $r.Out -match 'MISSING\s+\[FS\] Timer tagged \[T11\]' -and $r.Out -match 'will not guess') $r.Out
+Check "two timers could take the tag: SEBlueprintOrganizer will not guess (MISSING, exit 2), says to narrow the item" ($r.Code -eq 2 -and $r.Out -match 'MISSING\s+\[FS\] Timer tagged \[T11\]' -and $r.Out -match 'will not guess') $r.Out
 $null = Run $x @('apply-setup', 'TEST-FS-TgAmb')
 Check "ambiguous tag: apply writes nothing to blocks" ((Hash $f) -eq $h)
 $f = TgCopy 'TEST-FS-TgOpt'; $h = Hash $f

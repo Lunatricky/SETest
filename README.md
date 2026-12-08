@@ -1,4 +1,4 @@
-# SETest
+# SE Blueprint Organizer
 
 Space Engineers script test runner for the Lunatricky scripts (Flight Systems, Combat Systems, Hive Systems, GPS Manager, System Manager, Railgun-GAU).
 
@@ -8,7 +8,7 @@ It puts the script MDK deployed into the programmable block of your test bluepri
 
 ## SE Blueprint Organizer (v1)
 
-The window is now **SE Blueprint Organizer**; the command line keeps the `setest` name. The previous window (push, watcher, groups, families) is still there under **Tools > Legacy SETest window**.
+The window is now **SE Blueprint Organizer**; the command line keeps the `bpo` name. The previous window (push, watcher, groups, families) is still there under **Tools > Legacy push / watcher window**.
 
 - **Library**: every blueprint under `BlueprintsDir` (local), at any folder depth. `.history` and `_setest-backup` are skipped, and a folder with a `bp.sbc` is a blueprint (its subfolders are not scanned). Left: scripts with counts (exact project codes only, from the sidecar `scripts`, PB stamps and the project's PB tag; free-form tags never count) and the folder tree. Right: blueprints grouped by family with badges (exact / near duplicates, canonical ★, no recipe.json, script current ✓ or behind ↑). Double-click for details.
 - **Script view**: pick a script on the left. Every blueprint carrying that code is listed with a tick box; **Update all ticked** runs Update scripts on each ticked grid independently (own snapshot, own Custom Data merge, own result).

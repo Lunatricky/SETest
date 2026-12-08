@@ -4,10 +4,10 @@
      history = sandbox\Blueprints\.history, IngameScriptsDir = sandbox\scripts),
    - copies a few real blueprints and the FS manifest + recipe.json into the sandbox (read-only from the source),
    - checks the real source blueprints are byte-identical afterwards.
-  Usage: powershell -ExecutionPolicy Bypass -File tools\bpo-selftest.ps1 [-Exe src\SETest\bin\Debug\SETest.exe] [-Format auto|zip|7z]
+  Usage: powershell -ExecutionPolicy Bypass -File tools\bpo-selftest.ps1 [-Exe src\SEBlueprintOrganizer\bin\Debug\SEBlueprintOrganizer.exe] [-Format auto|zip|7z]
 #>
 param(
-  [string]$Exe = "$PSScriptRoot\..\src\SETest\bin\Debug\SETest.exe",
+  [string]$Exe = "$PSScriptRoot\..\src\SEBlueprintOrganizer\bin\Debug\SEBlueprintOrganizer.exe",
   [string]$Format = "auto"
 )
 $ErrorActionPreference = 'Stop'
@@ -50,7 +50,7 @@ WriteJson ([ordered]@{
   WatcherCustomData = 'none'; GitExe = 'git'; WatcherOnWithWindow = $false; SnapshotsPerFamily = 2; SnapshotFormat = $Format
   ProjectFolders = @("$sb\proj\FS", "$sb\proj\GM", "$sb\proj\CS")
 }) "$sb\app\settings.json"
-$x = "$sb\app\SETest.exe"
+$x = "$sb\app\SEBlueprintOrganizer.exe"
 New-Item -ItemType Directory "$local\Ships", "$local\Drones", "$local\Missiles", "$local\Weapons\Old", "$local\_setest-backup" -Force | Out-Null
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy" -Recurse
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Drones\Survey Drone" -Recurse
