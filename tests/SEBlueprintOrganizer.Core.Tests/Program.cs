@@ -50,6 +50,8 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("Thumbs", ThumbTests),
                 new KeyValuePair<string, Action>("LegacyBackups", LegacyTests),
                 new KeyValuePair<string, Action>("WorkshopThumb", WorkshopThumbTests),
+                new KeyValuePair<string, Action>("DupFamilyTick", DupFamilyTickTests),
+                new KeyValuePair<string, Action>("LibraryView", LibraryViewTests),
             };
             foreach (var t in tests)
             {
@@ -484,6 +486,65 @@ namespace SEBlueprintOrganizer.Core.Tests
             e.ResetThumb();
             Check("HasThumb after reset", e.HasThumb);
             Check("snapshot thumb readable", h.ReadBytes(h.Snapshot(dir, "x", "Pic"), Thumbs.FileName).Length == 308);
+        }
+
+        static void DupFamilyTickTests()
+        {
+            Func<string, string, long, BpEntry> E = (name, hash, ticks) => new BpEntry { Name = name, Path = "C:\\x\\" + name, RelPath = name, Blocks = 1000, GridHash = hash, SbcTicks = ticks };
+            var g = new DupGroup { Exact = true, Title = "Ship" };
+            var a = E("Ship", "h", 10); var b = E("Ship_1", "h", 30); var c = E("Ship old", "h", 20);
+            g.Members.Add(new DupMember { E = a, Baseline = true }); g.Members.Add(new DupMember { E = b }); g.Members.Add(new DupMember { E = c });
+            var ticked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            Eq("nothing ticked -> None", TickState.None, DupTicks.HeaderState(g, ticked));
+            var cand = DupTicks.Candidates(g);
+            Check("candidates are all but the newest (Ship_1)", cand.Count == 2 && !cand.Contains(b.Path) && cand.Contains(a.Path) && cand.Contains(c.Path), string.Join(",", cand));
+            Eq("tick family -> All", TickState.All, DupTicks.Toggle(g, ticked));
+            Check("newest stays unticked", !ticked.Contains(b.Path) && ticked.Count == 2);
+            Eq("untick family -> None", TickState.None, DupTicks.Toggle(g, ticked));
+            Eq("untick clears all", 0, ticked.Count);
+            ticked.Add(c.Path);
+            Eq("one of two candidates -> Some (mixed)", TickState.Some, DupTicks.HeaderState(g, ticked));
+            Eq("mixed + click -> All", TickState.All, DupTicks.Toggle(g, ticked));
+            ticked.Add(b.Path);
+            Eq("newest ticked by hand too -> Some", TickState.Some, DupTicks.HeaderState(g, ticked));
+            Eq("mixed with newest + click -> All, newest dropped", TickState.All, DupTicks.Toggle(g, ticked));
+            Check("newest dropped", !ticked.Contains(b.Path));
+            ticked.Add("C:\\x\\Unrelated");
+            Eq("ticks outside the family do not matter", TickState.All, DupTicks.HeaderState(g, ticked));
+            Eq("toggle off leaves other families alone", TickState.None, DupTicks.Toggle(g, ticked));
+            Check("other family's tick kept", ticked.Count == 1 && ticked.Contains("c:\\x\\unrelated"));
+            a.Canonical = true;
+            cand = DupTicks.Candidates(g);
+            Check("canonical member is never ticked", cand.Count == 1 && cand[0] == c.Path, string.Join(",", cand));
+            var two = new DupGroup { Exact = true, Title = "Reliant" };
+            two.Members.Add(new DupMember { E = E("Reliant 2nd oldest", "z", 50), Baseline = true }); two.Members.Add(new DupMember { E = E("Reliant oldest", "z", 40) });
+            Eq("baseline status names the copy", "has an exact duplicate: Reliant oldest", DupTicks.BaselineStatus(two));
+            two.Members.Add(new DupMember { E = E("R3", "z", 1) }); two.Members.Add(new DupMember { E = E("R4", "z", 1) });
+            Eq("baseline status with several copies", "has 3 exact duplicates: Reliant oldest, R3 +1 more", DupTicks.BaselineStatus(two));
+            Eq("empty group -> None", TickState.None, DupTicks.HeaderState(new DupGroup(), ticked));
+        }
+
+        static void LibraryViewTests()
+        {
+            Func<string, string, string[], BpEntry> E = (name, rel, codes) => new BpEntry { Name = name, Path = "C:\\l\\" + rel.Replace('/', '\\'), RelPath = rel, Codes = codes.ToList() };
+            var all = new List<BpEntry> { E("A", "A", new[] { "FS" }), E("B", "Ships/B", new[] { "FS", "CS" }), E("C", "Ships/Old/C", new string[0]), E("D", "Bases/D", new[] { "CS" }) };
+            var v = new LibraryView();
+            Eq("default shows all", 4, v.Filter(all).Count());
+            v.SelectScript("FS");
+            Eq("script shows every grid with it, any folder", "A,B", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            Check("script resets the folder to all", v.Folder == null);
+            v.SelectFolder("Ships");
+            Check("folder clears the script filter", v.Code == null);
+            Eq("folder lists its subtree", "B,C", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.SelectFolder("");
+            Eq("local root lists only direct children", "A", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            v.SelectScript("cs");
+            Eq("script match ignores case", "B,D", string.Join(",", v.Filter(all).Select(e => e.Name)));
+            Eq("search narrows inside the script", "D", string.Join(",", v.Filter(all, "bases").Select(e => e.Name)));
+            v.ClearScript();
+            Check("clear script -> all", v.Code == null && v.Folder == null && v.Filter(all).Count() == 4);
+            v.SelectFolder("Ship");
+            Eq("folder prefix needs a slash (Ship is not Ships)", 0, v.Filter(all).Count());
         }
 
         static void WorkshopThumbTests()
