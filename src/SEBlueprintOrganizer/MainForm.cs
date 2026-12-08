@@ -23,7 +23,7 @@ namespace SEBlueprintOrganizer
         Label _lblTitle, _lblChars, _lblStamp, _lblTree, _note;
         Button _btnPushAll, _btnOther, _btnRefresh;
         CheckBox _chkCd, _chkWipe;
-        Button _btnAdd, _btnClose, _btnAddGroup, _btnSetup, _btnSidecar;
+        Button _btnAdd, _btnClose, _btnSetup, _btnSidecar;
         DataGridView _grid, _ggrid;
         LinkLabel _missingLink;
         ContextMenuStrip _rowMenu;
@@ -129,23 +129,14 @@ namespace SEBlueprintOrganizer
             };
             var btns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 74, Padding = new Padding(10, 6, 0, 0), WrapContents = true };
             _btnAdd = Theme.Button("Add project…");
-            _btnAddGroup = Theme.Button("Add group…");
             _btnClose = Theme.Button("Close project");
-            foreach (var b in new[] { _btnAdd, _btnAddGroup, _btnClose }) b.Margin = new Padding(0, 0, 6, 6);
+            foreach (var b in new[] { _btnAdd, _btnClose }) b.Margin = new Padding(0, 0, 6, 6);
             var tip0 = new ToolTip();
             tip0.SetToolTip(_btnAdd, "Open an MDK project folder. If it has no setest.json you can create one.");
-            tip0.SetToolTip(_btnAddGroup, "A group is several scripts tested together (for example MS + MG + TC). Saved in settings.json.");
-            tip0.SetToolTip(_btnClose, "Remove the selected project or group from this list. Nothing is deleted.");
+            tip0.SetToolTip(_btnClose, "Remove the selected project from this list. Nothing is deleted.");
             _btnAdd.Click += (o, e) => AddProject();
-            _btnAddGroup.Click += (o, e) => AddGroup(null);
             _btnClose.Click += (o, e) => CloseProject();
-            btns.Controls.Add(_btnAdd); btns.Controls.Add(_btnAddGroup); btns.Controls.Add(_btnClose);
-            var gm = new ContextMenuStrip { BackColor = Theme.Panel, ForeColor = Theme.Txt, ShowImageMargin = false };
-            gm.Items.Add("Edit group…").Click += (o, e) => { if (CurrentGroup != null) AddGroup(CurrentGroup); };
-            gm.Items.Add("Remove").Click += (o, e) => CloseProject();
-            _scripts.MouseDown += (o, e) => { if (e.Button == MouseButtons.Right) { var i = _scripts.IndexFromPoint(e.Location); if (i >= 0 && !(_scripts.Items[i] is SideHeader)) _scripts.SelectedIndex = i; } };
-            gm.Opening += (o, e) => { if (CurrentGroup == null) e.Cancel = true; };
-            _scripts.ContextMenuStrip = gm;
+            btns.Controls.Add(_btnAdd); btns.Controls.Add(_btnClose);
             side.Controls.Add(_scripts); side.Controls.Add(btns); side.Controls.Add(legend);
             return side;
         }
@@ -466,11 +457,6 @@ namespace SEBlueprintOrganizer
             _scripts.Items.Clear();
             _scripts.Items.Add(new SideHeader { Text = "PROJECTS" });
             foreach (var d in S.Projects) _scripts.Items.Add(d);
-            if (S.Groups.Count > 0)
-            {
-                _scripts.Items.Add(new SideHeader { Text = "GROUPS" });
-                foreach (var g in S.Groups) _scripts.Items.Add(g);
-            }
             int idx = -1;
             for (int i = 0; i < _scripts.Items.Count; i++)
             {
@@ -485,50 +471,16 @@ namespace SEBlueprintOrganizer
 
         void AddProject()
         {
-            using (var fb = new FolderBrowserDialog { Description = "Pick the MDK project folder (the one with the .csproj)", ShowNewFolderButton = false })
-            {
-                var repos = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "source", "repos");
-                if (Directory.Exists(repos)) fb.SelectedPath = repos;
-                if (fb.ShowDialog(this) != DialogResult.OK) return;
-                var folder = fb.SelectedPath;
-                var mp = Manifest.PathIn(folder);
-                if (!File.Exists(mp))
-                {
-                    if (Manifest.FindCsproj(folder) == null &&
-                        MessageBox.Show(this, "There is no .csproj in this folder. MDK projects keep setest.json next to the .csproj.\n\nUse this folder anyway?", "No .csproj here", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
-                        return;
-                    using (var f = new NewProjectForm(folder, S))
-                    {
-                        if (f.ShowDialog(this) != DialogResult.OK) return;
-                        try { f.Result.Save(mp); Log.Info("Wrote " + mp + " (not committed)"); }
-                        catch (Exception ex) { MessageBox.Show(this, ex.Message, "Could not write setest.json", MessageBoxButtons.OK, MessageBoxIcon.Error); return; }
-                    }
-                }
-                string err;
-                var p = S.AddProject(folder, out err);
-                if (p == null) { MessageBox.Show(this, err, "Add project", MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
-                ReloadList(p);
-                RestartWatcherIfOn();
-                RefreshAll();
-            }
+            var p = ProjectActions.Add(this, S);
+            if (p == null) return;
+            ReloadList(p);
+            RestartWatcherIfOn();
+            RefreshAll();
         }
 
         void CloseProject()
         {
-            var grp = CurrentGroup;
-            if (grp != null)
-            {
-                if (MessageBox.Show(this, "Remove group " + grp.CodeU + " · " + grp.DisplayName + "?\n\nOnly the group entry in settings.json is removed. Its member projects, blueprints and backups are not touched.", "Remove group", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-                S.RemoveGroup(grp.CodeU);
-                ReloadList();
-                RestartWatcherIfOn();
-                RefreshAll();
-                return;
-            }
-            var d = Current;
-            if (d == null) return;
-            if (MessageBox.Show(this, "Close " + d.Code + " · " + d.Name + "?\n\nIt is only removed from this list. No files, blueprints or backups are deleted, and its setest.json stays in the project folder.", "Close project", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
-            S.RemoveProject(d.Code);
+            if (!ProjectActions.Close(this, S, Current)) return;
             ReloadList();
             RestartWatcherIfOn();
             RefreshAll();

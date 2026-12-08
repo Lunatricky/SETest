@@ -159,17 +159,6 @@ namespace SEBlueprintOrganizer
             finally { Cursor = Cursors.Default; if (mode == CustomDataMode.WipeAll) _chkWipe.Checked = false; RefreshPush(); }
         }
 
-        void AddGroup(GroupDef edit)
-        {
-            using (var f = new GroupForm(S, edit))
-            {
-                if (f.ShowDialog(this) != DialogResult.OK) return;
-                ReloadList(f.Result);
-                RestartWatcherIfOn();
-                RefreshAll();
-            }
-        }
-
         string CodeFor(string dir)
         {
             string c, st;

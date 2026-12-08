@@ -310,7 +310,7 @@ namespace SEBlueprintOrganizer
             if (src == null) { MessageBox.Show(this, "Select a blueprint in the list first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (_pusher == null || _projects == null || _projects.Count == 0)
             { MessageBox.Show(this, "Open a script project first.", "Make test copy", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
-            using (var d = new CopyTestForm(_projects, _pusher.S.Groups, _preferredCode, src, _prefix))
+            using (var d = new CopyTestForm(_projects, null, _preferredCode, src, _prefix))
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 try

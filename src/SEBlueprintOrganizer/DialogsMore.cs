@@ -382,7 +382,6 @@ namespace SEBlueprintOrganizer
             top.Controls.Add(new Label { Text = "For", Left = 12, Top = 38, Width = 30, ForeColor = Theme.Dim });
             _target = new ComboBox { Left = 46, Top = 34, Width = 220, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat };
             foreach (var pr in p.S.Projects) _target.Items.Add(pr.Code);
-            foreach (var g in p.S.Groups) _target.Items.Add(g.CodeU);
             top.Controls.Add(_target);
             top.Controls.Add(new Label { Text = "Setup", Left = 280, Top = 38, Width = 44, ForeColor = Theme.Dim });
             _setup = new ComboBox { Left = 328, Top = 34, Width = 220, DropDownStyle = ComboBoxStyle.DropDownList, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat };
