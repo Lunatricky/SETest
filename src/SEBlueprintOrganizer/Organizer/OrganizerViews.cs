@@ -47,7 +47,7 @@ namespace SEBlueprintOrganizer
                 side.Controls.Add(b);
                 return b;
             };
-            act("Update scripts…", true, () => UpdateScripts(new List<BpEntry> { _detailEntry }, _code));
+            act("Update scripts…", true, () => UpdateScripts(new List<BpEntry> { _detailEntry }, CodeFilter()));
             _dApply = act("Apply recipe…", false, () => ApplyRecipe());
             _dAssign = act("Assign script to PBs…", false, () => AssignScript(_detailEntry));
             act("Static test / Runtime test…", false, () => OpenTests(_detailEntry));

@@ -43,25 +43,31 @@ namespace SEBlueprintOrganizer
     {
         readonly OrganizerForm F;
         readonly List<BpEntry> T;
-        readonly string Code;
+        readonly List<string> Codes;   // the ticked scripts (null = every script on each grid)
+        string Code { get { return Codes != null && Codes.Count == 1 ? Codes[0] : null; } }
         public UpdateOptions Options;
         CheckBox _reset, _wipe, _force;
         DataGridView _codes, _merge;
         Label _mergeNote;
         int _previewGen;
 
-        public UpdateDialog(OrganizerForm f, List<BpEntry> targets, string code)
+        public UpdateDialog(OrganizerForm f, List<BpEntry> targets, string code) : this(f, targets, code == null ? null : new List<string> { code }) { }
+
+        public UpdateDialog(OrganizerForm f, List<BpEntry> targets, List<string> codeList)
         {
-            F = f; T = targets; Code = code;
+            F = f; T = targets; Codes = codeList != null && codeList.Count == 0 ? null : codeList;
+            var code = Code;
             var single = targets.Count == 1;
+            var plan = UpdatePlan.Build(targets, Codes);
             Text = "Update scripts";
             Dlg.Sizable(this, 1060, single ? 700 : 560);
 
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
-            top.Controls.Add(Dlg.Title(single ? "Update scripts · " + targets[0].Name : "Update scripts · " + targets.Count + " blueprints" + (code != null ? " carrying " + code : "")));
-            var codes = code != null ? code : "every project code found on the grid";
+            top.Controls.Add(Dlg.Title(single ? "Update scripts · " + targets[0].Name : "Update scripts · " + UpdatePlan.Summary(plan) + (Codes != null ? "  (" + string.Join(", ", Codes) + ")" : "")));
+            var codes = Codes != null ? string.Join(" + ", Codes) : "every project code found on the grid";
             top.Controls.Add(Dlg.Note("Pushes the local build of " + codes + " into the tagged PBs (projected copies too). Custom Data: only missing keys of the script's own sections are filled from recipe.json; player values and key order stay. " +
-                "Each blueprint: snapshot to .history → write → read back and check → restore from the snapshot if the check fails."));
+                "Each blueprint: one snapshot to .history before its first write → write all its scripts → read back and check → restore from the snapshot if the check fails."));
+            if (!single) top.Controls.Add(Dlg.Note(UpdatePlan.Summary(plan) + ". One snapshot per blueprint, one results window at the end.", Theme.Txt));
 
             var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = single ? 4 : 2, BackColor = Theme.Bg };
             body.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -108,12 +114,13 @@ namespace SEBlueprintOrganizer
                 body.Controls.Add(Theme.Label("Blueprints (each one independent: own snapshot, merge and result)", Theme.Txt, Theme.UiBold), 0, 0);
                 OrganizerForm.AddCol(_codes, "bp", "Blueprint", 300);
                 OrganizerForm.AddCol(_codes, "folder", "Folder", 200);
-                OrganizerForm.AddCol(_codes, "codes", "Codes on grid", 160);
-                OrganizerForm.AddCol(_codes, "pb", "Stamp now", 200, fill: true);
-                foreach (var e in targets)
+                OrganizerForm.AddCol(_codes, "codes", "Scripts to update", 160);
+                OrganizerForm.AddCol(_codes, "pb", "Stamp now", 260, fill: true);
+                foreach (var row in plan)
                 {
-                    var pb = e.Pbs == null ? null : e.Pbs.FirstOrDefault(x => code != null && string.Equals(x.Code, code, StringComparison.OrdinalIgnoreCase));
-                    _codes.Rows.Add(e.Name, LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath), string.Join(", ", e.Codes), pb == null ? "" : pb.Stamp ?? "");
+                    var e = row.E;
+                    var stamps = row.Codes.Select(c => { var pb = e.Pbs == null ? null : e.Pbs.FirstOrDefault(x => string.Equals(x.Code, c, StringComparison.OrdinalIgnoreCase)); return pb == null || string.IsNullOrEmpty(pb.Stamp) ? null : pb.Stamp.StartsWith(c + " ", StringComparison.OrdinalIgnoreCase) ? pb.Stamp : c + " " + pb.Stamp; }).Where(x => x != null);
+                    _codes.Rows.Add(e.Name, LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath), string.Join(", ", row.Codes), string.Join(" · ", stamps));
                 }
                 body.Controls.Add(_codes, 0, 1);
             }
@@ -134,7 +141,7 @@ namespace SEBlueprintOrganizer
             _force.CheckedChanged += (o, e) => Preview();
 
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 10, 0, 0) };
-            var ok = Theme.Button(single ? "Snapshot and update" : "Snapshot and update " + targets.Count + " blueprints", true);
+            var ok = Theme.Button(single ? "Snapshot and update" : "Snapshot and update " + UpdatePlan.Short(plan), true);
             ok.Click += (o, e) => { Options = MakeOptions(false); DialogResult = DialogResult.OK; };
             var cancel = Theme.Button("Cancel");
             cancel.Click += (o, e) => { DialogResult = DialogResult.Cancel; };
@@ -152,7 +159,7 @@ namespace SEBlueprintOrganizer
         {
             return new UpdateOptions
             {
-                Codes = Code == null ? null : new List<string> { Code },
+                Codes = Codes == null ? null : T.Count == 1 ? (UpdatePlan.CodesFor(T[0], Codes) ?? Codes) : Codes,
                 ResetOwnSections = _reset.Checked, WipeAll = _wipe.Checked, Force = _force.Checked, DryRun = dry,
             };
         }
