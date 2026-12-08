@@ -16,6 +16,7 @@ function Check($name, [bool]$cond, $detail = '') {
   if ($cond) { $script:pass++; Write-Host "PASS  $name" -ForegroundColor Green }
   else { $script:fail++; Write-Host "FAIL  $name $detail" -ForegroundColor Red }
 }
+$env:BPO_NO_PROMPT = '1'   # never wait for an answer in the sandbox
 function Run([string[]]$a) { $ErrorActionPreference = 'Continue'; $o = & $x @a 2>&1 | ForEach-Object { "$_" } | Out-String; @{ Code = $LASTEXITCODE; Out = $o } }
 function Hash($f) { (Get-FileHash $f -Algorithm SHA256).Hash }
 function WriteJson($obj, $path) { ($obj | ConvertTo-Json -Depth 6) | Set-Content $path -Encoding UTF8 }
@@ -178,8 +179,14 @@ $r = Run @('tag', 'Ships/Bushy v2test', '--code', 'FS', '--pb', '#0')
 Check "tag writes [FS] with a snapshot" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $r.Out -match 'snapshot' -and ([IO.File]::ReadAllText($v2) -match '\[FS\]')) $r.Out
 $r = Run @('pbs', 'Ships/Bushy v2test')
 Check "pbs shows FS on #0" ($r.Out -match '#0\s.*FS') $r.Out
+$hv = Hash $v2
 $r = Run @('tag', 'Ships/Bushy v2test', '--code', 'CS', '--pb', '#0')
-Check "a PB with another project's tag is refused" ($r.Code -eq 1 -and $r.Out -match 'already carries') $r.Out
+Check "a PB with another project's tag: asks (exit 2), nothing written" ($r.Code -eq 2 -and $r.Out -match 'carries FS' -and $r.Out -match '--force' -and (Hash $v2) -eq $hv) $r.Out
+$r = Run @('tag', 'Ships/Bushy v2test', '--code', 'CS', '--pb', '#0', '--force')
+$t = [IO.File]::ReadAllText($v2)
+Check "tag --force replaces the FS tag: PB named 'Programmable Block [CS]'" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $t -match '<CustomName>Programmable Block \[CS\]</CustomName>' -and $t -notmatch '\[FS\]') $r.Out
+$r = Run @('tag', 'Ships/Bushy v2test', '--code', 'FS', '--pb', '#0', '--force')
+Check "tag back to FS" ($r.Code -eq 0 -and ([IO.File]::ReadAllText($v2) -match '<CustomName>Programmable Block \[FS\]</CustomName>')) $r.Out
 $r = Run @('update', 'Ships/Bushy v2test')
 Check "Update scripts finds the newly tagged PB" ($r.Code -eq 0 -and $r.Out -match 'UPDATED') $r.Out
 
@@ -254,6 +261,10 @@ Check "deleted restore from the legacy zip keeps the zip" ($r.Code -eq 0 -and (T
 Check "_setest-backup unchanged by list, import, purge and restore" ((& $tree) -eq $t0)
 # left untagged for the GUI shots (Assign script dialog)
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy fresh" -Recurse
+# carries CS, for the GUI shots (tag-replace confirmation when assigning FS)
+Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy cs" -Recurse
+$r = Run @('tag', 'Ships/Bushy cs', '--code', 'CS', '--pb', '#0')
+Check "setup: Bushy cs tagged [CS]" ($r.Code -eq 0 -and ([IO.File]::ReadAllText("$local\Ships\Bushy cs\bp.sbc") -match '<CustomName>Programmable Block \[CS\]</CustomName>')) $r.Out
 
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }

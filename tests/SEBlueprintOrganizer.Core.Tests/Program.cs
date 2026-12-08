@@ -354,7 +354,9 @@ namespace SEBlueprintOrganizer.Core.Tests
             var dry = PbTagging.Tag(h, dir, fs, new[] { 0 }, all, true);
             Check("dry run: preview, file unchanged", dry.Status == "Preview" && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), dry.ToString());
             var bad = PbTagging.Tag(h, dir, fs, new[] { 1 }, all);
-            Check("PB with another project's tag refused, nothing written", !bad.Ok && bad.Message.Contains("[CS]") && bad.Snapshot == null && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), bad.ToString());
+            Check("PB with another project's tag: needs confirmation, nothing written", bad.NeedsConfirm && bad.Status == "NeedsConfirm" && !bad.Ok && bad.Message.Contains("[CS]") && bad.Snapshot == null && File.ReadAllBytes(Path.Combine(dir, "bp.sbc")).SequenceEqual(before), bad.ToString());
+            var conf = PbTagging.Conflicts(dir, fs, new[] { 0, 1 }, all);
+            Check("Conflicts lists #1 (CS) only, with the new name", conf.Count == 1 && conf[0].Index == 1 && conf[0].OtherCodes.SequenceEqual(new[] { "CS" }) && conf[0].NewName == "Programmable Block [FS]", string.Join("; ", conf));
             var none = PbTagging.Tag(h, dir, fs, new[] { 7 }, all);
             Check("missing PB number refused", !none.Ok && none.Message.Contains("#7"), none.ToString());
             var r = PbTagging.Tag(h, dir, fs, new[] { 0, 2 }, all);
@@ -362,7 +364,7 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("bp.sbcB5 deleted", r.B5Deleted && !File.Exists(Path.Combine(dir, "bp.sbcB5")));
             var bp = BlueprintFile.Load(dir);
             Check("#0 now named 'Programmable Block [FS]'", bp.Pbs[0].DisplayName == "Programmable Block [FS]", bp.Pbs[0].DisplayName);
-            Check("#2 (projected) tagged", bp.Pbs[2].DisplayName == "Drone PB [FS]", bp.Pbs[2].DisplayName);
+            Check("#2 (projected) custom name reset to the default, then tagged", bp.Pbs[2].DisplayName == "Programmable Block [FS]", bp.Pbs[2].DisplayName);
             Check("#1 untouched", bp.Pbs[1].DisplayName == "Helm [CS]" && bp.Pbs[1].Program.StartsWith("// CS 1111111"));
             Eq("block count unchanged", 5, bp.AllBlocks().Count());
             bp.Release();
@@ -371,6 +373,20 @@ namespace SEBlueprintOrganizer.Core.Tests
             var again = PbTagging.Tag(h, dir, fs, new[] { 0 }, all);
             Eq("tagging again changes nothing", "Unchanged", again.Status);
             Check("index sees FS on the grid now", Library.CodesOf(BlueprintIndex.Parse(dir), all).Contains("FS"));
+
+            // replace another project's tag after confirmation
+            var rep = PbTagging.Tag(h, dir, fs, new[] { 1 }, all, false, null, true);
+            bp = BlueprintFile.Load(dir);
+            Check("confirmed replacement: 'Helm [CS]' -> 'Programmable Block [FS]', CS tag gone", rep.Status == "Written" && bp.Pbs[1].DisplayName == "Programmable Block [FS]" && !bp.Pbs[1].HasTag("[CS]"), rep + " / " + bp.Pbs[1].DisplayName);
+            Check("the script in the PB stays", bp.Pbs[1].Program.StartsWith("// CS 1111111"));
+            bp.Release();
+
+            // a custom name without any tag is reset too
+            var dir2 = WriteBp(Path.Combine(h.LocalRoot, "Ships", "Named"), Grid("Named", "0", Pb("My flight computer", 1)));
+            var rn = PbTagging.Tag(h, dir2, fs, new[] { 0 }, all);
+            bp = BlueprintFile.Load(dir2);
+            Check("custom name 'My flight computer' -> 'Programmable Block [FS]'", rn.Status == "Written" && bp.Pbs[0].DisplayName == "Programmable Block [FS]", bp.Pbs[0].DisplayName);
+            bp.Release();
         }
 
         static void ProjectionTests()

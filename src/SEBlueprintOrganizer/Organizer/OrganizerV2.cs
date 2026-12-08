@@ -109,7 +109,14 @@ namespace SEBlueprintOrganizer
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 var proj = d.Project; var picks = d.Picks; var push = d.PushAfter;
-                Bg("Tagging " + picks.Count + " PB(s) in " + e.Name, () => PbTagging.Tag(H, e.Path, proj, picks, S.Projects, false, e.Family), r =>
+                bool replace = false;
+                var conflicts = PbTagging.Conflicts(e.Path, proj, picks, S.Projects);
+                if (conflicts.Count > 0)
+                {
+                    using (var cd = new TagReplaceDialog(e.Name, proj, conflicts)) if (cd.ShowDialog(this) != DialogResult.Yes) return;
+                    replace = true;
+                }
+                Bg("Tagging " + picks.Count + " PB(s) in " + e.Name, () => PbTagging.Tag(H, e.Path, proj, picks, S.Projects, false, e.Family, replace), r =>
                 {
                     SetStatus(r.ToString());
                     if (!r.Ok) { MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning); return; }
@@ -169,8 +176,8 @@ namespace SEBlueprintOrganizer
             Text = "Assign script · " + e.Name;
             var top = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             top.Controls.Add(Dlg.Title("Assign a script to programmable blocks"));
-            top.Controls.Add(Dlg.Note("Tick the PBs that should run the script. Each gets the project's tag appended to its name (\"Programmable Block [FS]\"), which is what Update scripts looks for. " +
-                                      "The blueprint is snapshotted first, checked after the write and restored if the check fails. PBs that already carry another project's tag can't be picked (one script per PB).", Theme.Dim, 840));
+            top.Controls.Add(Dlg.Note("Tick the PBs that should run the script. Each PB's name is reset to its default block name and the project's tag is added (\"Programmable Block [FS]\"), which is what Update scripts looks for. " +
+                                      "A custom name is not kept. If a PB carries another project's tag you are asked before it is replaced (one script per PB). The blueprint is snapshotted first, checked after the write and restored if the check fails.", Theme.Dim, 840));
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 4, 0, 6) };
             bar.Controls.Add(Theme.Label("Project", Theme.Txt));
             _code = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 220, BackColor = Theme.Panel, ForeColor = Theme.Txt, FlatStyle = FlatStyle.Flat, Margin = new Padding(6, 0, 14, 0), AccessibleName = "Project" };
@@ -188,6 +195,7 @@ namespace SEBlueprintOrganizer
             OrganizerForm.AddCol(_g, "num", "#", 44, DataGridViewContentAlignment.MiddleRight);
             OrganizerForm.AddCol(_g, "name", "Programmable block", 230);
             OrganizerForm.AddCol(_g, "tags", "Project tags", 100);
+            OrganizerForm.AddCol(_g, "new", "Name after tagging", 190);
             OrganizerForm.AddCol(_g, "stamp", "Script stamp", 130);
             OrganizerForm.AddCol(_g, "where", "Where", 240, fill: true);
             _g.CellMouseClick += (o, ev) =>
@@ -228,11 +236,13 @@ namespace SEBlueprintOrganizer
             foreach (var r in _rows)
             {
                 bool other = p != null && r.Codes.Any(c => !string.Equals(c, p.Code, StringComparison.OrdinalIgnoreCase));
-                bool already = p != null && r.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase);
-                var i = _g.Rows.Add(already || keep.Contains(r.Index), "#" + r.Index, r.Name, r.Untagged ? "untagged" : r.CodesText,
+                var newName = p == null ? "" : r.DefaultName + " " + p.PbTag;
+                bool already = p != null && r.Name == newName;
+                var i = _g.Rows.Add(!already && keep.Contains(r.Index), "#" + r.Index, r.Name, r.Untagged ? "untagged" : r.CodesText, already ? "(already)" : newName,
                     r.Stamp ?? (r.HasProgram ? "(script, no stamp)" : "(empty)"), r.Projected ? "projection: " + r.Grid : "grid: " + r.Grid);
                 _g.Rows[i].Tag = r;
-                if (other || already) _g.Rows[i].ReadOnly = true;
+                if (already) _g.Rows[i].ReadOnly = true;
+                else if (other) _g.Rows[i].Cells["tags"].ToolTipText = "Carries another project's tag; you are asked before it is replaced";
             }
             if (_rows.Count == 0) _g.Rows.Add(false, "", "(no programmable blocks)", "", "", "");
             GridSort.Apply(_g);

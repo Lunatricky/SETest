@@ -23,15 +23,31 @@ namespace SEBlueprintOrganizer
 
         static int TagCmd(Pusher p, Args a)
         {
-            if (a.Pos.Count < 1 || a.Get("--code") == null || a.Get("--pb") == null) { Console.Error.WriteLine("Usage: bpo tag <blueprint> --code FS --pb #0[,#2] [--push] [--dry-run]"); return 1; }
+            if (a.Pos.Count < 1 || a.Get("--code") == null || a.Get("--pb") == null) { Console.Error.WriteLine("Usage: bpo tag <blueprint> --code FS --pb #0[,#2] [--push] [--force] [--dry-run]"); return 1; }
             var idx = LibIndex(p, a);
             var dir = FindBp(p, idx, a.Pos[0]);
             var proj = p.S.Find(a.Get("--code"));
             if (proj == null) { Console.Error.WriteLine(a.Get("--code") + " is not an open project"); return 1; }
             p.History.FamilyOf = FamilyLookup(idx);
-            var r = PbTagging.Tag(p.History, dir, proj, PbTagging.ParsePicks(a.Get("--pb")), p.S.Projects, a.Has("--dry-run"));
+            var picks = PbTagging.ParsePicks(a.Get("--pb"));
+            bool replace = a.Has("--force");
+            var r = PbTagging.Tag(p.History, dir, proj, picks, p.S.Projects, a.Has("--dry-run"), null, replace);
+            if (r.NeedsConfirm)
+            {
+                Console.WriteLine("These PBs carry another project's tag:");
+                foreach (var c in r.Conflicts) Console.WriteLine("  " + c);
+                if (!Interactive())
+                {
+                    Console.Error.WriteLine("Nothing written. Add --force to replace the other tag (the PB name is reset to its default name first).");
+                    return 2;
+                }
+                Console.Write("Replace the other tag and rename to the default name + " + proj.PbTag + "? [y/N] ");
+                var ans = (Console.ReadLine() ?? "").Trim().ToLowerInvariant();
+                if (ans != "y" && ans != "yes") { Console.WriteLine("Cancelled, nothing written."); return 2; }
+                r = PbTagging.Tag(p.History, dir, proj, picks, p.S.Projects, a.Has("--dry-run"), null, true);
+            }
             Console.WriteLine(r.Name + ": " + r.Status.ToUpperInvariant() + " - " + r.Message);
-            if (!r.Ok) return 1;
+            if (!r.Ok) return r.NeedsConfirm ? 2 : 1;
             if (a.Has("--push") && !a.Has("--dry-run"))
             {
                 var up = new ScriptUpdater(p.S, p.History) { FamilyOf = FamilyLookup(idx) };
@@ -40,6 +56,13 @@ namespace SEBlueprintOrganizer
                 return u.Status == "Failed" ? 1 : 0;
             }
             return 0;
+        }
+
+        /// <summary>True when a person can answer a question: input is not redirected and no test hook says otherwise.</summary>
+        static bool Interactive()
+        {
+            if (Environment.GetEnvironmentVariable("BPO_NO_PROMPT") == "1") return false;
+            try { return !Console.IsInputRedirected; } catch { return false; }
         }
 
         static int ProjectionsCmd(Pusher p, Args a)

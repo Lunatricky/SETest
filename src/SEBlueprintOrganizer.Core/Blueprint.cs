@@ -81,6 +81,19 @@ namespace SEBlueprintOrganizer.Core
             return name;
         }
 
+        /// <summary>Sets the block name (CustomName), creating the element if the block uses its default name.</summary>
+        public string SetCustomName(string name)
+        {
+            var cn = Child("CustomName");
+            if (cn != null) { cn.InnerText = name; return name; }
+            cn = El.OwnerDocument.CreateElement("CustomName", El.NamespaceURI);
+            cn.InnerText = name;
+            var anchor = Child("ShowOnHUD") ?? Child("ShowInTerminal") ?? Child("ShowInToolbarConfig") ?? Child("ShowInInventory")
+                         ?? Child("NumberInGrid") ?? Child("Enabled") ?? Child("Program");
+            BlueprintFile.InsertBefore(El, cn, anchor);
+            return name;
+        }
+
         public void SetProgram(string text)
         {
             var p = Child("Program");

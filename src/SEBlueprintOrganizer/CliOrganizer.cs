@@ -27,9 +27,11 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   bpo move <blueprint> <folder> move under local (folder relative to local, """" = local); sidecar source paths follow
   bpo delete <blueprint>... --yes   snapshot, then delete (no guards)
   bpo pbs <blueprint>           programmable blocks with their #number, grid, script stamp and project tags
-  bpo tag <blueprint> --code FS --pb #0[,#2] [--push] [--dry-run]
-                                   Assign script: append the project tag ([FS]) to the name of untagged PBs (snapshot, check,
-                                   restore on failure); --push then runs Update scripts for that code
+  bpo tag <blueprint> --code FS --pb #0[,#2] [--push] [--force] [--dry-run]
+                                   Assign script: reset each picked PB's name to its default block name and add the project tag
+                                   (""Programmable Block [FS]""; snapshot, check, restore on failure). A PB carrying another
+                                   project's tag needs a confirmation (asked in a console, else exit 2; --force skips the question);
+                                   --push then runs Update scripts for that code
   bpo projections <blueprint>   projectors, what their projections hold and how deep they nest
   bpo clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]
                                    remove projections (default --nested: only projections inside projected grids)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 
 namespace SEBlueprintOrganizer.Core
@@ -7,12 +8,15 @@ namespace SEBlueprintOrganizer.Core
     public class WriteOutcome
     {
         public string Dir, Name;
-        /// <summary>Written | Unchanged | Preview | Failed</summary>
+        /// <summary>Written | Unchanged | Preview | Failed | NeedsConfirm (Assign script: a picked PB carries another project's tag)</summary>
         public string Status;
         public string Message;
         public SnapshotInfo Snapshot;
         public bool Restored, B5Deleted;
-        public bool Ok { get { return Status != "Failed"; } }
+        public bool Ok { get { return Status != "Failed" && Status != "NeedsConfirm"; } }
+        /// <summary>Assign script: the picked PBs that carry another project's tag.</summary>
+        public List<TagConflict> Conflicts = new List<TagConflict>();
+        public bool NeedsConfirm;
         public override string ToString() { return Name + ": " + Status + " - " + Message; }
     }
 
