@@ -190,5 +190,50 @@ Call $f 'ShowDetail' @($detNo); Pump 1500; Shot $f '40-detail-no-b5'
 Call $f 'ShowDetail' @($detOld); Pump 1500; Shot $f '41-detail-old-b5'
 Call $f 'CloseDetail' @(); Pump 500
 $b5box.Checked = $false; Pump 500
+# ---- v6: workshop group, script filters and search, blueprint search, Find grids, project finder ----
+$wsBp = "$sbLocal\Ws\Sorter ship"
+if (Test-Path $wsBp) {
+  $older = "$sbLocal\Ws\Sorter older"; CopyBp $wsBp $older
+  $t = [IO.File]::ReadAllText("$older\bp.sbc"); [IO.File]::WriteAllText("$older\bp.sbc", $t.Replace('IsyCount', 'IsyCounter'))
+  Remove-Item "$older\setest-bp.json" -Force -ErrorAction SilentlyContinue
+}
+Call $f 'RefreshIndex' @(); Pump 6000
+Call $f 'Reload' @(); Pump 1500
+Call $f 'ClearScripts' @(); Pump 500
+Shot $f '42-scripts-all-with-workshop'
+$showWs = Get $f '_showWs'; $showAll = Get $f '_showAll'; $showLocal = Get $f '_showLocal'
+$showWs.Checked = $true; Pump 1000; Shot $f '43-scripts-workshop-only'
+$showLocal.Checked = $true; Pump 1000; Shot $f '44-scripts-local-only'
+$showAll.Checked = $true; Pump 500
+$ss = Get $f '_scriptSearch'; $ss.Text = 'sort'; Pump 1200; Shot $f '45-scripts-search'
+$ss.Text = ''; Pump 800
+$bs = Get $f '_searchBox'; $bs.Text = 'Sorter'; Pump 1500; Shot $f '46-blueprint-search'
+$bs.Text = ''; Pump 1000
+$wsType = $core.GetType('SEBlueprintOrganizer.Core.WorkshopScripts')
+$st = Get-Content "$App\settings.json" -Raw | ConvertFrom-Json
+$dirs = [Collections.Generic.List[string]]@($st.WorkshopContentDirs)
+$scan = $wsType.GetMethod('Scan').Invoke($null, @($null, $dirs, $null))
+$w9001 = $null; foreach ($w in $scan.Scripts) { if ($w.Id -eq '9001') { $w9001 = $w } }
+$gf = $core.GetType('SEBlueprintOrganizer.Core.GridFinder')
+$projects = $s.GetType().GetField('Projects').GetValue($s)
+$entries = $f.GetType().GetField('Entries', $BF).GetValue($f)
+function SInv($mi, $a) { $arr = New-Object 'object[]' $a.Count; for ($i = 0; $i -lt $a.Count; $i++) { $x = $a[$i]; if ($x -is [psobject]) { $x = $x.psobject.BaseObject }; $arr[$i] = $x }; $mi.Invoke($null, $arr) }
+if ($w9001 -ne $null) {
+  $src = (SInv $gf.GetMethod('ForWorkshop') @($w9001))
+  $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
+  Write-Host ("find ws:9001: " + $res.Summary)
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '47-find-grids-workshop'; $d.Close(); $d.Dispose()
+}
+$pusher = [Activator]::CreateInstance($core.GetType('SEBlueprintOrganizer.Core.Pusher'), @($s))
+$fsP = $s.Find('FS')
+$src = (SInv $gf.GetMethod('ForProject') @($pusher, $fsP, $null))
+$res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
+Write-Host ("find FS: " + $res.Summary)
+$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '48-find-grids-local'; $d.Close(); $d.Dispose()
+$pd = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectFinderDialog'), @($s))
+(Get $pd '_root').Text = (Split-Path $App)
+$pd.Show($f); Pump 3000; Shot $pd '49-project-finder'
+$pg = Get $pd '_g'; foreach ($row in $pg.Rows) { if (-not $row.Tag.Added) { $row.Cells['tick'].Value = $true } }; Call $pd 'Sync' @(); Pump 500; Shot $pd '50-project-finder-ticked'
+$pd.Close(); $pd.Dispose()
 $m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
 $f.Close(); Pump 500

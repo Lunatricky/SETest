@@ -34,7 +34,7 @@ $sb = Join-Path $env:TEMP 'bpo-sandbox'
 if (Test-Path $sb) { Remove-Item $sb -Recurse -Force }
 $local = "$sb\Blueprints\local"; $hist = "$sb\Blueprints\.history"
 New-Item -ItemType Directory "$sb\app", $local, "$sb\scripts\Flight Systems", "$sb\scripts\GM", "$sb\scripts\CS", "$sb\proj\FS", "$sb\proj\GM", "$sb\proj\CS" | Out-Null
-Copy-Item (Join-Path (Split-Path $Exe) '*') "$sb\app" -Exclude settings.json, setest.log, bpindex.json*
+Copy-Item (Join-Path (Split-Path $Exe) '*') "$sb\app" -Exclude settings.json, setest.log, bpindex.json*, workshop-titles.json
 Copy-Item $fsDeploy "$sb\scripts\Flight Systems\script.cs"
 Set-Content "$sb\scripts\GM\script.cs" "// fake GPS Manager`r`nvoid Main(){}" -Encoding UTF8
 Set-Content "$sb\scripts\CS\script.cs" "// fake Combat Systems`r`nvoid Main(){}" -Encoding UTF8
@@ -342,6 +342,107 @@ $r = Run @('b5', 'check')
 Check "after delete-stale: OldB5 is listed as missing" ($r.Out -match 'missing\s+B5Test/OldB5') $r.Out
 $r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--yes')
 Check "delete-stale again: nothing to do" ($r.Code -eq 0 -and $r.Out -match 'Nothing to do') $r.Out
+
+# ---------------- v6: workshop scripts, project finder, find grids ----------------
+function XmlEsc($t) { [Security.SecurityElement]::Escape($t) }
+# puts a program (and a name) into the first PB of a blueprint copy (sandbox only)
+function SetPb0($dir, $program, $name) {
+  $t = [IO.File]::ReadAllText("$dir\bp.sbc")
+  $m = [regex]::Match($t, '<MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_MyProgrammableBlock"[^>]*>.*?</MyObjectBuilder_CubeBlock>', 'Singleline')
+  if (-not $m.Success) { throw "no PB in $dir" }
+  $b = [regex]::Replace($m.Value, '<Program>.*?</Program>|<Program />', '', 'Singleline')
+  if ($b -match '<CustomName>') { $b = [regex]::Replace($b, '<CustomName>.*?</CustomName>', "<CustomName>$name</CustomName>", 'Singleline') }
+  else { $b = $b.Replace('</SubtypeName>', "</SubtypeName><CustomName>$name</CustomName>") }
+  $b = $b.Replace('</MyObjectBuilder_CubeBlock>', '<Program>' + (XmlEsc $program) + '</Program></MyObjectBuilder_CubeBlock>')
+  [IO.File]::WriteAllText("$dir\bp.sbc", $t.Replace($m.Value, $b))
+  Remove-Item "$dir\setest-bp.json" -Force -ErrorAction SilentlyContinue
+}
+function FakeWs($prefix, $parts, $v) {
+  $sb2 = New-Object Text.StringBuilder
+  [void]$sb2.Append("// $prefix Inventory Sorter`n// by Someone`n")
+  for ($i = 0; $i -lt $parts; $i++) {
+    [void]$sb2.Append("int ${prefix}Count$i = $($i * $v);`nvoid ${prefix}SortCargo$i(IMyCargoContainer box) {`n  Echo(""$prefix sorting part $i of the cargo"");`n  if (${prefix}Count$i > $i) ${prefix}Count$i--; else Me.CustomData = ""$prefix done $i"";`n}`n")
+  }
+  [void]$sb2.Append("void Main(string arg) { Echo(""$prefix running""); }`n")
+  $sb2.ToString()
+}
+$wsLib = "$sb\steamlib"; $wsContent = "$wsLib\steamapps\workshop\content\244850"
+New-Item -ItemType Directory "$wsContent\9001", "$wsContent\9002", "$wsContent\9003", "$wsContent\9004" -Force | Out-Null
+$wsText = FakeWs 'Isy' 30 1
+[IO.File]::WriteAllText("$wsContent\9001\Script.cs", $wsText.Replace("`n", "`r`n"))
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+$z = [IO.Compression.ZipFile]::Open("$wsContent\9002\123_legacy.bin", 'Create')
+$w = New-Object IO.StreamWriter(($z.CreateEntry('Script.cs')).Open()); $w.Write("// Zipped Old Script`r`nvoid Main(){}`r`n"); $w.Close(); $z.Dispose()
+Set-Content "$wsContent\9003\bp.sbc" '<Definitions />'
+Set-Content "$wsContent\9004\Script.cs" '// Unsubscribed leftover'
+Set-Content "$wsLib\steamapps\workshop\appworkshop_244850.acf" "`"AppWorkshop`"`n{`n`t`"WorkshopItemsInstalled`"`n`t{`n`t`t`"9001`"`n`t`t{`n`t`t}`n`t`t`"9002`"`n`t`t{`n`t`t}`n`t`t`"9003`"`n`t`t{`n`t`t}`n`t}`n}"
+$st = Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json
+$st | Add-Member -NotePropertyName WorkshopContentDirs -NotePropertyValue @($wsContent) -Force
+WriteJson $st "$sb\app\settings.json"
+$r = Run @('workshop')
+Check "workshop: the two subscribed scripts, titles from the header" ($r.Code -eq 0 -and $r.Out -match '9001\s+Isy Inventory Sorter\s+header' -and $r.Out -match '9002\s+Zipped Old Script\s+header.*\(zip\)' -and $r.Out -notmatch '9004' -and $r.Out -notmatch '9003') $r.Out
+Check "workshop: summary counts" ($r.Out -match '2 workshop script') $r.Out
+
+# a grid with an older copy of the workshop script, one with an older FS build, untagged
+$wsBp = "$local\Ws\Sorter ship"; $oldFs = "$local\Ships\Old FS"
+Copy-Item "$realBp\Bushy nuke trigger script" $wsBp -Recurse
+Copy-Item "$realBp\Bushy nuke trigger script" $oldFs -Recurse
+SetPb0 $wsBp (FakeWs 'Isy' 24 3) 'Sorter'
+$fsText = [IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")
+SetPb0 $oldFs ($fsText.Substring(0, [int]($fsText.Length * 0.8))) 'Flight PB'
+Set-Content "$wsBp\bp.sbcB5" 'binary'; Set-Content "$oldFs\bp.sbcB5" 'binary'
+
+$r = Run @('find-grids', 'ws:9001')
+Check "find-grids ws:9001: the older copy is a ticked likely match, nothing else" ($r.Code -eq 0 -and $r.Out -match '\[x\]\s+Ws/Sorter ship\s+#0 Sorter\s+likely' -and $r.Out -notmatch 'Ships/Bushy\s') $r.Out
+Write-Host $r.Out
+$hws = Hash "$wsBp\bp.sbc"
+$r = Run @('find-grids', 'ws:9001', '--update', '--all', '--dry-run')
+Check "find-grids --update --dry-run writes nothing" ($r.Code -eq 0 -and $r.Out -match 'Would update 1 PB' -and (Hash "$wsBp\bp.sbc") -eq $hws -and (Test-Path "$wsBp\bp.sbcB5")) $r.Out
+$r = Run @('find-grids', 'ws:9001', '--update', '--all')
+Check "find-grids --update without --yes refuses (no prompt in tests)" ($r.Code -eq 2 -and (Hash "$wsBp\bp.sbc") -eq $hws) $r.Out
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('find-grids', 'ws:9001', '--update', '--all', '--yes')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$t = [IO.File]::ReadAllText("$wsBp\bp.sbc")
+Check "workshop update: the current script written" ($r.Code -eq 0 -and $r.Out -match '1 of 1 blueprint' -and $t.Contains('IsySortCargo29')) $r.Out
+Check "workshop update: name kept, snapshot, B5 gone" ($t -match '<CustomName>Sorter</CustomName>' -and ($snapA - $snapB) -eq 1 -and -not (Test-Path "$wsBp\bp.sbcB5")) "snapshots $snapB -> $snapA"
+$r = Run @('find-grids', 'ws:9001')
+Check "after the update the copy is exact and current" ($r.Out -match '\[ \]\s+Ws/Sorter ship.*exact.*current') $r.Out
+$r = Run @('find-grids', 'ws:9001', '--update', '--all', '--yes')
+Check "second update: nothing to update" ($r.Code -eq 0 -and $r.Out -match 'Nothing to update') $r.Out
+
+$r = Run @('find-grids', 'FS')
+Check "find-grids FS: the older untagged build is ticked" ($r.Code -eq 0 -and $r.Out -match '\[x\]\s+Ships/Old FS\s+#0 Flight PB\s+likely') $r.Out
+Check "find-grids FS: the tagged FS grids are listed" ($r.Out -match '(?m)^\[.\]\s+Ships/Bushy.*tagged') $r.Out
+Write-Host $r.Out
+$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$r = Run @('find-grids', 'FS', '--update', '--pick', 'Ships/Old FS#0', '--yes')
+$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$t = [IO.File]::ReadAllText("$oldFs\bp.sbc")
+Check "local update with tagging: PB renamed with [FS] and stamped" ($r.Code -eq 0 -and $t -match '<CustomName>Programmable Block \[FS\]</CustomName>' -and $t -match '// FS [0-9a-f]{7}') $r.Out
+Check "local update: one snapshot, B5 deleted" (($snapA - $snapB) -eq 1 -and -not (Test-Path "$oldFs\bp.sbcB5")) "snapshots $snapB -> $snapA"
+$csOld = "$local\Ships\Cs old"
+Copy-Item "$realBp\Bushy nuke trigger script" $csOld -Recurse
+SetPb0 $csOld ($fsText.Substring(0, [int]($fsText.Length * 0.8))) 'Gunner [CS]'
+$hcs = Hash "$csOld\bp.sbc"
+$r = Run @('find-grids', 'FS')
+Check "find-grids FS: a copy under the CS tag is listed with that tag, not ticked" ($r.Out -match '\[ \]\s+Ships/Cs old\s+#0 Gunner \[CS\].*tag CS') $r.Out
+$r = Run @('find-grids', 'FS', '--update', '--pick', 'Ships/Cs old#0', '--yes')
+Check "a PB tagged for another project needs --replace-tags; nothing written" ($r.Code -eq 2 -and $r.Out -match 'replace-tags' -and (Hash "$csOld\bp.sbc") -eq $hcs) $r.Out
+$r = Run @('find-grids', 'FS', '--update', '--pick', 'Ships/Cs old#0', '--replace-tags', '--yes')
+$t = [IO.File]::ReadAllText("$csOld\bp.sbc")
+Check "--replace-tags: CS tag replaced by FS" ($r.Code -eq 0 -and $t -match '<CustomName>Programmable Block \[FS\]</CustomName>' -and $t -notmatch 'Gunner \[CS\]') $r.Out
+
+New-Item -ItemType Directory "$sb\repos\NewRepo\Thing", "$sb\repos\NewRepo\Thing\bin\Debug\Copy", "$sb\repos\Lib" -Force | Out-Null
+$mdk2 = '<Project Sdk="Microsoft.NET.Sdk"><ItemGroup><PackageReference Include="Mal.Mdk2.PbPackager" Version="2.3.3" /></ItemGroup></Project>'
+Set-Content "$sb\repos\NewRepo\Thing\Thing.csproj" $mdk2
+Set-Content "$sb\repos\NewRepo\Thing\bin\Debug\Copy\Copy.csproj" $mdk2
+Set-Content "$sb\repos\Lib\Lib.csproj" '<Project Sdk="Microsoft.NET.Sdk"></Project>'
+Set-Content "$sb\proj\FS\FS.csproj" $mdk2
+$r = Run @('project', 'find', "$sb\repos")
+Check "project find: one MDK project, build output and plain libraries skipped" ($r.Code -eq 0 -and $r.Out -match 'NewRepo\\Thing' -and $r.Out -notmatch 'Copy' -and $r.Out -notmatch 'Lib\b' -and $r.Out -match '1 project\(s\), 0 already open') $r.Out
+$r = Run @('project', 'find', "$sb\proj")
+Check "project find: an open project is marked open" ($r.Out -match 'open\s+FS\s+yes') $r.Out
 
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }

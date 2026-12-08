@@ -12,7 +12,7 @@ namespace SEBlueprintOrganizer.Core.Tests
     /// retention/restore, the nested library scan and moving with source-path updates. Everything runs in %TEMP%\bpo-tests; no real
     /// blueprint is read or written. Run: SEBlueprintOrganizer.Core.Tests.exe (exit 0 = all passed).
     /// </summary>
-    static class Program
+    static partial class Program
     {
         static int pass, fail;
         static string Tmp;
@@ -55,6 +55,10 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("MultiScript", MultiScriptTests),
                 new KeyValuePair<string, Action>("B5", B5Tests),
                 new KeyValuePair<string, Action>("FolderTree", FolderTreeTests),
+                new KeyValuePair<string, Action>("ScriptMatch", ScriptMatchTests),
+                new KeyValuePair<string, Action>("WorkshopScan", WorkshopScanTests),
+                new KeyValuePair<string, Action>("ProjectFinder", ProjectFinderTests),
+                new KeyValuePair<string, Action>("FindGrids", FindGridsTests),
             };
             foreach (var t in tests)
             {
