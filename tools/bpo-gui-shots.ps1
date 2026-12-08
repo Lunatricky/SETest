@@ -9,17 +9,52 @@ $core = [Reflection.Assembly]::LoadFrom("$App\SEBlueprintOrganizer.Core.dll")
 $exe = [Reflection.Assembly]::LoadFrom("$App\SEBlueprintOrganizer.exe")
 $BF = [Reflection.BindingFlags]'Instance,Static,Public,NonPublic'
 $prog = $exe.GetType('SEBlueprintOrganizer.Program')
-$core.GetType("SEBlueprintOrganizer.Core.Log").GetMethod("Init").Invoke($null, @("$App\setest.log")) | Out-Null
+$core.GetType('SEBlueprintOrganizer.Core.AppPaths').GetMethod('Init').Invoke($null, @($App, $null, $false)) | Out-Null   # data\ next to the exe
+$core.GetType("SEBlueprintOrganizer.Core.Log").GetMethod("Init").Invoke($null, @("$App\data\bpo.log")) | Out-Null
 $prog.GetField('ExeDir', $BF).SetValue($null, $App)
+$prog.GetField('NoActivate', $BF).SetValue($null, $true)   # windows are shown without taking the focus (QuietForm)
 $created = $false
-$s = $core.GetType('SEBlueprintOrganizer.Core.AppSettings').GetMethod('Load').Invoke($null, @("$App\settings.json", $created))
+$s = $core.GetType('SEBlueprintOrganizer.Core.AppSettings').GetMethod('Load').Invoke($null, @("$App\data\settings.json", $created))
 [System.Windows.Forms.Application]::EnableVisualStyles()
 $ft = $exe.GetType('SEBlueprintOrganizer.OrganizerForm')
 $f = [Activator]::CreateInstance($ft, @($s))
 function Pump($ms) { $end = [DateTime]::Now.AddMilliseconds($ms); while ([DateTime]::Now -lt $end) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 30 } }
+# a left click at a client point. List boxes get the real mouse handlers (down, up, click). For a grid the hit test runs and the
+# cell click is raised the way the grid raises it: Control.WmMouseUp only raises Click when WindowFromPoint is the control,
+# which fails while another window covers the test window.
+function ClickAt($ctl, $x, $y) {
+  $ctl = $ctl.psobject.BaseObject
+  $me = New-Object System.Windows.Forms.MouseEventArgs ([System.Windows.Forms.MouseButtons]::Left), 1, $x, $y, 0
+  if ($ctl -is [System.Windows.Forms.DataGridView]) {
+    $hit = $ctl.HitTest($x, $y)
+    $ea = New-Object System.Windows.Forms.DataGridViewCellMouseEventArgs $hit.ColumnIndex, $hit.RowIndex, $hit.ColumnX, $hit.RowY, $me
+    $arr = New-Object 'object[]' 1; $arr[0] = $ea.psobject.BaseObject
+    [System.Windows.Forms.DataGridView].GetMethod('OnCellMouseClick', $BF).Invoke($ctl, $arr) | Out-Null
+  } else {
+    foreach ($n in 'OnMouseDown', 'OnMouseUp', 'OnMouseClick') {
+      $arr = New-Object 'object[]' 1; $arr[0] = $me.psobject.BaseObject
+      [System.Windows.Forms.Control].GetMethod($n, $BF).Invoke($ctl, $arr) | Out-Null
+    }
+  }
+  Pump 500
+}
+# the colour a control shows at a point, read from a DrawToBitmap capture of the form (the check box fill is the accent blue)
+$BackText = [string][char]0x2190 + ' Back to library'   # PowerShell 5.1 reads a BOM-less script as ANSI, so no literal arrow
+function V8Check($name, [bool]$ok) { if (-not $ok) { throw "v8 check failed: $name" }; Write-Host "ok  $name" }
+function PixelAt($form, $ctl, $pt) {
+  $b = New-Object System.Drawing.Bitmap $form.Width, $form.Height; $form.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height))
+  $c = $ctl.PointToScreen($pt)
+  $px = $b.GetPixel([Math]::Max(0, [Math]::Min($b.Width - 1, $c.X - $form.Location.X)), [Math]::Max(0, [Math]::Min($b.Height - 1, $c.Y - $form.Location.Y)))
+  $b.Dispose(); $px
+}
+function Off($pt) { New-Object System.Drawing.Point ($pt.X - 5), ($pt.Y - 5) }   # the blue fill beside the check mark
+function IsAccent($c) { ($c.B -gt 200) -and ($c.R -lt 120) -and ($c.G -gt 130) }
+function FindButton($root, $text) { foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button] -and $c.Text -eq $text) { return $c }; $r = FindButton $c $text; if ($r -ne $null) { return $r } }; $null }
 function Shot($form, $name) { $b = New-Object System.Drawing.Bitmap $form.Width, $form.Height; $form.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height)); $b.Save((Join-Path $Out "$name.png")); "shot $name" }
 function Get($o, $n) { $o.GetType().GetField($n, $BF).GetValue($o) }
 function Call($o, $n, $a) { $arr = New-Object 'object[]' $a.Count; for ($i = 0; $i -lt $a.Count; $i++) { $x = $a[$i]; if ($x -is [psobject]) { $x = $x.psobject.BaseObject }; $arr[$i] = $x }; $o.GetType().GetMethod($n, $BF).Invoke($o, $arr) }
+# nothing here may take the focus from the user: windows are shown without activation and sit far off-screen; captures use DrawToBitmap
+$f.StartPosition = 'Manual'; $f.Location = New-Object System.Drawing.Point -20000, 100; $f.ShowInTaskbar = $false
 $f.Show(); Pump 4000
 Shot $f '01-library'
 $lb = Get $f '_scripts'
@@ -37,7 +72,7 @@ $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.UpdateDialog
 $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TestsDialog'), @($f, $bushy, 'FS')); $d.Show($f); Pump 4000; Shot $d '06-tests-dialog'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('dup'); Pump 800; Shot $f '07-duplicates'
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '08-history'
-Call $f 'ShowTab' @('work'); Pump 500; Shot $f '09-workshop'
+Call $f 'ShowTab' @('work'); Pump 500; Shot $f '09-publish'
 # ---- v2 ----
 function Find($name) { foreach ($e in (Get $f 'Entries')) { if ($e.Name -eq $name) { return $e.psobject.BaseObject } }; $null }
 Call $f 'ShowTab' @('lib'); Pump 500
@@ -53,12 +88,11 @@ $chip = Find 'chip_1'
 $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $bushy, $chip, $null)); $d.Show($f); Pump 3500; Shot $d '14-compare-different'; $d.Close(); $d.Dispose()
 $carrier = Find 'Carrier'
 $hs = Get $f 'H'; $snaps = $hs.GetType().GetMethod('List').Invoke($hs, [object[]]@($null))
-$snap = $null; foreach ($s in $snaps) { if ($s.Trigger -like 'Before Clear projections*' -and $snap -eq $null) { $snap = $s } }
+$snap = $null; foreach ($sn in $snaps) { if ($sn.Trigger -like 'Before Clear projections*' -and $snap -eq $null) { $snap = $sn } }
 $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CompareDialog'), @($f, $carrier, $null, $snap.psobject.BaseObject)); $d.Show($f); Pump 6000; Write-Host ("status: " + (Get $f '_status').Text); Write-Host ("compare snapshot: " + $(if ($snap) { $snap.Id } else { 'none' })); Shot $d '15-compare-snapshot'; $d.Close(); $d.Dispose()
 Call $f 'CloseDetail' @(); Pump 300
 Call $f 'ToggleThumbs' @($true); Pump 1500; Shot $f '16-library-thumbnails'
 Call $f 'ToggleThumbs' @($false); Pump 300
-$d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.LegacyImportDialog'), @($f)); $d.Show($f); Pump 3000; Shot $d '17-legacy-import'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('hist'); Pump 2500; Shot $f '18-history-v2'
 # ---- v3 ----
 Call $f 'ShowTab' @('lib'); Pump 500
@@ -82,7 +116,7 @@ $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.TagReplaceDi
 $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.AssignScriptDialog'), @($f, $csBp, 'FS')); $d.Show($f); Pump 3000; Shot $d '22-assign-script-other-tag'; $d.Close(); $d.Dispose()
 Call $f 'ShowTab' @('lib'); Pump 300
 Call $f 'ShowDetail' @($v2); Pump 1000; Shot $f '23-detail-renamed-window'
-Call $f 'ShowTab' @('work'); Pump 500; Shot $f '24-workshop-jpg'
+Call $f 'ShowTab' @('work'); Pump 500; Shot $f '24-publish-preview-jpg'
 # ---- v4: folder tree left, scripts right, header clicks, duplicates family box ----
 function GetP($o, $n) { $o.GetType().GetProperty($n, $BF).GetValue($o, $null) }
 function GridClick($grid, $col, $row, $x) {
@@ -127,7 +161,7 @@ $tickCol = $dg.Columns['tick'].Index
 $gi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupGroup') { $gi = $i; break } }
 GridClick $dg $tickCol $gi 10; Pump 300
 Write-Host ("dup family box after tick: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
-Shot $f '28-dup-family-ticked'
+Shot $f '28-dup-family-selected'
 $mi = -1; for ($i = $gi + 1; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -eq $null -or $t.GetType().Name -ne 'DupMember') { break }; if ([string]$dg.Rows[$i].Cells['tick'].Value -eq 'Unchecked') { $mi = $i; break } }
 if ($mi -ge 0) { GridClick $dg $tickCol $mi 10; Pump 300 }
 Write-Host ("dup family box after ticking the newest by hand: " + $dg.Rows[$gi].Cells['tick'].Value)
@@ -137,7 +171,7 @@ GridClick $dg $tickCol $gi 10; Pump 300
 Write-Host ("dup family box after two more clicks: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
 $f.GetType().GetField('_dupTicked', $BF).GetValue($f).Clear(); Call $f 'RefreshDupTicks' @()
 Call $f 'ShowTab' @('lib'); Pump 300
-# ---- v5: tick several scripts, AND filter, bulk confirm ----
+# ---- v5: select several scripts, AND filter, bulk confirm ----
 $vw = Get $f '_view'
 $tg = $f.GetType().GetMethod('ToggleScript', $BF)
 $cl = $f.GetType().GetMethod('ClearScripts', $BF)
@@ -160,7 +194,7 @@ $d = $ctor.Invoke([object[]]@($f.psobject.BaseObject, $ticked.psobject.BaseObjec
 foreach ($n in $tree.Nodes) { if ($n.Tag -eq '*') { Call $f 'SelectFolderNode' @($n) } }; Pump 500
 Write-Host ("after folder click: codes=" + (@($vw.Codes).Count))
 if (@($vw.Codes).Count -ne 0) { throw "folder click did not clear the multi-script filter" }
-# ---- v6: missing/old bp.sbcB5 and the subfolders toggle (sandbox copies only) ----
+# ---- v6: missing/outdated .sbcB5 and the folder tree (sandbox copies only) ----
 $cl.Invoke($f, @()) | Out-Null
 $sbLocal = [Environment]::ExpandEnvironmentVariables((Get $s 'BlueprintsDir'))
 function CopyBp($from, $to) { if (Test-Path $to) { Remove-Item $to -Recurse -Force }; New-Item -ItemType Directory $to -Force | Out-Null; Copy-Item "$from\*" $to -Recurse -Force }
@@ -171,15 +205,9 @@ if (Test-Path "$oldb5\bp.sbcB5") { (Get-Item "$oldb5\bp.sbcB5").LastWriteTimeUtc
 foreach ($sub in 'Ships\Old\Bushy old', 'Ships\Old\Deep\Bushy deep', 'Weapons\Classic\chip classic') { $d = Join-Path $sbLocal $sub; CopyBp $src $d }
 Call $f 'RefreshIndex' @(); Pump 6000
 Call $f 'Reload' @(); Pump 1500
-$sub = Get $f '_subfolders'
-Write-Host ("subfolders toggle default: " + $sub.Checked)
 function TreeText($nodes, $depth) { foreach ($n in $nodes) { ("  " * $depth) + $n.Text; TreeText $n.Nodes ($depth + 1) } }
-Write-Host "tree (off):"; TreeText $tree.Nodes 0
-Shot $f '37-subfolders-off'
-$sub.Checked = $true; Pump 1500
-Write-Host "tree (on):"; TreeText $tree.Nodes 0
-Shot $f '38-subfolders-on'
-$sub.Checked = $false; Pump 800
+Write-Host "tree (top-level folders only; there is no subfolders toggle any more):"; TreeText $tree.Nodes 0
+Shot $f '37-folder-tree-top-level'
 $b5box = Get $f '_b5Only'
 Write-Host ("B5 filter label: " + $b5box.Text)
 $b5box.Checked = $true; Pump 1500
@@ -195,7 +223,7 @@ $wsBp = "$sbLocal\Ws\Sorter ship"
 if (Test-Path $wsBp) {
   $older = "$sbLocal\Ws\Sorter older"; CopyBp $wsBp $older
   $t = [IO.File]::ReadAllText("$older\bp.sbc"); [IO.File]::WriteAllText("$older\bp.sbc", $t.Replace('IsyCount', 'IsyCounter'))
-  Remove-Item "$older\setest-bp.json" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$older\bpo-notes.json" -Force -ErrorAction SilentlyContinue
 }
 Call $f 'RefreshIndex' @(); Pump 6000
 Call $f 'Reload' @(); Pump 1500
@@ -210,7 +238,7 @@ $ss.Text = ''; Pump 800
 $bs = Get $f '_searchBox'; $bs.Text = 'Sorter'; Pump 1500; Shot $f '46-blueprint-search'
 $bs.Text = ''; Pump 1000
 $wsType = $core.GetType('SEBlueprintOrganizer.Core.WorkshopScripts')
-$st = Get-Content "$App\settings.json" -Raw | ConvertFrom-Json
+$st = Get-Content "$App\data\settings.json" -Raw | ConvertFrom-Json
 $dirs = [Collections.Generic.List[string]]@($st.WorkshopContentDirs)
 $scan = $wsType.GetMethod('Scan').Invoke($null, @($null, $dirs, $null))
 $w9001 = $null; foreach ($w in $scan.Scripts) { if ($w.Id -eq '9001') { $w9001 = $w } }
@@ -233,17 +261,17 @@ $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDia
 $pd = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.ProjectFinderDialog'), @($s))
 (Get $pd '_root').Text = (Split-Path $App)
 $pd.Show($f); Pump 3000; Shot $pd '49-project-finder'
-$pg = Get $pd '_g'; foreach ($row in $pg.Rows) { if (-not $row.Tag.Added) { $row.Cells['tick'].Value = $true } }; Call $pd 'Sync' @(); Pump 500; Shot $pd '50-project-finder-ticked'
+$pg = Get $pd '_g'; foreach ($row in $pg.Rows) { if (-not $row.Tag.Added) { $row.Cells['tick'].Value = $true } }; Call $pd 'Sync' @(); Pump 500; Shot $pd '50-project-finder-selected'
 $pd.Close(); $pd.Dispose()
-# ---- v7: workshop links recorded in the sidecar ----
+# ---- v7: workshop links recorded in the notes file ----
 $wl = $core.GetType('SEBlueprintOrganizer.Core.WorkshopLinks')
 $marked = "$sbLocal\Ws\Sorter marked"
 if ((Test-Path $marked) -and $w9001 -ne $null) {
-  $r = (SInv $wl.GetMethod('Link') @($marked, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
+  $r = (SInv $wl.GetMethod('Link') @($marked, '9001', $w9001.Title, [int[]]@(0), 'marked', $false))
   Write-Host ("mark Sorter marked: " + $r)
   $older = "$sbLocal\Ws\Sorter older"
   if (Test-Path $older) {
-    $r = (SInv $wl.GetMethod('Link') @($older, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
+    $r = (SInv $wl.GetMethod('Link') @($older, '9001', $w9001.Title, [int[]]@(0), 'marked', $false))
     Write-Host ("mark Sorter older: " + $r)
     $t = [IO.File]::ReadAllText("$older\bp.sbc"); [IO.File]::WriteAllText("$older\bp.sbc", $t.Replace('Isy sorting part', 'Isy sorted part'))
   }
@@ -259,7 +287,112 @@ if ($w9001 -ne $null) {
   $res = (SInv $gf.GetMethod('Find') @($entries, $src, $projects, 0.3))
   Write-Host ("find ws:9001 with links: " + $res.Summary)
   foreach ($mm in $res.Matches) { Write-Host ("  " + $mm.E.RelPath + " #" + $mm.Pb + " " + $mm.Match.Text + " | " + $(if ($mm.Linked -ne $null) { $mm.Linked.StateText } else { "-" })) }
-  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '52-find-grids-workshop-links'; $d.Close(); $d.Dispose()
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); $d.Show($f); Pump 1500; Shot $d '52-find-blueprints-workshop-links'
+  # v8: select none, then Select all likely and Select all: the row check boxes must show it, not only the count
+  $fg = Get $d '_g'; $fgCount = $fg.Rows.Count
+  (FindButton $d 'Select none').PerformClick(); Pump 600; Shot $d 'v8-10-find-blueprints-before-select-all'
+  $none = 0; for ($i = 0; $i -lt $fg.Rows.Count; $i++) { if ($fg.Rows[$i].Cells['tick'].Value -eq $true) { $none++ } }
+  V8Check 'Find blueprints: select none leaves no row checked' ($none -eq 0)
+  $r0 = $fg.GetCellDisplayRectangle(0, 0, $false); $mid0 = New-Object System.Drawing.Point ([int]($r0.X + $r0.Width / 2)), ([int]($r0.Y + $r0.Height / 2))
+  V8Check 'Find blueprints: an unchecked box is not painted blue' (-not (IsAccent (PixelAt $d $fg (Off $mid0))))
+  (FindButton $d 'Select all likely').PerformClick(); Pump 600; Shot $d 'v8-11-find-blueprints-after-select-all-likely'
+  $likely = 0; for ($i = 0; $i -lt $fg.Rows.Count; $i++) { if ($fg.Rows[$i].Cells['tick'].Value -eq $true) { $likely++ } }
+  Write-Host ("Find blueprints: select all likely checked $likely of $fgCount rows; update button: " + (Get $d '_ok').Text)
+  V8Check 'Find blueprints: select all likely checks rows' ($likely -gt 0)
+  $firstOn = -1; for ($i = 0; $i -lt $fg.Rows.Count; $i++) { if ($fg.Rows[$i].Cells['tick'].Value -eq $true) { $firstOn = $i; break } }
+  $rr = $fg.GetCellDisplayRectangle(0, $firstOn, $false); $midOn = New-Object System.Drawing.Point ([int]($rr.X + $rr.Width / 2)), ([int]($rr.Y + $rr.Height / 2))
+  V8Check 'Find blueprints: a checked row is painted blue' (IsAccent (PixelAt $d $fg (Off $midOn)))
+  # a real click on the box toggles it and repaints
+  ClickAt $fg $midOn.X $midOn.Y
+  Write-Host ('after click: value=' + $fg.Rows[$firstOn].Cells['tick'].Value + ' ticked=' + (Get $d '_ticked').Count + ' cell=' + $fg.HitTest($midOn.X, $midOn.Y).RowIndex + ',' + $fg.HitTest($midOn.X, $midOn.Y).ColumnIndex + ' firstOn=' + $firstOn + ' pt=' + $midOn)
+  V8Check 'Find blueprints: clicking a checked box unchecks it' ($fg.Rows[$firstOn].Cells['tick'].Value -eq $false)
+  V8Check 'Find blueprints: and it is painted unchecked' (-not (IsAccent (PixelAt $d $fg (Off $midOn))))
+  ClickAt $fg $midOn.X $midOn.Y
+  V8Check 'Find blueprints: clicking again checks it' ($fg.Rows[$firstOn].Cells['tick'].Value -eq $true)
+  (FindButton $d 'Select all').PerformClick(); Pump 600; Shot $d 'v8-12-find-blueprints-after-select-all'
+  # Backspace goes back (closes), Esc too; the back button is the primary button
+  $bk = FindButton $d $BackText
+  V8Check 'Find blueprints has the primary Back to library button' ($bk -ne $null -and $bk.BackColor.B -gt 200)
+  $d.Close(); $d.Dispose()
 }
-$m = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.MainForm'), @($s)); $m.Show(); Pump 2500; Shot $m '30-legacy-no-groups'; $m.Close(); $m.Dispose()
+# ---- v8: Publish tab, Blueprint notes, Workshop filter selected, the search clear button ----
+Call $f 'ClearScripts' @(); Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); Pump 800
+$showAll.Checked = $true; Pump 500
+Shot $f 'v8-01-main-window'
+$bushy8 = Find 'Bushy'
+Call $f 'ShowDetail' @($bushy8); Pump 1200; Shot $f 'v8-02-details-blueprint-notes'
+Call $f 'CloseDetail' @(); Pump 300
+# Workshop script selected: the library is filtered by the links in the notes files
+$showWs.Checked = $true; Pump 800
+Call $f 'ToggleWorkshopScript' @('9001'); Pump 1500
+$cnt = ((Get $f '_libSub').Text)
+Write-Host ("library sub line with the Workshop filter: " + $cnt)
+Shot $f 'v8-03-scripts-workshop-filter-selected'
+Call $f 'ToggleWorkshopScript' @('9001'); Pump 500
+$showAll.Checked = $true; Pump 500
+Call $f 'ShowTab' @('work'); Pump 600; Shot $f 'v8-04-publish-tab'
+Call $f 'ShowTab' @('lib'); Pump 600
+# the shared search box: the X shows only with text, clears, keeps the focus, Esc clears too
+$sb1 = Get $f '_searchBox'; $sb2 = Get $f '_scriptSearch'
+V8Check 'X hidden while the blueprint search is empty' (-not $sb1.ClearVisible)
+$sb1.Text = 'Bushy'; $sb2.Text = 'FS'; Pump 1200
+V8Check 'X visible with text (blueprint search)' $sb1.ClearVisible
+V8Check 'X visible with text (scripts search)' $sb2.ClearVisible
+$vis = $libGrid.Rows.Count
+Shot $f 'v8-05-search-clear-button'
+$sb1.ClearAndFocus(); Pump 1200
+V8Check 'clicking X empties the blueprint search' ($sb1.Text -eq '' -and -not $sb1.ClearVisible)
+V8Check 'focus is back in the box' ($f.ActiveControl -eq $sb1)
+V8Check 'the filter was re-applied (more rows again)' ($libGrid.Rows.Count -gt $vis)
+$sb2.Text = ''; Pump 500
+# ---- v8: check boxes in the library and the scripts panel, row click vs box click, Back to library ----
+Call $f 'ClearScripts' @(); $showAll.Checked = $true; Pump 600
+$lbx = (Get $f '_scripts').psobject.BaseObject
+$fsIdx = -1; for ($i = 0; $i -lt $lbx.Items.Count; $i++) { if ($lbx.Items[$i].Code -eq 'FS') { $fsIdx = $i } }
+V8Check 'the FS row exists in the scripts panel' ($fsIdx -ge 0)
+$vw = Get $f '_view'
+$ir = $lbx.GetItemRectangle($fsIdx)
+ClickAt $lbx ($ir.X + 120) ($ir.Y + 14)
+V8Check 'a click on the row text only highlights it (no filter)' (($lbx.SelectedIndex -eq $fsIdx) -and -not $vw.IsSelected('FS'))
+ClickAt $lbx ($ir.X + 16) ($ir.Y + 20)
+V8Check 'a click on the check box turns the filter on' $vw.IsSelected('FS')
+$lbx = (Get $f '_scripts').psobject.BaseObject
+$ir = $lbx.GetItemRectangle($fsIdx)
+ClickAt $lbx ($ir.X + 120) ($ir.Y + 14)
+V8Check 'a click on the row text does not turn it off' $vw.IsSelected('FS')
+Shot $f 'v8-06-library-and-scripts-checked-boxes'
+$tc = $libGrid.Columns['tick'].Index
+$rowIdx = -1; for ($i = 0; $i -lt $libGrid.Rows.Count; $i++) { if ($libGrid.Rows[$i].Tag -ne $null -and $libGrid.Rows[$i].Tag.GetType().Name -eq 'BpEntry') { $rowIdx = $i; break } }
+$rc = $libGrid.GetCellDisplayRectangle($tc, $rowIdx, $false); $rmid = New-Object System.Drawing.Point ([int]($rc.X + $rc.Width / 2)), ([int]($rc.Y + $rc.Height / 2))
+V8Check 'library: a selected blueprint row is painted with a blue box' (IsAccent (PixelAt $f $libGrid (Off $rmid)))
+ClickAt $libGrid $rmid.X $rmid.Y
+V8Check 'library: clicking the box unchecks the row' ($libGrid.Rows[$rowIdx].Cells['tick'].Value -eq $false)
+V8Check 'library: and the box is painted empty' (-not (IsAccent (PixelAt $f $libGrid (Off $rmid))))
+Shot $f 'v8-07-library-box-unchecked'
+ClickAt $libGrid $rmid.X $rmid.Y
+V8Check 'library: clicking again checks it' ($libGrid.Rows[$rowIdx].Cells['tick'].Value -eq $true)
+# Back to library: Esc and Backspace leave the details unless a text box has text
+Call $f 'ClearScripts' @(); Pump 400
+$bushy9 = Find 'Bushy'
+Call $f 'ShowDetail' @($bushy9); Pump 1200
+$bkb = FindButton $f $BackText
+V8Check 'details: Back to library is a primary (blue) button' ($bkb -ne $null -and $bkb.BackColor.B -gt 200 -and $bkb.ForeColor.B -lt 80)
+Shot $f 'v8-08-details-back-button'
+$pm = $f.GetType().GetMethod('ProcessCmdKey', $BF)
+$msg = [System.Windows.Forms.Message]::Empty
+$sbx = Get $f '_searchBox'
+$sbx.Text = 'abc'; Pump 400; $f.ActiveControl = $sbx; Pump 200
+$ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Back); [void]$pm.Invoke($f, $ar)
+V8Check 'Backspace does not leave the details while the search box has text' ((Get $f '_detailEntry') -ne $null)
+$sbx.Text = ''; Pump 400
+$f.ActiveControl = $null; Pump 100
+$ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Escape); [void]$pm.Invoke($f, $ar)
+Pump 400
+V8Check 'Esc goes back from the details' ((Get $f '_detailEntry') -eq $null)
+Call $f 'ShowDetail' @($bushy9); Pump 800
+$ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Back); [void]$pm.Invoke($f, $ar)
+Pump 400
+V8Check 'Backspace goes back from the details' ((Get $f '_detailEntry') -eq $null)
+Call $f 'ToggleScript' @('FS'); Pump 800
+Write-Host ("shots in $Out")
 $f.Close(); Pump 500

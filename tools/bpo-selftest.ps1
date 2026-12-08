@@ -1,6 +1,6 @@
 <#
   SE Blueprint Organizer sandbox self-test (CLI). Never writes a real blueprint, manifest or recipe:
-   - copies the built exe to %TEMP%\bpo-sandbox\app with its own settings.json (BlueprintsDir = sandbox\Blueprints\local,
+   - copies the built exe to %TEMP%\bpo-sandbox\app with its own data\settings.json (BlueprintsDir = sandbox\Blueprints\local,
      history = sandbox\Blueprints\.history, IngameScriptsDir = sandbox\scripts),
    - copies a few real blueprints and the FS manifest + recipe.json into the sandbox (read-only from the source),
    - checks the real source blueprints are byte-identical afterwards.
@@ -27,61 +27,63 @@ $fsDeploy = "$env:APPDATA\SpaceEngineers\IngameScripts\local\Flight Systems\scri
 $sources = @('Bushy nuke trigger script', 'H2 Missile_1', 'chip', 'chip_1')
 $Exe = (Resolve-Path $Exe).Path
 foreach ($b in $sources) { if (-not (Test-Path "$realBp\$b\bp.sbc")) { throw "source blueprint not found: $b" } }
+$realHist = "$env:APPDATA\SpaceEngineers\Blueprints\.history"
+$histBefore = if (Test-Path $realHist) { (Get-ChildItem $realHist -Recurse -File | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n" } else { '' }
 $before = @{}; foreach ($b in $sources) { Get-ChildItem "$realBp\$b" -File | ForEach-Object { $before[$_.FullName] = Hash $_.FullName } }
 
 # ---------------- sandbox ----------------
 $sb = Join-Path $env:TEMP 'bpo-sandbox'
 if (Test-Path $sb) { Remove-Item $sb -Recurse -Force }
 $local = "$sb\Blueprints\local"; $hist = "$sb\Blueprints\.history"
-New-Item -ItemType Directory "$sb\app", $local, "$sb\scripts\Flight Systems", "$sb\scripts\GM", "$sb\scripts\CS", "$sb\proj\FS", "$sb\proj\GM", "$sb\proj\CS" | Out-Null
-Copy-Item (Join-Path (Split-Path $Exe) '*') "$sb\app" -Exclude settings.json, setest.log, bpindex.json*, workshop-titles.json
+New-Item -ItemType Directory "$sb\app", "$sb\app\data", $local, "$sb\scripts\Flight Systems", "$sb\scripts\GM", "$sb\scripts\CS", "$sb\proj\FS", "$sb\proj\GM", "$sb\proj\CS" | Out-Null
+Copy-Item (Join-Path (Split-Path $Exe) '*') "$sb\app" -Exclude settings.json, setest.log, bpo.log, bpindex.json*, workshop-titles.json, data, setest.exe
 Copy-Item $fsDeploy "$sb\scripts\Flight Systems\script.cs"
 Set-Content "$sb\scripts\GM\script.cs" "// fake GPS Manager`r`nvoid Main(){}" -Encoding UTF8
 Set-Content "$sb\scripts\CS\script.cs" "// fake Combat Systems`r`nvoid Main(){}" -Encoding UTF8
-# FS: the real manifest (legacy name setest.json) and recipe, copied; repo points at the real FS repo for the git stamp (read-only)
-$fsm = Get-Content "$fsProj\setest.json" -Raw | ConvertFrom-Json
+# FS: the real manifest and recipe, copied (the manifest is blueprint-organizer.json, or still setest.json before `bpo migrate` ran on the real repo);
+# repo points at the real FS repo for the git stamp (read-only)
+$fsmSrc = if (Test-Path "$fsProj\blueprint-organizer.json") { "$fsProj\blueprint-organizer.json" } else { "$fsProj\setest.json" }
+$fsm = Get-Content $fsmSrc -Raw | ConvertFrom-Json
 $fsm | Add-Member -NotePropertyName repo -NotePropertyValue "$env:USERPROFILE\source\repos\FlightSystems" -Force
-WriteJson $fsm "$sb\proj\FS\setest.json"
+WriteJson $fsm "$sb\proj\FS\blueprint-organizer.json"
 Copy-Item "$fsProj\recipe.json" "$sb\proj\FS\recipe.json"
 # GM: new manifest name, no recipe.json (recipe steps must be skipped, not errors)
 WriteJson ([ordered]@{ code = 'GM'; name = 'GPS Manager'; pbTag = '[GM]'; deploy = 'GM'; repo = "$env:USERPROFILE\source\repos\FlightSystems"; customData = @('GPS Manager'); ownsWholePbCustomData = $false }) "$sb\proj\GM\blueprint-organizer.json"
 WriteJson ([ordered]@{ code = 'CS'; name = 'Combat Systems'; pbTag = '[CS]'; deploy = 'CS'; repo = "$env:USERPROFILE\source\repos\FlightSystems"; customData = @('Combat*'); ownsWholePbCustomData = $false }) "$sb\proj\CS\blueprint-organizer.json"
 WriteJson ([ordered]@{
-  BlueprintsDir = $local; BackupDir = "$sb\Blueprints\_setest-backup"; IngameScriptsDir = "$sb\scripts"; TestPrefix = 'TEST-'; StableMs = 800; MaxScriptChars = 100000
+  BlueprintsDir = $local; IngameScriptsDir = "$sb\scripts"; TestPrefix = 'TEST-'; StableMs = 800; MaxScriptChars = 100000
   WatcherCustomData = 'none'; GitExe = 'git'; WatcherOnWithWindow = $false; SnapshotsPerFamily = 2; SnapshotFormat = $Format
   ProjectFolders = @("$sb\proj\FS", "$sb\proj\GM", "$sb\proj\CS")
-}) "$sb\app\settings.json"
+}) "$sb\app\data\settings.json"
 $x = "$sb\app\SEBlueprintOrganizer.exe"
-New-Item -ItemType Directory "$local\Ships", "$local\Drones", "$local\Missiles", "$local\Weapons\Old", "$local\_setest-backup" -Force | Out-Null
+New-Item -ItemType Directory "$local\Ships", "$local\Drones", "$local\Missiles", "$local\Weapons\Old" -Force | Out-Null
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy" -Recurse
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Drones\Survey Drone" -Recurse
 Copy-Item "$realBp\H2 Missile_1" "$local\Missiles\H2 Missile_1" -Recurse
 Copy-Item "$realBp\chip" "$local\Weapons\chip" -Recurse
 Copy-Item "$realBp\chip_1" "$local\Weapons\chip_1" -Recurse
 Copy-Item "$realBp\chip" "$local\Weapons\Old\chip copy" -Recurse
-Copy-Item "$realBp\chip" "$local\_setest-backup\chip" -Recurse
 Write-Host "Sandbox: $sb  (format $Format)"
 
 # ---------------- library ----------------
 $r = Run @('lib')
 Check "lib runs" ($r.Code -eq 0) $r.Out
 Check "lib lists nested folders" ($r.Out -match 'Ships/Bushy' -and $r.Out -match 'Weapons/Old/chip copy' -and $r.Out -match 'Missiles/H2 Missile_1') $r.Out
-Check "lib skips _setest-backup" ($r.Out -notmatch '_setest-backup') $r.Out
-Check "lib counts 6 blueprints" ($r.Out -match '6 blueprint\(s\)') $r.Out
+Check "lib counts 6 blueprints" ($r.Out -match '6 blueprints') $r.Out
 
 $r = Run @('dupes')
 Check "dupes: exact chip / chip copy" ($r.Out -match 'EXACT chip' -and $r.Out -match 'Weapons/Old/chip copy') $r.Out
 Check "dupes: Bushy and Survey Drone are exact (same grid, different names)" ($r.Out -match '(?s)EXACT (Bushy|Survey Drone).*(Drones/Survey Drone|Ships/Bushy)') $r.Out
 Write-Host $r.Out
 
-# ---------------- tag PBs (legacy push --pick; it snapshots to .history now) ----------------
+# ---------------- tag PBs (push --pick; it snapshots to .history) ----------------
 $r = Run @('push', 'FS', '--blueprint', "$local\Ships\Bushy", '--pick', '#0')
-Check "legacy push tags Bushy PB with [FS]" ($r.Code -eq 0) $r.Out
-Check "legacy push snapshotted to .history (no _setest-backup)" ((Test-Path $hist) -and -not (Test-Path "$sb\Blueprints\_setest-backup")) $r.Out
+Check "push tags Bushy PB with [FS]" ($r.Code -eq 0) $r.Out
+Check "push snapshotted to .history (no _setest-backup folder)" ((Test-Path $hist) -and -not (Test-Path "$sb\Blueprints\_setest-backup")) $r.Out
 $r = Run @('push', 'FS', '--blueprint', "$local\Missiles\H2 Missile_1", '--pick', '#0')
-Check "legacy push tags H2 Missile_1 PB with [FS]" ($r.Code -eq 0) $r.Out
+Check "push tags H2 Missile_1 PB with [FS]" ($r.Code -eq 0) $r.Out
 $r = Run @('push', 'GM', '--blueprint', "$local\Drones\Survey Drone", '--pick', '#0')
-Check "legacy push tags Survey Drone PB with [GM]" ($r.Code -eq 0) $r.Out
+Check "push tags Survey Drone PB with [GM]" ($r.Code -eq 0) $r.Out
 
 # ---------------- Update scripts: preview, fresh install ----------------
 $sbc = "$local\Ships\Bushy\bp.sbc"
@@ -95,8 +97,8 @@ $t = [IO.File]::ReadAllText($sbc)
 Check "script stamped FS in file" ($t -match '// FS [0-9a-f]{7}')
 Check "fresh install wrote [Toggles] and [Params]" ($t -match '\[Toggles\]' -and $t -match '\[Params\]')
 Check "bp.sbcB5 deleted" (-not (Test-Path "$sbc`B5"))
-$sc = Get-Content "$local\Ships\Bushy\setest-bp.json" -Raw | ConvertFrom-Json
-Check "sidecar records FS push with fresh sections" ($sc.lastPushed.FS.sha -and @($sc.lastPushed.FS.freshSections).Count -ge 2) ($sc | ConvertTo-Json -Depth 5)
+$sc = Get-Content "$local\Ships\Bushy\bpo-notes.json" -Raw | ConvertFrom-Json
+Check "notes file records FS push with fresh sections" ($sc.lastPushed.FS.sha -and @($sc.lastPushed.FS.freshSections).Count -ge 2) ($sc | ConvertTo-Json -Depth 5)
 $snaps = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z)
 Check "snapshots compressed in Blueprints\.history" ($snaps.Count -ge 1) ($snaps | Out-String)
 
@@ -114,17 +116,17 @@ Check "second update" ($r.Code -eq 0 -and $r.Out -match 'UPDATED') $r.Out
 $t = [IO.File]::ReadAllText($sbc)
 Check "player value kept ($key=777)" ($t -match "$([regex]::Escape($key))=777")
 Check "foreign section left in place by Update scripts" ($t -match '\[Combat Systems\]')
-$sc = Get-Content "$local\Ships\Bushy\setest-bp.json" -Raw | ConvertFrom-Json
+$sc = Get-Content "$local\Ships\Bushy\bpo-notes.json" -Raw | ConvertFrom-Json
 Check "not a fresh install the second time" (-not $sc.lastPushed.FS.freshSections) ($sc.lastPushed.FS | ConvertTo-Json)
 
 # ---------------- Static test (read-only) ----------------
-$h1 = Hash $sbc; $sch = Hash "$local\Ships\Bushy\setest-bp.json"
+$h1 = Hash $sbc; $sch = Hash "$local\Ships\Bushy\bpo-notes.json"
 $r = Run @('static-test', 'Ships/Bushy')
 Check "static test runs" ($r.Code -eq 0 -or $r.Code -eq 2) $r.Out
 Check "static: tagged PB holds the FS script" ($r.Out -match '\[FS\] Tagged PBs contain a script: [^\r\n]*\([0-9a-f]{7}') $r.Out
 Check "static: foreign section flagged for review" ($r.Out -match 'Combat Systems\], owned by CS') $r.Out
 Check "static: INI defaults skipped (not a fresh install)" ($r.Out -match 'INI default validation: skipped: not a fresh install') $r.Out
-Check "static test wrote nothing" ((Hash $sbc) -eq $h1 -and (Hash "$local\Ships\Bushy\setest-bp.json") -eq $sch)
+Check "static test wrote nothing" ((Hash $sbc) -eq $h1 -and (Hash "$local\Ships\Bushy\bpo-notes.json") -eq $sch)
 Write-Host $r.Out
 
 # ---------------- optional recipe (GM has none) ----------------
@@ -158,10 +160,10 @@ $r = Run @('restore', $bid)
 Check "restore puts a snapshot back" ($r.Code -eq 0 -and (Get-Content $sbc -Raw) -ne 'broken') $r.Out
 
 # ---------------- move keeps source paths, delete snapshots first ----------------
-WriteJson ([ordered]@{ family = 'chip'; source = 'Weapons/chip'; scripts = @(); tags = @() }) "$local\Weapons\chip_1\setest-bp.json"
+WriteJson ([ordered]@{ family = 'chip'; source = 'Weapons/chip'; scripts = @(); tags = @() }) "$local\Weapons\chip_1\bpo-notes.json"
 $r = Run @('move', 'Weapons/chip', 'Archive')
-Check "move" ($r.Code -eq 0 -and (Test-Path "$local\Archive\chip\bp.sbc") -and $r.Out -match '1 sidecar source') $r.Out
-Check "source path follows the move" ((Get-Content "$local\Weapons\chip_1\setest-bp.json" -Raw) -match 'Archive/chip')
+Check "move" ($r.Code -eq 0 -and (Test-Path "$local\Archive\chip\bp.sbc") -and $r.Out -match '1 source path') $r.Out
+Check "source path follows the move" ((Get-Content "$local\Weapons\chip_1\bpo-notes.json" -Raw) -match 'Archive/chip')
 $r = Run @('delete', 'Weapons/Old/chip copy')
 Check "delete without --yes only plans" ($r.Code -eq 2 -and (Test-Path "$local\Weapons\Old\chip copy")) $r.Out
 $r = Run @('delete', 'Weapons/Old/chip copy', '--yes')
@@ -203,14 +205,14 @@ $xml = "<?xml version=`"1.0`"?>`n<Definitions xmlns:xsd=`"http://www.w3.org/2001
 New-Item -ItemType Directory "$local\Synthetic\Carrier 2" -Force | Out-Null
 [IO.File]::WriteAllText("$local\Synthetic\Carrier 2\bp.sbc", $xml, (New-Object Text.UTF8Encoding $false))
 $r = Run @('projections', 'Synthetic/Carrier')
-Check "projections lists the nested projector" ($r.Code -eq 0 -and $r.Out -match '2 projector\(s\), 2 holding a projection, 1 nested') $r.Out
+Check "projections lists the nested projector" ($r.Code -eq 0 -and $r.Out -match '2 projectors, 2 holding a projection, 1 nested') $r.Out
 $hc = Hash "$local\Synthetic\Carrier\bp.sbc"
 $r = Run @('clean-projections', 'Synthetic/Carrier', '--dry-run')
 Check "clean-projections --dry-run writes nothing" ($r.Code -eq 0 -and $r.Out -match 'PREVIEW' -and (Hash "$local\Synthetic\Carrier\bp.sbc") -eq $hc) $r.Out
 $r = Run @('clean-projections', 'Synthetic/Carrier')
 Check "nested projection cleared with a snapshot" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $r.Out -match 'snapshot') $r.Out
 $r = Run @('projections', 'Synthetic/Carrier')
-Check "outer projection kept, nested gone" ($r.Out -match '2 projector\(s\), 1 holding a projection, 0 nested') $r.Out
+Check "outer projection kept, nested gone" ($r.Out -match '2 projectors, 1 holding a projection, 0 nested') $r.Out
 
 # ---------------- v2: compare ----------------
 $r = Run @('compare', 'Ships/Bushy', 'Drones/Survey Drone')
@@ -242,39 +244,20 @@ Check "workshop jpg without thumb.png: exit 2" ($r.Code -eq 2 -and $r.Out -match
 
 # ---------------- v3: rename ----------------
 $bin = Split-Path $Exe
-Check "build makes SEBlueprintOrganizer.exe, bpo.exe and setest.exe" ((Test-Path "$bin\SEBlueprintOrganizer.exe") -and (Test-Path "$bin\bpo.exe") -and (Test-Path "$bin\setest.exe"))
-foreach ($alias in 'bpo.exe', 'setest.exe') {
-  $xa = "$sb\app\$alias"
-  $o = & $xa help 2>&1 | Out-String
-  Check "$alias runs and shows the bpo command line" ($LASTEXITCODE -eq 0 -and $o -match 'SE Blueprint Organizer \(bpo, alias setest\)' -and $o -match 'bpo tag') $o
-}
+Check "build makes SEBlueprintOrganizer.exe and bpo.exe; the csproj has no setest.exe alias" ((Test-Path "$bin\SEBlueprintOrganizer.exe") -and (Test-Path "$bin\bpo.exe") -and -not (Select-String -Path "$PSScriptRoot\..\src\SEBlueprintOrganizer\SEBlueprintOrganizer.csproj" -Pattern 'setest' -Quiet))
+$o = & "$sb\app\bpo.exe" help 2>&1 | Out-String
+Check "bpo.exe runs and shows the bpo command line" ($LASTEXITCODE -eq 0 -and $o -match 'SE Blueprint Organizer \(bpo\)' -and $o -match 'bpo tag') $o
+Check "help names no setest file" ($o -notmatch '(?i)setest') $o
+Check "help and CLI output never say sidecar" ($o -notmatch '(?i)sidecar') $o
 
-# ---------------- v2: legacy _setest-backup (read only) and import ----------------
-$lb = "$sb\Blueprints\_setest-backup"
-New-Item -ItemType Directory "$lb\chip\20261101-101010", "$lb\_deleted" -Force | Out-Null
-Copy-Item "$realBp\chip\bp.sbc" "$lb\chip\20261101-101010\bp.sbc"
-Set-Content "$lb\chip\setest-bp-20261101-101010.json" '{"family":"chip"}' -Encoding ASCII
-$gone = "$sb\gone\Retired ship"; New-Item -ItemType Directory $gone -Force | Out-Null; Copy-Item "$realBp\chip_1\bp.sbc" "$gone\bp.sbc"
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-[IO.Compression.ZipFile]::CreateFromDirectory($gone, "$lb\_deleted\Retired ship-20261103-111111.zip")
-WriteJson ([ordered]@{ deleted = @([ordered]@{ name = 'Retired ship'; path = "$local\Retired ship"; zip = "$lb\_deleted\Retired ship-20261103-111111.zip"; deletedAt = '2026-11-03T11:11:11Z'; expiresAt = '2026-11-10T00:00:00Z'; bytes = 1; zipBytes = 1; files = 1 }) }) "$lb\_deleted\deleted.json"
-$tree = { (Get-ChildItem $lb -Recurse -File | Sort-Object FullName | ForEach-Object { $_.FullName + '|' + (Hash $_.FullName) + '|' + $_.LastWriteTimeUtc.Ticks }) -join "`n" }
-$t0 = & $tree
-$r = Run @('legacy')
-Check "legacy lists folder copy, deleted zip and sidecar copy" ($r.Code -eq 0 -and $r.Out -match '1 folder copies, 1 deleted-blueprint zips, 1 sidecar copies') $r.Out
-$r = Run @('legacy', 'import')
-Check "legacy import without --yes only plans (exit 2)" ($r.Code -eq 2 -and $r.Out -match 'would be imported') $r.Out
-$r = Run @('legacy', 'import', '--yes')
-Check "legacy import adds the deleted blueprint" ($r.Code -eq 0 -and $r.Out -match 'imported\s+deleted\s+_deleted\\Retired ship') $r.Out
-$r = Run @('history')
-Check "history shows the imported snapshot under its original date" ($r.Out -match '2026-11-03 \d\d:11:11\s+Retired ship/.*Imported from _setest-backup') $r.Out
-$r = Run @('legacy', 'import', '--yes')
-Check "second import imports nothing again" ($r.Out -match '0 backup\(s\) imported') $r.Out
-$r = Run @('deleted', 'purge')
-Check "deleted purge is off" ($r.Code -eq 0 -and $r.Out -match 'Purge is off') $r.Out
-$r = Run @('deleted', 'restore', 'Retired ship')
-Check "deleted restore from the legacy zip keeps the zip" ($r.Code -eq 0 -and (Test-Path "$local\Retired ship\bp.sbc") -and (Test-Path "$lb\_deleted\Retired ship-20261103-111111.zip")) $r.Out
-Check "_setest-backup unchanged by list, import, purge and restore" ((& $tree) -eq $t0)
+# ---------------- v8: legacy import, groups and the setest.exe alias are gone ----------------
+foreach ($gone in 'legacy', 'group') {
+  $r = Run @($gone)
+  Check "bpo $gone is not a command any more" ($r.Code -eq 1 -and $r.Out -match 'Unknown command') $r.Out
+}
+$r = Run @('deleted')
+Check "deleted lists the .history delete snapshots only (no legacy archive)" ($r.Code -eq 0 -and $r.Out -notmatch '(?i)legacy|_setest-backup|ARCHIVE MISSING') $r.Out
+Check "no _setest-backup folder was created" (-not (Test-Path "$sb\Blueprints\_setest-backup"))
 # left untagged for the GUI shots (Assign script dialog)
 Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy fresh" -Recurse
 # carries CS, for the GUI shots (tag-replace confirmation when assigning FS)
@@ -286,7 +269,7 @@ Check "setup: Bushy cs tagged [CS]" ($r.Code -eq 0 -and ([IO.File]::ReadAllText(
 # the duplicated PB still holds the FS program, so --force is needed for the CS script to overwrite it (the normal guard)
 $two = "$local\Ships\Bushy two"
 Copy-Item "$local\Ships\Bushy v2test" $two -Recurse
-Remove-Item "$two\setest-bp.json" -Force -ErrorAction SilentlyContinue
+Remove-Item "$two\bpo-notes.json" -Force -ErrorAction SilentlyContinue
 $t = [IO.File]::ReadAllText("$two\bp.sbc")
 $m = [regex]::Match($t, '<MyObjectBuilder_CubeBlock xsi:type="MyObjectBuilder_MyProgrammableBlock"[^>]*>.*?</MyObjectBuilder_CubeBlock>', 'Singleline')
 Check "setup: found the PB block to duplicate" $m.Success
@@ -355,7 +338,7 @@ function SetPb0($dir, $program, $name) {
   else { $b = $b.Replace('</SubtypeName>', "</SubtypeName><CustomName>$name</CustomName>") }
   $b = $b.Replace('</MyObjectBuilder_CubeBlock>', '<Program>' + (XmlEsc $program) + '</Program></MyObjectBuilder_CubeBlock>')
   [IO.File]::WriteAllText("$dir\bp.sbc", $t.Replace($m.Value, $b))
-  Remove-Item "$dir\setest-bp.json" -Force -ErrorAction SilentlyContinue
+  Remove-Item "$dir\bpo-notes.json" -Force -ErrorAction SilentlyContinue
 }
 function FakeWs($prefix, $parts, $v) {
   $sb2 = New-Object Text.StringBuilder
@@ -376,9 +359,9 @@ $w = New-Object IO.StreamWriter(($z.CreateEntry('Script.cs')).Open()); $w.Write(
 Set-Content "$wsContent\9003\bp.sbc" '<Definitions />'
 Set-Content "$wsContent\9004\Script.cs" '// Unsubscribed leftover'
 Set-Content "$wsLib\steamapps\workshop\appworkshop_244850.acf" "`"AppWorkshop`"`n{`n`t`"WorkshopItemsInstalled`"`n`t{`n`t`t`"9001`"`n`t`t{`n`t`t}`n`t`t`"9002`"`n`t`t{`n`t`t}`n`t`t`"9003`"`n`t`t{`n`t`t}`n`t}`n}"
-$st = Get-Content "$sb\app\settings.json" -Raw | ConvertFrom-Json
+$st = Get-Content "$sb\app\data\settings.json" -Raw | ConvertFrom-Json
 $st | Add-Member -NotePropertyName WorkshopContentDirs -NotePropertyValue @($wsContent) -Force
-WriteJson $st "$sb\app\settings.json"
+WriteJson $st "$sb\app\data\settings.json"
 $r = Run @('workshop')
 Check "workshop: the two subscribed scripts, titles from the header" ($r.Code -eq 0 -and $r.Out -match '9001\s+Isy Inventory Sorter\s+header' -and $r.Out -match '9002\s+Zipped Old Script\s+header.*\(zip\)' -and $r.Out -notmatch '9004' -and $r.Out -notmatch '9003') $r.Out
 Check "workshop: summary counts" ($r.Out -match '2 workshop script') $r.Out
@@ -440,29 +423,29 @@ Set-Content "$sb\repos\NewRepo\Thing\bin\Debug\Copy\Copy.csproj" $mdk2
 Set-Content "$sb\repos\Lib\Lib.csproj" '<Project Sdk="Microsoft.NET.Sdk"></Project>'
 Set-Content "$sb\proj\FS\FS.csproj" $mdk2
 $r = Run @('project', 'find', "$sb\repos")
-Check "project find: one MDK project, build output and plain libraries skipped" ($r.Code -eq 0 -and $r.Out -match 'NewRepo\\Thing' -and $r.Out -notmatch 'Copy' -and $r.Out -notmatch 'Lib\b' -and $r.Out -match '1 project\(s\), 0 already open') $r.Out
+Check "project find: one MDK project, build output and plain libraries skipped" ($r.Code -eq 0 -and $r.Out -match 'NewRepo\\Thing' -and $r.Out -notmatch 'Copy' -and $r.Out -notmatch 'Lib\b' -and $r.Out -match '1 project, 0 already open') $r.Out
 $r = Run @('project', 'find', "$sb\proj")
 Check "project find: an open project is marked open" ($r.Out -match 'open\s+FS\s+yes') $r.Out
 
-# ---------------- v7: workshop links in the sidecar ----------------
-$scPath = "$wsBp\setest-bp.json"
-Check "v7: the workshop update recorded the link in setest-bp.json" ((Test-Path $scPath) -and ([IO.File]::ReadAllText($scPath) -match '"workshopLinks"' ) -and ([IO.File]::ReadAllText($scPath) -match '"workshopId":\s*"9001"') -and ([IO.File]::ReadAllText($scPath) -match '"how":\s*"updated"')) $(if (Test-Path $scPath) { [IO.File]::ReadAllText($scPath) } else { 'no sidecar' })
+# ---------------- v7: workshop links in the notes file ----------------
+$scPath = "$wsBp\bpo-notes.json"
+Check "v7: the workshop update recorded the link in bpo-notes.json" ((Test-Path $scPath) -and ([IO.File]::ReadAllText($scPath) -match '"workshopLinks"' ) -and ([IO.File]::ReadAllText($scPath) -match '"workshopId":\s*"9001"') -and ([IO.File]::ReadAllText($scPath) -match '"how":\s*"updated"')) $(if (Test-Path $scPath) { [IO.File]::ReadAllText($scPath) } else { 'no sidecar' })
 $r = Run @('find-grids', 'ws:9001')
 Check "v7: find-grids shows the linked PB as linked and up to date" ($r.Out -match 'Ws/Sorter ship.*linked . up to date' -and $r.Out -match '1 linked') $r.Out
 $r = Run @('workshop', 'links')
 Check "v7: workshop links lists it" ($r.Code -eq 0 -and $r.Out -match 'Isy Inventory Sorter \(workshop 9001\): 1 linked PB' -and $r.Out -match 'Ws/Sorter ship\s+#0 Sorter\s+linked . up to date') $r.Out
 
-# mark only: another grid with an older copy, sidecar only
+# mark only: another grid with an older copy, notes file only
 $wsMark = "$local\Ws\Sorter marked"
 Copy-Item "$realBp\Bushy nuke trigger script" $wsMark -Recurse
 SetPb0 $wsMark (FakeWs 'Isy' 22 4) 'Cargo sorter'
 $hm = Hash "$wsMark\bp.sbc"
 $snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
 $r = Run @('workshop', 'link', 'ws:9001', 'Ws/Sorter marked#0', '--dry-run')
-Check "v7: workshop link --dry-run records nothing" ($r.Code -eq 0 -and $r.Out -match 'would record' -and -not (Test-Path "$wsMark\setest-bp.json")) $r.Out
+Check "v7: workshop link --dry-run records nothing" ($r.Code -eq 0 -and $r.Out -match 'would record' -and -not (Test-Path "$wsMark\bpo-notes.json")) $r.Out
 $r = Run @('find-grids', 'ws:9001', '--mark', '--pick', 'Ws/Sorter marked#0')
 $snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
-Check "v7: find-grids --mark records the link, bp.sbc unchanged, no snapshot" ($r.Code -eq 0 -and (Test-Path "$wsMark\setest-bp.json") -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -match '"how":\s*"marked"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+Check "v7: find-grids --mark records the link, bp.sbc unchanged, no snapshot" ($r.Code -eq 0 -and (Test-Path "$wsMark\bpo-notes.json") -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -match '"how":\s*"marked"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
 $r = Run @('find-grids', 'ws:9001')
 Check "v7: find-grids lists both linked PBs (the marked older copy: workshop script updated) and ticks only that one" ($r.Out -match '\[x\]\s+Ws/Sorter marked.*linked . workshop script updated' -and $r.Out -match '\[ \]\s+Ws/Sorter ship.*linked . up to date' -and $r.Out -match '2 linked') $r.Out
 Write-Host $r.Out
@@ -472,7 +455,7 @@ $wsText2 = (FakeWs 'Isy' 30 1) + "void IsyNewFeature() { Echo(`"Isy new feature`
 [IO.File]::WriteAllText("$wsContent\9001\Script.cs", $wsText2.Replace("`n", "`r`n"))
 $hs = Hash "$wsBp\bp.sbc"; $hm = Hash "$wsMark\bp.sbc"
 $r = Run @('workshop', 'update-linked', '9001', '--dry-run')
-Check "v7: update-linked --dry-run lists the 2 linked PBs to update and writes nothing" ($r.Code -eq 0 -and $r.Out -match '2 linked PB\(s\): 2 to update' -and (Hash "$wsBp\bp.sbc") -eq $hs -and (Hash "$wsMark\bp.sbc") -eq $hm) $r.Out
+Check "v7: update-linked --dry-run lists the 2 linked PBs to update and writes nothing" ($r.Code -eq 0 -and $r.Out -match '2 linked PBs: 2 to update' -and (Hash "$wsBp\bp.sbc") -eq $hs -and (Hash "$wsMark\bp.sbc") -eq $hm) $r.Out
 $snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
 $r = Run @('workshop', 'update-linked', 'ws:9001', '--yes')
 $snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
@@ -480,7 +463,7 @@ $t1 = [IO.File]::ReadAllText("$wsBp\bp.sbc"); $t2 = [IO.File]::ReadAllText("$wsM
 Check "v7: update-linked writes the new Script.cs into both linked PBs, names kept" ($r.Code -eq 0 -and $t1.Contains('IsyNewFeature') -and $t2.Contains('IsyNewFeature') -and $t1 -match '<CustomName>Sorter</CustomName>' -and $t2 -match '<CustomName>Cargo sorter</CustomName>') $r.Out
 Check "v7: update-linked: one snapshot per blueprint" (($snapA - $snapB) -eq 2) "snapshots $snapB -> $snapA"
 $r = Run @('workshop', 'links', 'ws:9001')
-Check "v7: after update-linked both links are up to date" ($r.Out -match '2 linked PB\(s\) in 2 blueprint' -and ([regex]::Matches($r.Out, 'linked . up to date')).Count -eq 2) $r.Out
+Check "v7: after update-linked both links are up to date" ($r.Out -match '2 linked PBs in 2 blueprints' -and ([regex]::Matches($r.Out, 'linked . up to date')).Count -eq 2) $r.Out
 
 # code changed after linking (edited in game)
 $t = [IO.File]::ReadAllText("$wsMark\bp.sbc"); [IO.File]::WriteAllText("$wsMark\bp.sbc", $t.Replace('IsyNewFeature', 'IsyEditedFeature'))
@@ -492,19 +475,71 @@ Check "v7: update-linked leaves a changed code alone" ($r.Code -eq 0 -and $r.Out
 
 # unlink
 $r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked')
-Check "v7: unlink without --yes refuses" ($r.Code -eq 2 -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -match '"workshopLinks"')) $r.Out
+Check "v7: unlink without --yes refuses" ($r.Code -eq 2 -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -match '"workshopLinks"')) $r.Out
 $hm = Hash "$wsMark\bp.sbc"
 $snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
 $r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked#0', '--yes')
 $snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
-Check "v7: unlink removes the link from the sidecar only (no snapshot, bp.sbc unchanged)" ($r.Code -eq 0 -and $r.Out -match 'Unlinked' -and ([IO.File]::ReadAllText("$wsMark\setest-bp.json") -notmatch '"workshopLinks"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+Check "v7: unlink removes the link from the notes file only (no snapshot, bp.sbc unchanged)" ($r.Code -eq 0 -and $r.Out -match 'Unlinked' -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -notmatch '"workshopLinks"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
 $r = Run @('workshop', 'links')
-Check "v7: one link left" ($r.Out -match '1 recorded link\(s\) for 1 workshop script') $r.Out
+Check "v7: one link left" ($r.Out -match '1 recorded link for 1 workshop script') $r.Out
+
+# ---------------- v8: data\ layout, migrate, wording ----------------
+$top = @(Get-ChildItem "$sb\app" -File | ForEach-Object Name)
+Check "everything the app wrote is in data\ (no settings, index, titles or log next to the exe)" (-not ($top | Where-Object { $_ -in 'settings.json', 'bpindex.json', 'workshop-titles.json', 'bpo.log', 'setest.log' })) ($top -join ', ')
+Check "data\ holds settings.json, the index and bpo.log" ((Test-Path "$sb\app\data\settings.json") -and (Test-Path "$sb\app\data\bpindex.json") -and (Test-Path "$sb\app\data\bpo.log")) ((Get-ChildItem "$sb\app\data" | ForEach-Object Name) -join ', ')
+$r = Run @('config')
+Check "config shows the data folder" ($r.Code -eq 0 -and $r.Out -match [regex]::Escape("$sb\app\data")) $r.Out
+
+# first-run move: files next to the exe go into data\ (own copy of the exe)
+$fr = "$sb\firstrun"; New-Item -ItemType Directory $fr | Out-Null
+Copy-Item (Join-Path "$sb\app" '*') $fr -Exclude data -Recurse
+Copy-Item "$sb\app\data\settings.json" "$fr\settings.json"
+$o = & "$fr\bpo.exe" config 2>&1 | Out-String
+Check "first run moves settings.json from next to the exe into data\" ((Test-Path "$fr\data\settings.json") -and -not (Test-Path "$fr\settings.json") -and $o -match 'data:') $o
+
+# old-named data: a blueprint with setest-bp.json, a project with setest.json, an old app folder with settings.json, bpindex.json and setest.log
+$oldBp = "$local\Ships\OldNotes"; Copy-Item "$realBp\chip" $oldBp -Recurse
+Remove-Item "$oldBp\bpo-notes.json" -Force -ErrorAction SilentlyContinue
+WriteJson ([ordered]@{ family = 'OldNotes'; notes = 'from the old file name' }) "$oldBp\setest-bp.json"
+$oldPrj = "$sb\proj\OM"; New-Item -ItemType Directory $oldPrj | Out-Null
+WriteJson ([ordered]@{ code = 'OM'; name = 'Old manifest'; pbTag = '[OM]'; deploy = 'OM'; customData = @('Old manifest'); ownsWholePbCustomData = $false }) "$oldPrj\setest.json"
+$stg = Get-Content "$sb\app\data\settings.json" -Raw | ConvertFrom-Json
+$stg.ProjectFolders = @($stg.ProjectFolders) + $oldPrj
+WriteJson $stg "$sb\app\data\settings.json"
+$oldApp = "$sb\oldapp"; New-Item -ItemType Directory $oldApp | Out-Null
+Set-Content "$oldApp\settings.json" '{}' -Encoding ASCII; Set-Content "$oldApp\bpindex.json" '{}' -Encoding ASCII; Set-Content "$oldApp\setest.log" "old log line" -Encoding ASCII; Set-Content "$oldApp\SEBlueprintOrganizer.exe" 'x'
+$snapTree = { (Get-ChildItem $sb -Recurse -File | Where-Object { $_.FullName -notlike "$sb\app\data\bpo.log" -and $_.FullName -notlike "$sb\app\data\bpindex.json*" } | Sort-Object FullName | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n" }
+$t0 = & $snapTree
+$dry = Run @('migrate', '--dry-run', '--app-folder', $oldApp)
+function Counts($out) { @{ notes = [int]([regex]::Match($out, '(?m)^notes files:\s+(\d+)').Groups[1].Value); manifests = [int]([regex]::Match($out, '(?m)^project manifests:\s+(\d+)').Groups[1].Value); files = [int]([regex]::Match($out, '(?m)^other data files:\s+(\d+)').Groups[1].Value) } }
+$cd = Counts $dry.Out
+Check "migrate --dry-run counts 1 notes file, 1 manifest, 3 other files" ($dry.Code -eq 0 -and $cd.notes -eq 1 -and $cd.manifests -eq 1 -and $cd.files -eq 3) $dry.Out
+Check "migrate --dry-run renames nothing" ((& $snapTree) -eq $t0 -and (Test-Path "$oldBp\setest-bp.json") -and (Test-Path "$oldPrj\setest.json") -and (Test-Path "$oldApp\setest.log"))
+$real = Run @('migrate', '--app-folder', $oldApp)
+$cr = Counts $real.Out
+Check "migrate real run: the counts match the dry run" ($real.Code -eq 0 -and $cr.notes -eq $cd.notes -and $cr.manifests -eq $cd.manifests -and $cr.files -eq $cd.files) $real.Out
+Check "migrate renamed the notes file (content kept)" ((Test-Path "$oldBp\bpo-notes.json") -and -not (Test-Path "$oldBp\setest-bp.json") -and ([IO.File]::ReadAllText("$oldBp\bpo-notes.json") -match 'from the old file name'))
+Check "migrate renamed the manifest on disk only" ((Test-Path "$oldPrj\blueprint-organizer.json") -and -not (Test-Path "$oldPrj\setest.json"))
+Check "migrate moved the old app folder's files into data\ (log renamed bpo.log)" ((Test-Path "$oldApp\data\settings.json") -and (Test-Path "$oldApp\data\bpindex.json") -and (Test-Path "$oldApp\data\bpo.log") -and -not (Test-Path "$oldApp\setest.log") -and ([IO.File]::ReadAllText("$oldApp\data\bpo.log") -match 'old log line'))
+$r = Run @('lib')
+Check "after migrate the library has no missing notes file and OldNotes keeps its notes" ($r.Code -eq 0 -and $r.Out -match 'Ships/OldNotes' -and $r.Out -notmatch '(?i)notes file missing') $r.Out
+$again = Run @('migrate', '--dry-run', '--app-folder', $oldApp); $ca = Counts $again.Out
+Check "migrate a second time: nothing left" ($again.Code -eq 0 -and $ca.notes -eq 0 -and $ca.manifests -eq 0 -and $ca.files -eq 0) $again.Out
+
+# the CLI never says sidecar or setest (output of a few commands)
+$bad = @()
+foreach ($cmd in @(@('lib'), @('index'), @('history'), @('notes', 'Ships/Bushy'), @('config'), @('workshop', 'links'), @('find-blueprints', 'FS'), @('dupes'))) {
+  $o = (Run $cmd).Out
+  if ($o -match '(?i)sidecar|setest') { $bad += ($cmd -join ' ') }
+}
+Check "CLI output never says sidecar or setest" ($bad.Count -eq 0) ($bad -join ', ')
 
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same
-Check "no .history next to the real local" (-not (Test-Path "$env:APPDATA\SpaceEngineers\Blueprints\.history")) "a real .history exists (made by the app itself, not by this test?)"
+$histAfter = if (Test-Path $realHist) { (Get-ChildItem $realHist -Recurse -File | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n" } else { '' }
+Check "the real .history next to the real local is unchanged by this test" ($histAfter -eq $histBefore) "the real snapshot store changed during the test"
 
 Write-Host ""
 Write-Host "$script:pass passed, $script:fail failed  (sandbox kept: $sb)"
