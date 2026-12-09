@@ -220,6 +220,10 @@ namespace SEBlueprintOrganizer.Core.Tests
             var a = WriteBp(Path.Combine(local, "Ships", "Nau"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
             File.WriteAllBytes(Path.Combine(a, "thumb.png"), Enumerable.Range(0, 5000).Select(i => (byte)(i % 7)).ToArray());
             var b = WriteBp(Path.Combine(local, "Ships", "Nau_1"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            // retention goes by bp.sbc time: make Nau_1 clearly the newest blueprint of the family (two writes in the same clock tick would tie)
+            var t0 = DateTime.UtcNow;
+            File.SetLastWriteTimeUtc(Path.Combine(a, "bp.sbc"), t0.AddMinutes(-10));
+            File.SetLastWriteTimeUtc(Path.Combine(b, "bp.sbc"), t0.AddMinutes(-5));
             var h = new HistoryStore(history, local, 2, format);
             Eq("format used", format == "7z", h.Uses7z);
             var s1 = h.Snapshot(a, "t1", "Nau"); System.Threading.Thread.Sleep(20);
