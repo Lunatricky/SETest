@@ -64,6 +64,7 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("NotesFileName", NotesFileNameTests),
                 new KeyValuePair<string, Action>("Migration", MigrationTests),
                 new KeyValuePair<string, Action>("WorkshopFilter", WorkshopFilterTests),
+                new KeyValuePair<string, Action>("RetentionRule", RetentionRuleTests),
             };
             foreach (var t in tests)
             {
@@ -436,7 +437,9 @@ namespace SEBlueprintOrganizer.Core.Tests
             var sel = Projections.Clean(h, dir2, ProjectionClean.Selected, new[] { 0 });
             Check("selected #0 cleared (its nested projector went with it)", sel.Ok && Projections.List(dir2).Count == 2 && Projections.List(dir2).All(x => !x.HasProjection), sel.ToString());
             Check("bad projector number refused", !Projections.Clean(h, dir2, ProjectionClean.Selected, new[] { 9 }).Ok);
-            Check("restore from the snapshot brings the projection back", h.Restore(r.Snapshot, dir) != null && Projections.List(dir).Count(x => x.HasProjection) == 2);
+            // retention keeps only the latest snapshot of the blueprint when it is the family's newest: the older one (r) is pruned by the later "all" clean
+            Check("the older snapshot of the same blueprint was pruned", !File.Exists(r.Snapshot.ArchivePath));
+            Check("restore from the latest snapshot brings the outer projection back", h.Restore(all.Snapshot, dir) != null && Projections.List(dir).Count(x => x.HasProjection) == 1);
         }
 
         static void CompareTests()

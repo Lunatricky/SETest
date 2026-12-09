@@ -58,8 +58,8 @@ namespace SEBlueprintOrganizer.Core
 
     /// <summary>
     /// Single backup policy: every write to a blueprint snapshots its folder here first. Store: Blueprints\.history beside local (the game never
-    /// lists it; the indexer skips it). Archives are 7-Zip when 7z.exe is found, else Zip. Retention is per family: the newest 1-2 snapshots
-    /// of a family are kept, older ones are deleted after each new snapshot.
+    /// lists it; the indexer skips it). Archives are 7-Zip when 7z.exe is found, else Zip. Retention is per family: the latest snapshot of the family's newest blueprint (by bp.sbc time) is kept, and, when the
+    /// blueprint just snapshotted is not that newest one, also the latest snapshot of that blueprint (at most 2).
     /// </summary>
     public class HistoryStore
     {
@@ -118,8 +118,19 @@ namespace SEBlueprintOrganizer.Core
             return s.Length > 60 ? s.Substring(0, 60).TrimEnd() : s;
         }
 
+        /// <summary>
+        /// Family of a blueprint folder, computed the way the library does it (sidecar family, else from all folder names under local), so a
+        /// snapshot lands in the same .history\&lt;family&gt; folder whichever command takes it. Falls back to the folder's own notes file / name.
+        /// </summary>
         string DefaultFamily(string dir)
         {
+            try
+            {
+                var full = Path.GetFullPath(dir).TrimEnd('\\', '/');
+                var e = LibraryEntries().FirstOrDefault(x => string.Equals(Path.GetFullPath(x.Path).TrimEnd('\\', '/'), full, StringComparison.OrdinalIgnoreCase));
+                if (e != null && !string.IsNullOrWhiteSpace(e.Family)) return e.Family.Trim();
+            }
+            catch { }
             try
             {
                 string err;
@@ -127,10 +138,7 @@ namespace SEBlueprintOrganizer.Core
                 if (sc != null && !string.IsNullOrWhiteSpace(sc.Family)) return sc.Family.Trim();
             }
             catch { }
-            var n = Path.GetFileName(dir.TrimEnd('\\', '/'));
-            var s = n;
-            for (int i = 0; i < 8; i++) { var t = FamilyName.StripOnce(s); if (t == s) break; s = t; }
-            return s;
+            return FamilyName.Guess(Path.GetFileName(dir.TrimEnd('\\', '/')));
         }
 
         /// <summary>Compresses the whole blueprint folder into the store, then applies the family's retention. Returns the snapshot.</summary>
@@ -180,7 +188,7 @@ namespace SEBlueprintOrganizer.Core
                 WriteMeta(info);
                 Log.Info("Snapshot " + info.Id + " (" + trigger + "): " + BlueprintIndex.FormatBytes(orig) + " -> " + BlueprintIndex.FormatBytes(info.PackedBytes) + " " + FormatText);
                 var protect = new HashSet<string>(protectIds ?? new string[0], StringComparer.OrdinalIgnoreCase) { info.Id };
-                Prune(family, protect);
+                Prune(family, protect, info.RelPath);
                 return info;
             }
         }
@@ -270,17 +278,100 @@ namespace SEBlueprintOrganizer.Core
                 ?? List().FirstOrDefault(i => string.Equals(Path.GetFileNameWithoutExtension(i.ArchivePath), id, StringComparison.OrdinalIgnoreCase));
         }
 
-        /// <summary>Keeps the newest KeepPerFamily snapshots of the family (plus any protected ids) and deletes the rest. Returns the deleted ones.</summary>
+        static string NormRel(string rel) { return (rel ?? "").Replace('\\', '/').Trim('/'); }
+
+        /// <summary>The blueprints under local with their family (sidecar family, else from the names) and bp.sbc time.</summary>
+        List<BpEntry> LibraryEntries()
+        {
+            var list = new List<BpEntry>();
+            foreach (var d in LibraryScan.BlueprintDirs(LocalRoot))
+            {
+                try
+                {
+                    list.Add(new BpEntry { Name = Path.GetFileName(d), Path = d, SbcTicks = File.GetLastWriteTimeUtc(Path.Combine(d, "bp.sbc")).Ticks });
+                }
+                catch { }
+            }
+            BlueprintIndex.ReadSidecars(list);
+            return list;
+        }
+
+        /// <summary>
+        /// Retention per family (Daniel's rule): keep the latest snapshot of the family's newest blueprint (newest by bp.sbc time), and, when the
+        /// blueprint just snapshotted is not that newest one, also the latest snapshot of that blueprint. At most KeepPerFamily (2), plus the
+        /// protected ids (delete batches, the snapshot a restore puts back). A snapshot of a blueprint that no longer exists and is not a delete
+        /// snapshot is dropped; a delete snapshot is kept while no later snapshot of that blueprint exists, so a deleted blueprint can be put back.
+        /// </summary>
         public List<SnapshotInfo> Prune(string family, ICollection<string> protect = null)
         {
-            var list = List(family);
-            var keep = new HashSet<string>(list.Take(KeepPerFamily).Select(i => i.Id), StringComparer.OrdinalIgnoreCase);
-            if (protect != null) foreach (var p in protect) keep.Add(p);
-            // never keep more than KeepPerFamily + protected
+            return Prune(family, protect, null);
+        }
+
+        List<SnapshotInfo> Prune(string family, ICollection<string> protect, string justSnapshottedRel)
+        {
+            var list = List(family);   // newest first
+            var keep = new HashSet<string>(protect ?? new string[0], StringComparer.OrdinalIgnoreCase);
+            var members = LibraryEntries().Where(e => string.Equals(e.Family, family, StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(e => e.SbcTicks).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            var live = new HashSet<string>(members.Select(e => NormRel(LibraryScan.RelPath(LocalRoot, e.Path))), StringComparer.OrdinalIgnoreCase);
+            // a snapshot taken before its blueprint was moved has the old relPath: follow it to the moved folder when exactly one live
+            // blueprint of the family has that folder name
+            var byName = members.GroupBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+            Func<SnapshotInfo, string> rel = i =>
+            {
+                var r = NormRel(i.RelPath);
+                if (live.Contains(r)) return r;
+                List<BpEntry> same;
+                if (!(i.Trigger ?? "").StartsWith("Before delete of ", StringComparison.Ordinal)
+                    && !string.IsNullOrEmpty(i.Blueprint) && byName.TryGetValue(i.Blueprint, out same) && same.Count == 1)
+                    return NormRel(LibraryScan.RelPath(LocalRoot, same[0].Path));
+                return r;
+            };
+            Func<string, SnapshotInfo> latestOf = r => list.FirstOrDefault(i => string.Equals(rel(i), r, StringComparison.OrdinalIgnoreCase));
+            var just = justSnapshottedRel != null ? NormRel(justSnapshottedRel) : null;
+
+            if (members.Count == 0)
+            {
+                // nothing of the family is left in local (all deleted): the newest snapshots stay, so they can be put back
+                foreach (var i in list.Take(KeepPerFamily)) keep.Add(i.Id);
+            }
+            else
+            {
+                var newestRel = NormRel(LibraryScan.RelPath(LocalRoot, members[0].Path));
+                var newestSnap = latestOf(newestRel);
+                if (newestSnap != null) keep.Add(newestSnap.Id);
+                var edited = just;
+                if (edited == null && protect != null)
+                {
+                    var p = list.FirstOrDefault(i => protect.Contains(i.Id));
+                    if (p != null) edited = rel(p);
+                }
+                if (edited != null && !string.Equals(edited, newestRel, StringComparison.OrdinalIgnoreCase) && KeepPerFamily >= 2)
+                {
+                    var editedSnap = latestOf(edited);
+                    if (editedSnap != null) keep.Add(editedSnap.Id);
+                }
+                // deleted blueprints: keep the newest delete snapshot of each, until a later snapshot of it exists
+                foreach (var g in list.Where(i => !live.Contains(rel(i))).GroupBy(rel, StringComparer.OrdinalIgnoreCase))
+                {
+                    var newest = g.First();
+                    if ((newest.Trigger ?? "").StartsWith("Before delete of ", StringComparison.Ordinal)) keep.Add(newest.Id);
+                }
+                // never more than KeepPerFamily unless protected: drop the oldest unprotected kept ones (never the one just made)
+                var justId = just != null ? list.FirstOrDefault(i => string.Equals(NormRel(i.RelPath), just, StringComparison.OrdinalIgnoreCase)) : null;
+                var keptOrdered = list.Where(i => keep.Contains(i.Id)).ToList();
+                while (keptOrdered.Count > KeepPerFamily)
+                {
+                    var drop = keptOrdered.LastOrDefault(i => (protect == null || !protect.Contains(i.Id)) && (justId == null || i.Id != justId.Id));
+                    if (drop == null) break;
+                    keep.Remove(drop.Id);
+                    keptOrdered.Remove(drop);
+                }
+            }
             var removed = new List<SnapshotInfo>();
             foreach (var i in list.Where(i => !keep.Contains(i.Id)))
             {
-                try { File.Delete(i.ArchivePath); File.Delete(i.MetaPath); removed.Add(i); Log.Info("Snapshot pruned (family " + family + " keeps " + KeepPerFamily + "): " + i.Id); }
+                try { File.Delete(i.ArchivePath); File.Delete(i.MetaPath); removed.Add(i); Log.Info("Snapshot pruned (family " + family + " keeps the newest blueprint's latest snapshot and the edited one's): " + i.Id); }
                 catch (Exception ex) { Log.Warn("Could not prune " + i.Id + ": " + ex.Message); }
             }
             return removed;

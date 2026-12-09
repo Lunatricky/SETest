@@ -172,5 +172,122 @@ namespace SEBlueprintOrganizer.Core.Tests
             v1.ClearScript();
             Eq("clear -> everything", 5, v1.Filter(all).Count());
         }
-    }
+    
+        // ---------- snapshot retention: newest blueprint's latest snapshot + the edited one's ----------
+        static void RetentionRuleTests()
+        {
+            var root = Path.Combine(Tmp, "retention");
+            var local = Path.Combine(root, "Blueprints", "local");
+            var history = Path.Combine(root, "Blueprints", ".history");
+            Func<string, string> mk = n => WriteBp(Path.Combine(local, "Ships", n), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var newest = mk("Nau");        // the family's newest blueprint
+            var old1 = mk("Nau_1");
+            var old2 = mk("Nau_2");
+            var t0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            File.SetLastWriteTimeUtc(Path.Combine(old1, "bp.sbc"), t0);
+            File.SetLastWriteTimeUtc(Path.Combine(old2, "bp.sbc"), t0.AddDays(1));
+            File.SetLastWriteTimeUtc(Path.Combine(newest, "bp.sbc"), t0.AddDays(5));
+            var h = new HistoryStore(history, local, 2, "zip");
+            Func<string> kept = () => string.Join(",", h.List("Nau").Select(x => x.Trigger).OrderBy(x => x));
+            Func<string, bool> has = trig => h.List("Nau").Any(x => x.Trigger == trig);
+
+            h.Snapshot(newest, "n1", "Nau"); System.Threading.Thread.Sleep(20);
+            h.Snapshot(old1, "o1", "Nau"); System.Threading.Thread.Sleep(20);
+            Check("edit older copy: newest blueprint's snapshot kept", has("n1"), kept());
+            Check("edit older copy: the edited one's snapshot kept", has("o1"), kept());
+            Eq("two kept", 2, h.List("Nau").Count);
+
+            // editing the older copy again: its newer snapshot replaces its older one, the newest blueprint's stays
+            h.Snapshot(old1, "o2", "Nau"); System.Threading.Thread.Sleep(20);
+            Check("older copy edited again: newest blueprint's snapshot still kept", has("n1"), kept());
+            Check("older copy edited again: its latest snapshot kept", has("o2"), kept());
+            Check("older copy edited again: its earlier snapshot dropped", !has("o1"), kept());
+            Eq("still two", 2, h.List("Nau").Count);
+
+            // a third older copy is edited: the previous edited one's snapshot goes, the newest blueprint's stays
+            h.Snapshot(old2, "p1", "Nau"); System.Threading.Thread.Sleep(20);
+            Check("another older copy: newest blueprint's snapshot kept", has("n1"), kept());
+            Check("another older copy: its own snapshot kept", has("p1"), kept());
+            Check("another older copy: the previously edited older copy dropped", !has("o2"), kept());
+            Eq("still two (bulk stays capped)", 2, h.List("Nau").Count);
+
+            // editing the newest blueprint: only its latest snapshot stays
+            h.Snapshot(newest, "n2", "Nau"); System.Threading.Thread.Sleep(20);
+            Eq("edit newest blueprint: one snapshot kept", "n2", kept());
+
+            // a family whose blueprints are all deleted: the delete snapshots stay (up to 2)
+            var d1 = mk("Gone"); var d2 = mk("Gone_1");
+            File.SetLastWriteTimeUtc(Path.Combine(d1, "bp.sbc"), t0);
+            File.SetLastWriteTimeUtc(Path.Combine(d2, "bp.sbc"), t0.AddDays(1));
+            var sd1 = h.Snapshot(d1, "Before delete of Gone", "Gone"); Directory.Delete(d1, true); System.Threading.Thread.Sleep(20);
+            var sd2 = h.Snapshot(d2, "Before delete of Gone_1", "Gone"); Directory.Delete(d2, true);
+            Eq("all deleted: both delete snapshots kept", 2, h.List("Gone").Count);
+            // ---- notes-file-only writes and the preview JPG are snapshotted first
+            var nroot = Path.Combine(Tmp, "notes-snap");
+            var nh = Store(nroot);
+            var np = new Pusher(new AppSettings { BlueprintsDir = nh.LocalRoot }) { History = nh };
+            var nb = WriteBp(Path.Combine(nh.LocalRoot, "NotesBp"), Grid("g", "0", Pb("Sorter", 1, "void Main(){}")));
+            np.SaveSidecar(nb, new Sidecar { Family = "NotesBp", Notes = "one" });
+            Eq("saving notes snapshots first", 1, nh.List().Count);
+            np.SaveSidecar(nb, new Sidecar { Family = "NotesBp", Notes = "one" });
+            Eq("saving unchanged notes takes no snapshot", 1, nh.List().Count);
+            var lc = WorkshopLinks.Link(nb, "9001", "Test workshop", new[] { 0 }, "marked", false, nh);
+            Check("record link only snapshots first", lc.Status == "Linked" && lc.Snapshot != null, lc.ToString());
+            var before = nh.List().Count;
+            lc = WorkshopLinks.Link(nb, "9001", "Test workshop", new[] { 0 }, "marked", false, nh);
+            Eq("recording the same link again takes no snapshot", before, nh.List().Count);
+            var uc = WorkshopLinks.Unlink(nb, "9001", null, false, nh);
+            Check("unlink snapshots first", uc.Status == "Unlinked" && uc.Snapshot != null, uc.ToString());
+
+            // ---- a snapshot taken by a notes-only write goes to the family's own .history folder (same family rule as the library)
+            var froot = Path.Combine(Tmp, "family-store");
+            var fh = Store(froot);
+            var fa = WriteBp(Path.Combine(fh.LocalRoot, "Nau"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var fb = WriteBp(Path.Combine(fh.LocalRoot, "Nau_1"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var fc = WriteBp(Path.Combine(fh.LocalRoot, "Nau_2"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            File.SetLastWriteTimeUtc(Path.Combine(fb, "bp.sbc"), t0);
+            File.SetLastWriteTimeUtc(Path.Combine(fc, "bp.sbc"), t0.AddDays(1));
+            File.SetLastWriteTimeUtc(Path.Combine(fa, "bp.sbc"), t0.AddDays(5));   // Nau is the family's newest blueprint
+            fh.Snapshot(fa, "s-newest", "Nau"); System.Threading.Thread.Sleep(20);
+            fh.Snapshot(fc, "notes-only on Nau_2");   // no family given, no FamilyOf callback: must still be family Nau
+            Eq("notes-only snapshot stored under the library family", "Nau", fh.List().Select(x => x.Family).Distinct().Single());
+            Check("notes-only snapshot of older copy kept next to newest blueprint's", fh.List("Nau").Any(x => x.Trigger == "s-newest") && fh.List("Nau").Any(x => x.Trigger == "notes-only on Nau_2"), string.Join(",", fh.List().Select(x => x.Family + ":" + x.Trigger)));
+            Eq("family Nau keeps 2", 2, fh.List("Nau").Count);
+            GC.KeepAlive(fb);
+
+            // ---- a snapshot taken before a move follows the moved blueprint
+            var mroot = Path.Combine(Tmp, "move-store");
+            var mh = Store(mroot);
+            var ma = WriteBp(Path.Combine(mh.LocalRoot, "Ships", "Kite"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            var mb = WriteBp(Path.Combine(mh.LocalRoot, "Ships", "Kite_1"), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+            File.SetLastWriteTimeUtc(Path.Combine(mb, "bp.sbc"), t0);
+            File.SetLastWriteTimeUtc(Path.Combine(ma, "bp.sbc"), t0.AddDays(5));
+            int moved;
+            LibraryOps.Move(mh.LocalRoot, ma, "Archive", out moved, mh);   // snapshot "Before move" of the newest blueprint, at Ships/Kite
+            System.Threading.Thread.Sleep(20);
+            mh.Snapshot(mb, "edit older Kite_1", "Kite");
+            var kite = string.Join(",", mh.List("Kite").Select(x => x.Trigger).OrderBy(x => x));
+            Check("moved newest blueprint: its pre-move snapshot still counts as the newest blueprint's", mh.List("Kite").Any(x => (x.Trigger ?? "").StartsWith("Before move")), kite);
+            Check("moved newest blueprint: edited older copy kept too", mh.List("Kite").Any(x => x.Trigger == "edit older Kite_1"), kite);
+
+            // ---- bulk: one snapshot per blueprint written, family stays capped at 2
+            var broot = Path.Combine(Tmp, "bulk-store");
+            var bh = Store(broot);
+            var bps = new List<string>();
+            for (int k = 0; k < 3; k++)
+            {
+                var d = WriteBp(Path.Combine(bh.LocalRoot, k == 0 ? "Rig" : "Rig_" + k), Grid("g", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0)));
+                File.SetLastWriteTimeUtc(Path.Combine(d, "bp.sbc"), t0.AddDays(k));   // Rig_2 newest
+                bps.Add(d);
+            }
+            var made = new List<SnapshotInfo>();
+            foreach (var d in bps) { made.Add(bh.Snapshot(d, "bulk " + Path.GetFileName(d), "Rig")); System.Threading.Thread.Sleep(20); }
+            Eq("bulk: one snapshot per blueprint", 3, made.Select(x => x.Id).Distinct().Count());
+            Eq("bulk ending on the newest blueprint: only its latest kept", "bulk Rig_2", string.Join(",", bh.List("Rig").Select(x => x.Trigger)));
+            bh.Snapshot(bps[1], "bulk older Rig_1", "Rig");
+            Eq("bulk ending on an older copy: newest blueprint's latest + the edited older one", "bulk older Rig_1,bulk Rig_2", string.Join(",", bh.List("Rig").Select(x => x.Trigger).OrderBy(x => x)));
+
+        }
+
+}
 }

@@ -514,7 +514,7 @@ namespace SEBlueprintOrganizer
         void LoadHistory()
         {
             if (H == null || _histGrid == null) return;
-            _histInfo.Text = H.Root + "  ·  " + H.FormatText + "  ·  newest " + H.KeepPerFamily + " per family kept  ·  restore snapshots the current folder first";
+            _histInfo.Text = H.Root + "  ·  " + H.FormatText + "  ·  per family: newest blueprint's latest snapshot + the edited one's (at most " + H.KeepPerFamily + ")  ·  restore snapshots the current folder first";
             var fam = _histFamily.SelectedIndex > 0 ? _histFamily.SelectedItem as string : null;
             Bg("Reading snapshots", () => H.List(), all =>
             {

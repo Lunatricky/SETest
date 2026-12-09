@@ -159,6 +159,25 @@ $bid = ([regex]::Match($bushySnap, '\s(\S+/\S+)\s')).Groups[1].Value
 $r = Run @('restore', $bid)
 Check "restore puts a snapshot back" ($r.Code -eq 0 -and (Get-Content $sbc -Raw) -ne 'broken') $r.Out
 
+# ---------------- notes-file-only writes are snapshotted first ----------------
+function SnapIds { @(Get-ChildItem $hist -Recurse -File -Include *.zip, *.7z -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
+function NewSnaps($before) { @(SnapIds | Where-Object { $before -notcontains $_ }) }
+function SnapTriggers($files) { @($files | Where-Object { $_ } | ForEach-Object { $j = [IO.Path]::ChangeExtension($_, '.json'); if (Test-Path $j) { (Get-Content $j -Raw | ConvertFrom-Json).trigger } }) -join ' | ' }
+$b0 = SnapIds
+$r = Run @('notes', 'set', 'Ships/Bushy', '--notes', 'snapshot check')
+$new = NewSnaps $b0
+Check "notes set: one snapshot before the notes file is written" ($r.Code -eq 0 -and $new.Count -eq 1 -and (SnapTriggers $new) -match 'Before saving notes') ((SnapTriggers $new) + ' ' + $r.Out)
+$b1 = SnapIds
+$r = Run @('notes', 'set', 'Ships/Bushy', '--notes', 'snapshot check')
+Check "notes set with the same content: no new snapshot" ($r.Code -eq 0 -and (NewSnaps $b1).Count -eq 0) ((NewSnaps $b1).Count)
+$b2 = SnapIds
+$r = Run @('workshop', 'link', 'ws:9001', 'Ships/Bushy#0')
+$new = NewSnaps $b2
+Check "workshop link (notes file only): snapshot first" ($r.Code -eq 0 -and $new.Count -eq 1 -and (SnapTriggers $new) -match 'Before recording a workshop link') ((SnapTriggers $new) + ' ' + $r.Out)
+$r = Run @('workshop', 'unlink', 'ws:9001', 'Ships/Bushy#0', '--yes')
+$perFam = Get-ChildItem $hist -Directory | ForEach-Object { @(Get-ChildItem $_.FullName -Include *.zip, *.7z -Recurse).Count }
+Check "retention after notes writes: at most 2 per family" (($perFam | Measure-Object -Maximum).Maximum -le 2) ($perFam -join ',')
+
 # ---------------- move keeps source paths, delete snapshots first ----------------
 WriteJson ([ordered]@{ family = 'chip'; source = 'Weapons/chip'; scripts = @(); tags = @() }) "$local\Weapons\chip_1\bpo-notes.json"
 $r = Run @('move', 'Weapons/chip', 'Archive')
@@ -235,7 +254,10 @@ Check "thumb reports a missing thumb.png (exit 2)" ($r.Code -eq 2) $r.Out
 $r = Run @('lib', '--no-thumb')
 Check "lib --no-thumb lists Synthetic/Carrier" ($r.Out -match 'Synthetic/Carrier') $r.Out
 $wj = "$local\Ships\Bushy v2test\thumb-workshop.jpg"
+$bw = SnapIds
 $r = Run @('thumb', 'Ships/Bushy v2test', '--workshop-jpg')
+$new = NewSnaps $bw
+Check "thumb --workshop-jpg into the blueprint folder: snapshot first" ($new.Count -eq 1 -and (SnapTriggers $new) -match 'Before preview JPG') ("new snapshots: " + $new.Count + " " + (SnapTriggers $new))
 $jb = if (Test-Path $wj) { [IO.File]::ReadAllBytes($wj) } else { @() }
 Check "thumb --workshop-jpg writes a JPG under 2 MB" ($r.Code -eq 0 -and $jb.Length -gt 3 -and $jb[0] -eq 0xFF -and $jb[1] -eq 0xD8 -and $jb.Length -lt 2MB -and $r.Out -match 'quality 90') $r.Out
 Check "thumb --workshop-jpg leaves thumb.png as it is" ((Hash "$local\Ships\Bushy v2test\thumb.png") -eq (Hash $png))
@@ -287,12 +309,12 @@ $r = Run @('update', '--all-with', 'FS,CS', '--force', '--dry-run')
 Check "update --all-with FS,CS (all of them) dry run: only Bushy two, both scripts" ($r.Code -eq 0 -and $r.Out -match 'Ships/Bushy two: PREVIEW' -and $r.Out -notmatch 'Bushy cs: ' -and $r.Out -match '\n\s+FS\s+Preview' -and $r.Out -match '\n\s+CS\s+Preview' -and $r.Out -match '1 updated \(dry run\)') $r.Out
 $h2 = Hash "$two\bp.sbc"
 Check "dry run wrote nothing" ((Hash "$two\bp.sbc") -eq $h2)
-$snapBefore = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapBefore = SnapIds
 $r = Run @('update', '--all-with', 'FS,CS', '--force')
-$snapAfter = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapAfter = NewSnaps $snapBefore
 $t2 = [IO.File]::ReadAllText("$two\bp.sbc")
 Check "multi-script update: one grid, both scripts stamped" ($r.Code -eq 0 -and $r.Out -match 'Ships/Bushy two: UPDATED' -and $t2 -match '// FS [0-9a-f]{7}' -and $t2 -match '// CS [0-9a-f]{7}' -and $r.Out -match '1 updated') $r.Out
-Check "exactly one snapshot for the two scripts" (($snapAfter - $snapBefore) -eq 1) "before $snapBefore after $snapAfter"
+Check "exactly one snapshot for the two scripts" ($snapAfter.Count -eq 1) ("new snapshots: " + $snapAfter.Count + " " + (SnapTriggers $snapAfter))
 $r = Run @('update', '--all-with', 'FS,CS', '--any', '--dry-run')
 Check "--any: every grid carrying FS or CS, each with the scripts it carries" ($r.Out -match 'Ships/Bushy two: PREVIEW' -and $r.Out -match 'Ships/Bushy cs: PREVIEW' -and $r.Out -match 'Ships/Bushy v2test: PREVIEW') $r.Out
 $r = Run @('update', '--all-with', 'FS,GM')
@@ -316,11 +338,11 @@ Check "delete-stale on an up-to-date B5 leaves it" ($r.Out -match 'not stale' -a
 $r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--dry-run')
 Check "delete-stale --dry-run lists only the stale one and deletes nothing" ($r.Code -eq 0 -and $r.Out -match 'would delete stale bp.sbcB5: B5Test/OldB5' -and $r.Out -notmatch 'NoB5' -and (Test-Path "$b5root\OldB5\bp.sbcB5")) $r.Out
 $h0 = Hash "$b5root\OldB5\bp.sbc"
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--yes')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapA = NewSnaps $snapB
 Check "delete-stale --yes removes the stale B5 only" ($r.Code -eq 0 -and -not (Test-Path "$b5root\OldB5\bp.sbcB5") -and (Test-Path "$b5root\OkB5\bp.sbcB5") -and $r.Out -match 'WRITTEN') $r.Out
-Check "delete-stale leaves bp.sbc unchanged and takes one snapshot" ((Hash "$b5root\OldB5\bp.sbc") -eq $h0 -and ($snapA - $snapB) -eq 1) "snapshots $snapB -> $snapA"
+Check "delete-stale leaves bp.sbc unchanged and takes one snapshot" ((Hash "$b5root\OldB5\bp.sbc") -eq $h0 -and $snapA.Count -eq 1) "new snapshots: $($snapA.Count)"
 $r = Run @('b5', 'check')
 Check "after delete-stale: OldB5 is listed as missing" ($r.Out -match 'missing\s+B5Test/OldB5') $r.Out
 $r = Run @('b5', 'delete-stale', 'B5Test/OldB5', '--yes')
@@ -383,12 +405,12 @@ $r = Run @('find-grids', 'ws:9001', '--update', '--all', '--dry-run')
 Check "find-grids --update --dry-run writes nothing" ($r.Code -eq 0 -and $r.Out -match 'Would update 1 PB' -and (Hash "$wsBp\bp.sbc") -eq $hws -and (Test-Path "$wsBp\bp.sbcB5")) $r.Out
 $r = Run @('find-grids', 'ws:9001', '--update', '--all')
 Check "find-grids --update without --yes refuses (no prompt in tests)" ($r.Code -eq 2 -and (Hash "$wsBp\bp.sbc") -eq $hws) $r.Out
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('find-grids', 'ws:9001', '--update', '--all', '--yes')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapA = NewSnaps $snapB
 $t = [IO.File]::ReadAllText("$wsBp\bp.sbc")
 Check "workshop update: the current script written" ($r.Code -eq 0 -and $r.Out -match '1 of 1 blueprint' -and $t.Contains('IsySortCargo29')) $r.Out
-Check "workshop update: name kept, snapshot, B5 gone" ($t -match '<CustomName>Sorter</CustomName>' -and ($snapA - $snapB) -eq 1 -and -not (Test-Path "$wsBp\bp.sbcB5")) "snapshots $snapB -> $snapA"
+Check "workshop update: name kept, snapshot, B5 gone" ($t -match '<CustomName>Sorter</CustomName>' -and $snapA.Count -eq 1 -and -not (Test-Path "$wsBp\bp.sbcB5")) "new snapshots: $($snapA.Count)"
 $r = Run @('find-grids', 'ws:9001')
 Check "after the update the copy is exact and current" ($r.Out -match '\[ \]\s+Ws/Sorter ship.*exact.*current') $r.Out
 $r = Run @('find-grids', 'ws:9001', '--update', '--all', '--yes')
@@ -398,12 +420,12 @@ $r = Run @('find-grids', 'FS')
 Check "find-grids FS: the older untagged build is ticked" ($r.Code -eq 0 -and $r.Out -match '\[x\]\s+Ships/Old FS\s+#0 Flight PB\s+likely') $r.Out
 Check "find-grids FS: the tagged FS grids are listed" ($r.Out -match '(?m)^\[.\]\s+Ships/Bushy.*tagged') $r.Out
 Write-Host $r.Out
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('find-grids', 'FS', '--update', '--pick', 'Ships/Old FS#0', '--yes')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapA = NewSnaps $snapB
 $t = [IO.File]::ReadAllText("$oldFs\bp.sbc")
 Check "local update with tagging: PB renamed with [FS] and stamped" ($r.Code -eq 0 -and $t -match '<CustomName>Programmable Block \[FS\]</CustomName>' -and $t -match '// FS [0-9a-f]{7}') $r.Out
-Check "local update: one snapshot, B5 deleted" (($snapA - $snapB) -eq 1 -and -not (Test-Path "$oldFs\bp.sbcB5")) "snapshots $snapB -> $snapA"
+Check "local update: one snapshot, B5 deleted" ($snapA.Count -eq 1 -and -not (Test-Path "$oldFs\bp.sbcB5")) "new snapshots: $($snapA.Count)"
 $csOld = "$local\Ships\Cs old"
 Copy-Item "$realBp\Bushy nuke trigger script" $csOld -Recurse
 SetPb0 $csOld ($fsText.Substring(0, [int]($fsText.Length * 0.8))) 'Gunner [CS]'
@@ -440,12 +462,12 @@ $wsMark = "$local\Ws\Sorter marked"
 Copy-Item "$realBp\Bushy nuke trigger script" $wsMark -Recurse
 SetPb0 $wsMark (FakeWs 'Isy' 22 4) 'Cargo sorter'
 $hm = Hash "$wsMark\bp.sbc"
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('workshop', 'link', 'ws:9001', 'Ws/Sorter marked#0', '--dry-run')
 Check "v7: workshop link --dry-run records nothing" ($r.Code -eq 0 -and $r.Out -match 'would record' -and -not (Test-Path "$wsMark\bpo-notes.json")) $r.Out
 $r = Run @('find-grids', 'ws:9001', '--mark', '--pick', 'Ws/Sorter marked#0')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
-Check "v7: find-grids --mark records the link, bp.sbc unchanged, no snapshot" ($r.Code -eq 0 -and (Test-Path "$wsMark\bpo-notes.json") -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -match '"how":\s*"marked"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+$snapA = NewSnaps $snapB
+Check "v7: find-grids --mark records the link, bp.sbc unchanged, one snapshot first" ($r.Code -eq 0 -and (Test-Path "$wsMark\bpo-notes.json") -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -match '"how":\s*"marked"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and $snapA.Count -eq 1) $r.Out
 $r = Run @('find-grids', 'ws:9001')
 Check "v7: find-grids lists both linked PBs (the marked older copy: workshop script updated) and ticks only that one" ($r.Out -match '\[x\]\s+Ws/Sorter marked.*linked . workshop script updated' -and $r.Out -match '\[ \]\s+Ws/Sorter ship.*linked . up to date' -and $r.Out -match '2 linked') $r.Out
 Write-Host $r.Out
@@ -456,12 +478,12 @@ $wsText2 = (FakeWs 'Isy' 30 1) + "void IsyNewFeature() { Echo(`"Isy new feature`
 $hs = Hash "$wsBp\bp.sbc"; $hm = Hash "$wsMark\bp.sbc"
 $r = Run @('workshop', 'update-linked', '9001', '--dry-run')
 Check "v7: update-linked --dry-run lists the 2 linked PBs to update and writes nothing" ($r.Code -eq 0 -and $r.Out -match '2 linked PBs: 2 to update' -and (Hash "$wsBp\bp.sbc") -eq $hs -and (Hash "$wsMark\bp.sbc") -eq $hm) $r.Out
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('workshop', 'update-linked', 'ws:9001', '--yes')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapA = NewSnaps $snapB
 $t1 = [IO.File]::ReadAllText("$wsBp\bp.sbc"); $t2 = [IO.File]::ReadAllText("$wsMark\bp.sbc")
 Check "v7: update-linked writes the new Script.cs into both linked PBs, names kept" ($r.Code -eq 0 -and $t1.Contains('IsyNewFeature') -and $t2.Contains('IsyNewFeature') -and $t1 -match '<CustomName>Sorter</CustomName>' -and $t2 -match '<CustomName>Cargo sorter</CustomName>') $r.Out
-Check "v7: update-linked: one snapshot per blueprint" (($snapA - $snapB) -eq 2) "snapshots $snapB -> $snapA"
+Check "v7: update-linked: one snapshot per blueprint" ($snapA.Count -eq 2) "new snapshots: $($snapA.Count)"
 $r = Run @('workshop', 'links', 'ws:9001')
 Check "v7: after update-linked both links are up to date" ($r.Out -match '2 linked PBs in 2 blueprints' -and ([regex]::Matches($r.Out, 'linked . up to date')).Count -eq 2) $r.Out
 
@@ -477,10 +499,10 @@ Check "v7: update-linked leaves a changed code alone" ($r.Code -eq 0 -and $r.Out
 $r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked')
 Check "v7: unlink without --yes refuses" ($r.Code -eq 2 -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -match '"workshopLinks"')) $r.Out
 $hm = Hash "$wsMark\bp.sbc"
-$snapB = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
+$snapB = SnapIds
 $r = Run @('workshop', 'unlink', 'ws:9001', 'Ws/Sorter marked#0', '--yes')
-$snapA = @(Get-ChildItem $hist -Recurse -Include *.zip, *.7z).Count
-Check "v7: unlink removes the link from the notes file only (no snapshot, bp.sbc unchanged)" ($r.Code -eq 0 -and $r.Out -match 'Unlinked' -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -notmatch '"workshopLinks"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and ($snapA - $snapB) -eq 0) $r.Out
+$snapA = NewSnaps $snapB
+Check "v7: unlink removes the link from the notes file only (one snapshot first, bp.sbc unchanged)" ($r.Code -eq 0 -and $r.Out -match 'Unlinked' -and ([IO.File]::ReadAllText("$wsMark\bpo-notes.json") -notmatch '"workshopLinks"') -and (Hash "$wsMark\bp.sbc") -eq $hm -and $snapA.Count -eq 1) $r.Out
 $r = Run @('workshop', 'links')
 Check "v7: one link left" ($r.Out -match '1 recorded link for 1 workshop script') $r.Out
 
