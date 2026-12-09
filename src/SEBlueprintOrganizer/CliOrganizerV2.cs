@@ -107,10 +107,16 @@ namespace SEBlueprintOrganizer
                     if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
                 }
                 p.History.FamilyOf = FamilyLookup(all);
-                var libResults = ProjectionsLibrary.CleanNested(p.History, libRows, a.Has("--dry-run"));
-                foreach (var x in libResults) Console.WriteLine("  " + (x.Key.RelPath ?? x.Key.Name) + ": " + x.Value.Status.ToUpperInvariant() + " - " + x.Value.Message);
-                Console.WriteLine(libResults.Count(x => x.Value.Ok) + " of " + Plural.N(libResults.Count, "blueprint") + " ok");
-                return libResults.All(x => x.Value.Ok) ? 0 : 1;
+                var stop = new BatchStop();
+                BatchResult<BpEntry> batch;
+                using (CliStop.Watch(stop)) batch = ProjectionsLibrary.CleanNestedBatch(p.History, libRows, a.Has("--dry-run"), null, stop);
+                foreach (var it in batch.Items)
+                {
+                    var o = it.Outcome;
+                    Console.WriteLine("  " + (it.State == BatchItemState.NotStarted ? "NOT STARTED" : o == null ? it.State.ToString().ToUpperInvariant() : o.Status.ToUpperInvariant()) + "  " + (it.Item.RelPath ?? it.Item.Name) + (o == null || string.IsNullOrEmpty(o.Message) ? "" : " - " + o.Message));
+                }
+                Console.WriteLine("Clear nested projections: " + batch.Summary("cleared"));
+                return batch.Stopped ? 3 : batch.Failed > 0 ? 1 : 0;
             }
             if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]  |  bpo clean-projections --library [--pick a,b] [--yes] [--dry-run]"); return 1; }
             var idx = LibIndex(p, a);

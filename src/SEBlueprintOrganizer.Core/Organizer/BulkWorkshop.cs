@@ -81,18 +81,23 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Clears the nested projections of each blueprint (one snapshot each, checked, restored on failure). A failure does not stop the others.</summary>
         public static List<KeyValuePair<BpEntry, WriteOutcome>> CleanNested(HistoryStore h, IEnumerable<BpEntry> entries, bool dryRun = false, Action<int, int, string> progress = null)
         {
-            var list = (entries ?? new BpEntry[0]).ToList();
-            var res = new List<KeyValuePair<BpEntry, WriteOutcome>>();
-            int n = 0;
-            foreach (var e in list)
+            return CleanNestedBatch(h, entries, dryRun, progress, null).Items.Where(i => i.State != BatchItemState.NotStarted).Select(i => new KeyValuePair<BpEntry, WriteOutcome>(i.Item, i.Outcome)).ToList();
+        }
+
+        /// <summary>v12: the same, abortable between blueprints (the one being cleared finishes: snapshot, write, check), with done / skipped / not started.</summary>
+        public static BatchResult<BpEntry> CleanNestedBatch(HistoryStore h, IEnumerable<BpEntry> entries, bool dryRun = false, Action<int, int, string> progress = null, BatchStop stop = null)
+        {
+            var outcomes = new Dictionary<BpEntry, WriteOutcome>();
+            var res = BatchRun.Run(entries ?? new BpEntry[0], e =>
             {
                 WriteOutcome o;
                 try { o = Projections.Clean(h, e.Path, ProjectionClean.Nested, null, dryRun, e.Family); }
                 catch (Exception ex) { o = new WriteOutcome { Dir = e.Path, Name = e.Name, Status = "Failed", Message = ex.Message }; }
-                res.Add(new KeyValuePair<BpEntry, WriteOutcome>(e, o));
-                n++;
-                if (progress != null) progress(n, list.Count, (e.RelPath ?? e.Name) + ": " + o.Status);
-            }
+                outcomes[e] = o;
+                var st = !o.Ok ? BatchItemState.Failed : o.Status == "Unchanged" ? BatchItemState.Skipped : BatchItemState.Done;
+                return new KeyValuePair<BatchItemState, string>(st, o.Status + (string.IsNullOrEmpty(o.Message) ? "" : ": " + o.Message));
+            }, stop, (i, n, e) => { if (progress != null) progress(i, n, e.RelPath ?? e.Name); });
+            foreach (var it in res.Items) { WriteOutcome o; if (outcomes.TryGetValue(it.Item, out o)) it.Outcome = o; }
             return res;
         }
     }

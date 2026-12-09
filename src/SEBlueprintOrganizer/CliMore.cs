@@ -276,8 +276,12 @@ Recipes (recipe.json next to a project's blueprint-organizer.json):
                         PrintPlan(plan);
                         if (plan.Delete.Count == 0) return 0;
                         if (!a.Has("--yes")) { Console.WriteLine("Nothing deleted. Re-run with --yes to delete (each folder is snapshotted to " + p.History.Root + " first)."); return 2; }
-                        var done = p.DeleteBlueprints(plan.Delete, m => Console.WriteLine("  " + m));
+                        var stop = new BatchStop();
+                        var batch = new BatchResult<BpEntry>();
+                        List<DeletedRecord> done;
+                        using (CliStop.Watch(stop)) done = p.DeleteBlueprints(plan.Delete, m => Console.WriteLine("  " + m), stop, batch);
                         idx.Refresh();
+                        if (batch.Stopped || batch.NotStarted > 0) Console.WriteLine("Delete: " + batch.Summary("deleted"));
                         Console.WriteLine("Deleted " + Plural.N(done.Count, "blueprint") + "; snapshots " + string.Join(", ", done.Select(d => d.SnapshotId)) + ". Undo with: bpo deleted restore <name>");
                         return 0;
                     }

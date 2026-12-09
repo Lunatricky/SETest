@@ -176,18 +176,25 @@ namespace SEBlueprintOrganizer.Core
         /// protect each other, so deleting several versions of a family at once keeps all of their snapshots until that family's next
         /// snapshot (then the normal per-family retention applies). Stops at the first failure; nothing is deleted without a snapshot.
         /// </summary>
-        public List<DeletedRecord> DeleteBlueprints(IEnumerable<BpEntry> list, Action<string> progress = null)
+        public List<DeletedRecord> DeleteBlueprints(IEnumerable<BpEntry> list, Action<string> progress = null) { return DeleteBlueprints(list, progress, null, null); }
+
+        /// <summary>v12: abortable between blueprints (the one being deleted finishes: snapshot, then delete). <paramref name="result"/> receives done / skipped / not started.</summary>
+        public List<DeletedRecord> DeleteBlueprints(IEnumerable<BpEntry> list, Action<string> progress, BatchStop stop, BatchResult<BpEntry> result)
         {
             var done = new List<DeletedRecord>();
             var root = Path.GetFullPath(BlueprintsDir).TrimEnd('\\', '/');
             var batch = new List<string>();
             try
             {
-                foreach (var e in list)
+                var todo = list.ToList();
+                if (result != null) foreach (var x in todo) result.Items.Add(new BatchItem<BpEntry> { Item = x, State = BatchItemState.NotStarted });
+                for (int bi = 0; bi < todo.Count; bi++)
                 {
+                    var e = todo[bi];
+                    if (stop != null && stop.Requested) { if (result != null) result.Stopped = true; break; }
                     var dir = Path.GetFullPath(e.Path).TrimEnd('\\', '/');
                     if (!dir.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(e.Name + " is not in " + root + "; not deleting");
-                    if (!Directory.Exists(dir)) { Log.Warn(e.Name + ": already gone"); continue; }
+                    if (!Directory.Exists(dir)) { Log.Warn(e.Name + ": already gone"); if (result != null) { result.Items[bi].State = BatchItemState.Skipped; result.Items[bi].Message = "already gone"; } continue; }
                     if (progress != null) progress("snapshot " + e.Name + "\u2026");
                     var snap = History.Snapshot(dir, DeleteTrigger(e.Name), e.Family, null, batch);
                     batch.Add(snap.Id);
@@ -198,6 +205,7 @@ namespace SEBlueprintOrganizer.Core
                         DeletedAt = snap.Created, ExpiresAt = null,
                     };
                     done.Add(rec);
+                    if (result != null) { result.Items[bi].State = BatchItemState.Done; result.Items[bi].Message = "snapshot " + snap.Id; }
                     Log.Info("deleted blueprint " + e.Name + " (" + BlueprintIndex.FormatBytes(rec.Bytes) + "); snapshot " + snap.Id);
                 }
             }
