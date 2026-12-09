@@ -688,7 +688,7 @@ $ms.GetType().GetMethod('OnOpening', $BF).Invoke($ms, $arr) | Out-Null
 function MenuItem($text) { foreach ($it in $ms.Items) { if ($it.Text -like $text) { return $it } }; $null }
 V10Check 'item 3: menu with several selected: Update / Snapshot / Delete name the count' ((MenuItem 'Update scripts*selected)') -ne $null -and (MenuItem 'Snapshot now (*selected)') -ne $null -and (MenuItem 'Delete (snapshot first)*selected)') -ne $null)
 V10Check 'item 3: single-blueprint actions are hidden' (-not (MenuItem 'Open details').Available -and -not (MenuItem 'Move to folder*').Available -and -not (MenuItem 'Assign script*').Available)
-$libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.Rows[$idx[1]].Selected = $true; $libGrid.CurrentCell = $libGrid.Rows[$idx[1]].Cells['name']; Pump 300
+$libGrid.CurrentCell = $libGrid.Rows[$idx[1]].Cells['name']; $libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.Rows[$idx[1]].Selected = $true; Pump 300
 $ms.GetType().GetMethod('OnOpening', $BF).Invoke($ms, $arr) | Out-Null
 V10Check 'item 3: exactly two selected: Compare the two selected' ((MenuItem 'Compare the two selected*') -ne $null -and (MenuItem 'Compare the two selected*').Available)
 $libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.CurrentCell = $libGrid.Rows[$idx[0]].Cells['name']; Pump 300
@@ -731,6 +731,131 @@ AutoAnswer 'Remove from list' 'Cancel'
 $projN = $S.Projects.Count
 $rem.PerformClick(); Pump 600
 V10Check 'item 6: a local project: Cancel keeps it' ($S.Projects.Count -eq $projN)
+
+# ============ v11: family by grid identity in both tables, older versions, multi-select in Duplicates / Projections, hint above the buttons ============
+function V11Check($name, [bool]$ok) { if (-not $ok) { throw "v11 check failed: $name" }; Write-Host "ok  $name" }
+function CtrlA($grid) {
+  $grid.Focus() | Out-Null
+  $ka = New-Object System.Windows.Forms.KeyEventArgs ([System.Windows.Forms.Keys]'A, Control'); $a1 = New-Object 'object[]' 1; $a1[0] = $ka.psobject.BaseObject
+  $grid.GetType().GetMethod('ProcessDataGridViewKey', $BF).Invoke($grid, $a1)
+}
+function OpenMenu($grid) { $m = $grid.ContextMenuStrip; $ce = New-Object System.ComponentModel.CancelEventArgs; $a2 = New-Object 'object[]' 1; $a2[0] = $ce.psobject.BaseObject; $m.GetType().GetMethod('OnOpening', $BF).Invoke($m, $a2) | Out-Null; $m }
+function MenuHas($m, $text) { foreach ($it in $m.Items) { if ($it.Text -like $text) { return $true } }; $false }
+Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); Pump 500
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; Pump 500
+
+# --- C3: the hint is above the find / Workshop buttons
+$hintL = (Get $f '_scriptsHint').psobject.BaseObject
+$findG = FindButtonStarts $f 'Find blueprints using it'; $findA = FindButtonStarts $f 'Find blueprints for all Workshop'; $updT = FindButton $f 'Update titles from Workshop'
+V11Check 'C3: the hint is above Find blueprints using it' ($hintL.Visible -and (ScreenRect $hintL).Bottom -le (ScreenRect $findG).Top)
+V11Check 'C3: and above Find blueprints for all Workshop scripts and Update titles' ((ScreenRect $hintL).Bottom -le (ScreenRect $findA).Top -and (ScreenRect $hintL).Bottom -le (ScreenRect $updT).Top)
+V11Check 'C3: nothing sits between Find for all Workshop scripts and Update titles any more (under 16 px)' (((ScreenRect $updT).Top - (ScreenRect $findA).Bottom) -lt 16)
+Shot $f '82-scripts-hint-above-buttons'
+
+# --- B: a grid identified in another family sits in that family in BOTH tables
+$place = FieldRaw $f 'FamPlace'
+$moved = @(); foreach ($pl in $place.Values) { if ($pl.ByGrid) { $moved += $pl } }
+V11Check 'B: some blueprints sit in a family by grid identity (copies under other names)' ($moved.Count -gt 0)
+$mv = $moved[0]
+Write-Host ("  moved: " + $moved.Count + "; e.g. '" + $mv.E.Name + "' (own family '" + $mv.Own + "') sits in '" + $mv.Family + "'")
+V11Check 'B: its original name is not changed' ($mv.E.Name -ne $mv.Family -and $mv.Note -like '*grid identity*')
+$cur = $null; $found = $null; $foundRow = -1; $heads = 0
+for ($i = 0; $i -lt $libGrid.Rows.Count; $i++) {
+  $t = $libGrid.Rows[$i].Tag
+  if ($t -ne $null -and $t.GetType().Name -eq 'FamRow') { $cur = $t.Family; $heads++ }
+  elseif ($t -ne $null -and $t.GetType().Name -eq 'BpEntry' -and $t.Path -eq $mv.E.Path) { $found = $cur; $foundRow = $i }
+}
+V11Check 'B: Library table: the blueprint is listed under that family' ($foundRow -ge 0 -and $found -eq $mv.Family)
+V11Check 'B: Library table: the name cell still shows the original name' ([string]$libGrid.Rows[$foundRow].Cells['name'].Value -like ('*' + $mv.E.Name))
+V11Check 'B: Library table: the status says it was grouped by grid, with its own family' ([string]$libGrid.Rows[$foundRow].Cells['status'].Value -like '*by grid (own: *')
+V11Check 'B: Library table: the name cell has the note as tooltip' ([string]$libGrid.Rows[$foundRow].Cells['name'].ToolTipText -like '*grid identity*')
+$subFam = [int]([regex]::Match((Get $f '_libSub').Text, 'in (\d+) famil').Groups[1].Value)
+V11Check 'B: Library table: the family count in the subtitle is the number of family rows' ($subFam -eq $heads)
+$libGrid.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $foundRow - 3); Pump 400
+$libGrid.ClearSelection(); $libGrid.Rows[$foundRow].Selected = $true; Pump 300
+Shot $f '83-library-family-by-grid-identity'
+$libGrid.ClearSelection()
+Call $f 'ShowTab' @('dup'); Pump 1500
+$dg = (Get $f '_dupGrid').psobject.BaseObject; $dupPanel = (Get $f '_dupPanel').psobject.BaseObject
+$fams = FieldRaw $f '_dupFams'
+$dupRow = $null; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.E.Path -eq $mv.E.Path) { $dupRow = $r } } }
+V11Check 'B: Duplicates tab: the same blueprint is listed, in the same family as the Library table' ($dupRow -ne $null -and $dupRow.Family -eq $found)
+V11Check 'B: Duplicates tab: its why says it was grouped by grid identity' ($dupRow.Why -like '*grouped by grid identity*own family: *')
+$sameAll = $true; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { $pl = $place[$r.E.Path]; if ($pl -eq $null -or $pl.Family -ne $r.Family) { $sameAll = $false } } }
+V11Check 'B: every Duplicates row sits in the family the Library resolution gives it' $sameAll
+
+# --- C2: older versions
+$oldRows = @(); $keptOk = $true
+foreach ($fm in $fams) { $nw = $fm.Newest.Path; foreach ($r in $fm.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Older') { $oldRows += $r; if ($r.E.Path -eq $nw -or $r.E.Canonical) { $keptOk = $false } } } }
+V11Check 'C2: the sandbox has plain older versions in the families listed' ($oldRows.Count -gt 0)
+V11Check 'C2: an older version is never the family newest or a canonical one' $keptOk
+$oi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -ne $null -and $t.GetType().Name -eq 'DupRow' -and $t.Kind.ToString() -eq 'Older') { $oi = $i; break } }
+V11Check 'C2: the older row says "Older version" with a why' ([string]$dg.Rows[$oi].Cells['dup'].Value -eq 'Older version' -and [string]$dg.Rows[$oi].Cells['why'].Value -like 'older than*')
+$dg.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $oi - 4); Pump 400
+Shot $f '84-duplicates-older-versions-grey'
+$tc = $dg.Columns['tick'].Index
+(FindButton $dupPanel 'Select none').PerformClick(); Pump 300
+GridClick $dg $tc $oi 10; Pump 300
+V11Check 'C2: an older version can be selected with its check box' ((FieldRaw $f '_dupTicked').Contains($dg.Rows[$oi].Tag.E.Path))
+GridClick $dg $tc $oi 10; Pump 300
+V11Check 'C2: and cleared again' ((FieldRaw $f '_dupTicked').Count -eq 0)
+$copyN = 0; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Exact' -or $k -eq 'Near') { $copyN++ } } }
+(FindButton $dupPanel 'Select all duplicates').PerformClick(); Pump 400
+V11Check 'C2: Select all duplicates does not select older versions' ((FieldRaw $f '_dupTicked').Count -eq $copyN)
+$olderBtn = FindButton $dupPanel 'Also select older versions'
+V11Check 'C2: the button "Also select older versions" exists and is enabled' ($olderBtn -ne $null -and $olderBtn.Enabled)
+V11Check 'C2: Duplicates head: gap >= 12 px with the extra button' ((GapPx $olderBtn $dg) -ge 12)
+$olderBtn.PerformClick(); Pump 500
+$tk = FieldRaw $f '_dupTicked'
+V11Check ('C2: Also select older versions adds every older version (' + $copyN + ' + ' + $oldRows.Count + ')') ($tk.Count -eq $copyN + $oldRows.Count)
+$protectedSel = $false; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if (($r.Kind.ToString() -eq 'Baseline' -or $r.E.Path -eq $fm.Newest.Path -or $r.E.Canonical) -and $tk.Contains($r.E.Path)) { $protectedSel = $true } } }
+V11Check 'C2: never the baseline, the family newest or a canonical version' (-not $protectedSel)
+$del = Call $f 'DupDeletable' @(,$tk)
+V11Check 'C2: Snapshot and delete would act on exactly the selected ones (snapshot first is the same path as before)' ($del.Count -eq $tk.Count)
+$delBtn = FindButtonStarts $dupPanel 'Snapshot and delete selected'
+V11Check 'C2: the delete button counts them' ($delBtn.Text -like ('*(' + $tk.Count + ')*'))
+Shot $f '85-duplicates-also-select-older-versions'
+(FindButton $dupPanel 'Select none').PerformClick(); Pump 300
+$bln = $null; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.Kind.ToString() -eq 'Baseline' -and $r.Why -like '*newer version*') { $bln = $r } } }
+if ($bln -ne $null) { V11Check 'C2: a baseline that is not the family newest says so (not plain "newest (kept)")' ($bln.Why -like 'newest of its*(kept)*' -and $bln.Why -notlike 'newest (kept)') } else { Write-Host '  (no baseline with a newer plain version in this sandbox)' }
+
+# --- C1: multi-select in the Duplicates table
+V11Check 'C1: Duplicates table allows several rows (full-row, multi-select)' ($dg.MultiSelect -and $dg.SelectionMode.ToString() -eq 'FullRowSelect')
+$sel3 = @(); for ($i = 0; $i -lt $dg.Rows.Count -and $sel3.Count -lt 3; $i++) { $t = $dg.Rows[$i].Tag; if ($t -ne $null -and $t.GetType().Name -eq 'DupRow' -and $t.CanSelect) { $sel3 += $i } }
+$dg.ClearSelection(); foreach ($i in $sel3) { $dg.Rows[$i].Selected = $true }; $dg.CurrentCell = $dg.Rows[$sel3[0]].Cells['name']; foreach ($i in $sel3) { $dg.Rows[$i].Selected = $true }; Pump 400
+V11Check 'C1: Ctrl-click style selection of three rows' ($dg.SelectedRows.Count -eq 3)
+V11Check 'C1: the title says how many are highlighted' ((Get $f '_dupTitle').Text -like '*3 highlighted*')
+$hi = Call $f 'DupHighlighted' @($true)
+V11Check 'C1: the highlighted rows stand for three blueprints' ($hi.Count -eq 3)
+$m = OpenMenu $dg
+V11Check 'C1: the right-click menu names the count' ((MenuHas $m 'Select the highlighted (3)') -and (MenuHas $m 'Snapshot and delete the highlighted (3)*'))
+$sp = New-Object System.Windows.Forms.KeyEventArgs ([System.Windows.Forms.Keys]'Space'); $a3 = New-Object 'object[]' 1; $a3[0] = $sp.psobject.BaseObject
+$dg.GetType().GetMethod('OnKeyDown', $BF).Invoke($dg, $a3) | Out-Null; Pump 300
+V11Check 'C1: Space selects the three highlighted' ((FieldRaw $f '_dupTicked').Count -eq 3)
+Shot $f '86-duplicates-multi-select'
+$dg.GetType().GetMethod('OnKeyDown', $BF).Invoke($dg, $a3) | Out-Null; Pump 300
+V11Check 'C1: Space again clears them' ((FieldRaw $f '_dupTicked').Count -eq 0)
+$handled = CtrlA $dg; Pump 400
+V11Check 'C1: Ctrl+A highlights every row' ($handled -and $dg.SelectedRows.Count -eq $dg.Rows.Count)
+$hiAll = Call $f 'DupHighlighted' @($true)
+$selectable = 0; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.CanSelect) { $selectable++ } } }
+V11Check 'C1: Ctrl+A then stands for every duplicate and older version, never a baseline' ($hiAll.Count -eq $selectable)
+$dg.ClearSelection(); $dg.CurrentCell = $dg.Rows[$sel3[0]].Cells['name']; Pump 200
+# a click on a check box still toggles that one row only
+GridClick $dg $tc $sel3[1] 10; Pump 300
+V11Check 'C1: the check box column still toggles one row' ((FieldRaw $f '_dupTicked').Count -eq 1)
+GridClick $dg $tc $sel3[1] 10; Pump 300
+
+# --- C1: multi-select in the Projections table
+Call $f 'ShowTab' @('proj'); Pump 1200
+$projP = (Get $f '_projPanel').psobject.BaseObject; $pg = (Get $f '_projGrid').psobject.BaseObject
+V11Check 'C1: Projections table allows several rows (full-row, multi-select)' ($pg.MultiSelect -and $pg.SelectionMode.ToString() -eq 'FullRowSelect')
+$handled = CtrlA $pg; Pump 300
+V11Check 'C1: Projections: Ctrl+A highlights every row' ($handled -and $pg.SelectedRows.Count -eq $pg.Rows.Count)
+$m = OpenMenu $pg
+V11Check 'C1: Projections: the right-click menu acts on the highlighted' ((MenuHas $m 'Select the highlighted (*') -and (MenuHas $m 'Clear nested projections in the highlighted (*'))
+Shot $f '87-projections-multi-select'
+Call $f 'ShowTab' @('lib'); Pump 500
 
 Write-Host ("shots in $Out")
 $f.Close(); Pump 500

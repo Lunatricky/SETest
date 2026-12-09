@@ -107,7 +107,7 @@ It renames every `setest-bp.json` under the Blueprints folder to `bpo-notes.json
 
 In the window use **Add project…** (pick the folder; if there is no `blueprint-organizer.json` a small form creates one, pre-filled from the `.csproj` name and the detected deploy folder) and **Remove from list** (removes the project from the list only; no files, blueprints or snapshots are deleted, and its manifest stays in the project folder). **Project code (PB tag, build stamp, TEST-<code>)** is the one short code the script uses everywhere. From the command line: `bpo project add|remove|list`. There are no script groups: a blueprint that needs several scripts carries several tags, and selecting several scripts in the Scripts panel filters by all of them.
 
-Scripts must keep their Custom Data in their own named INI sections so that clearing one script's data never touches another's. See `Shared/TESTING.md` in the MD files repo.
+Scripts must keep their Custom Data in their own named INI sections so that clearing one script's data never touches another's. See `BlueprintOrganizer/TESTING.md` in the MD files repo.
 
 ## Usage
 

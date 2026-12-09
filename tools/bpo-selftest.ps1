@@ -572,6 +572,12 @@ WriteBp9 "$local\Near\Totally different name" 7002 ((5001..5006) + (6001..6004))
 WriteBp9 "$local\Near\Frigate V2" 7003 (8001..8010)                              # similar name, nothing shared
 WriteBp9 "$local\Near\Other" 7004 (9001..9010)
 WriteBp9 "$local\Near\Frigate part" 7005 (5001..5004)                                     # all its ids are in Frigate, but 4 of 10 blocks: under the half-size cut
+# v11: a family with plain older versions: Rover_4 is the baseline of a near pair (with Rover_3), Rover_5 is the family's newest (plain), Rover and Rover_2 are older versions
+WriteBp9 "$local\Near\Rover" 7101 (2001..2010); Start-Sleep -Milliseconds 30
+WriteBp9 "$local\Near\Rover_2" 7102 (2101..2110); Start-Sleep -Milliseconds 30
+WriteBp9 "$local\Near\Rover_3" 7103 (3001..3008); Start-Sleep -Milliseconds 30
+WriteBp9 "$local\Near\Rover_4" 7104 (3001..3010); Start-Sleep -Milliseconds 30
+WriteBp9 "$local\Near\Rover_5" 7105 (4001..4010)
 $r = Run @('dupes')
 Check "v9 dupes: shared block ids make a near group whatever the names" ($r.Code -eq 0 -and $r.Out -match '(?s)NEAR\s+(Frigate|Totally different name).*Near/Frigate.*Near/Totally different name|NEAR\s+(Frigate|Totally different name).*Near/Totally different name.*Near/Frigate') $r.Out
 Check "v9 dupes: similar name without shared ids is not a near duplicate" ($r.Out -notmatch 'Near/Frigate V2') $r.Out
@@ -619,6 +625,24 @@ Check "v10 dupes --families: the number to select = the EXACT + NEAR rows listed
 $plain = Run @('dupes')
 Check "v10 dupes (plain) is unchanged by --families" ($plain.Code -eq 0 -and $plain.Out -match 'rule: shared EntityIds' -and $plain.Out -notmatch 'baselines are never selected') $plain.Out
 Check "v10: the families check left the library alone" ((Hash "$local\Near\Frigate\bp.sbc") -eq $near)
+
+# ---------------- v11: families by grid identity (dry run) and older versions ----------------
+$near = Hash "$local\Near\Frigate\bp.sbc"
+$r = Run @('dupes', '--family-counts', '--no-refresh')
+Check "v11 dupes --family-counts: runs, read-only" ($r.Code -eq 0 -and $r.Out -match 'Families by name only' -and $r.Out -match 'Families by grid identity' -and (Hash "$local\Near\Frigate\bp.sbc") -eq $near) $r.Out
+$byName = [int]([regex]::Match($r.Out, 'Families by name only \(v10\):\s+(\d+)').Groups[1].Value)
+$byGrid = [int]([regex]::Match($r.Out, 'Families by grid identity \(v11\):\s+(\d+)').Groups[1].Value)
+$moved = [int]([regex]::Match($r.Out, 'moved family:\s+(\d+)').Groups[1].Value)
+Check "v11 family counts: grid identity never makes more families than names" ($byName -gt 0 -and $byGrid -gt 0 -and $byGrid -le $byName) "$byGrid vs $byName"
+Check "v11 family counts: something moved in the sandbox (copies under other names), and the moves are listed" ($moved -gt 0 -and $r.Out -match 'Moves \(own family -> family it sits in\)' -and $r.Out -match '<-') $r.Out
+Check "v11 family counts: the Duplicates tab line is there" ($r.Out -match 'Duplicates tab: \d+ families, \d+ exact, \d+ near, \d+ older versions') $r.Out
+$r = Run @('dupes', '--families', '--no-refresh')
+Check "v11 dupes --families: names the older versions the new button selects" ($r.Out -match 'older version(s)? more with "Also select older versions"') $r.Out
+$r = Run @('dupes', '--families', '--no-refresh')
+Check "v11 dupes --families: Rover family: baseline Rover_4 says the family has a newer version, Rover_5 is kept, two older versions" ($r.Out -match '(?s)\nRover\s+\(\d+ versions.*?keep\s+Near/Rover_4.*?the family has a newer version: Rover_5') $r.Out
+Check "v11 dupes --families: Rover and Rover_2 are older versions" ($r.Out -match 'older\s+Near/Rover\s.*older than "Rover_5"' -and $r.Out -match 'older\s+Near/Rover_2\s') $r.Out
+Check "v11 dupes --families: the family's newest (Rover_5) is not offered" ($r.Out -notmatch 'older\s+Near/Rover_5' -and $r.Out -match 'Near/Rover_5\s.*newest version of the family \(kept\)') $r.Out
+Check "v11: the family dry run left the library alone" ((Hash "$local\Near\Frigate\bp.sbc") -eq $near)
 
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
