@@ -18,6 +18,8 @@ namespace SEBlueprintOrganizer
         public static readonly Color Warn = ColorTranslator.FromHtml("#f5b84a");
         /// <summary>v12: a blueprint that is only a subgrid / part of another (Duplicates tab).</summary>
         public static readonly Color Part = ColorTranslator.FromHtml("#c792ea");
+        /// <summary>v12b: a blueprint docked in a much bigger build of another family (Duplicates tab).</summary>
+        public static readonly Color Docked = ColorTranslator.FromHtml("#5ec8d8");
         public static readonly Color Sel = ColorTranslator.FromHtml("#222a35");
         public static readonly Color Btn = ColorTranslator.FromHtml("#2a3442");
         public static readonly Color BtnLine = ColorTranslator.FromHtml("#3a4658");

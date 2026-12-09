@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SEBlueprintOrganizer.Core
 {
-    public enum DupKind { None, Baseline, Exact, Near, Older, Part }
+    public enum DupKind { None, Baseline, Exact, Near, Older, Part, Docked }
 
     /// <summary>One blueprint in the Duplicates tab: where it is listed and what it is there.</summary>
     public class DupRow
@@ -26,6 +26,10 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>v12: only a subgrid / part of <see cref="PartOf"/> (the fuller blueprint, which is kept). Not a duplicate, never selected by "Select all duplicates".</summary>
         public bool IsPart { get { return Kind == DupKind.Part; } }
         public PartLink PartOf;
+        /// <summary>v12b: a ship or piece inside a much bigger build of another family ("Docked in X"). Stays in its own family, never selected, never offered for deletion.</summary>
+        public bool IsDocked { get { return Kind == DupKind.Docked; } }
+        /// <summary>v12b: the full blueprint, listed here next to a part / docked row that belongs to it (it is listed in its own family too). Kept, never selected.</summary>
+        public bool Companion;
         /// <summary>v11: set when the family is not the one the name gives (the blueprint was grouped by grid identity); see <see cref="FamilyPlacement.Note"/>.</summary>
         public FamilyPlacement Placement;
         public DupMember BaselineMember { get { return Group == null ? null : (Group.Baseline ?? Group.Members.FirstOrDefault()); } }
@@ -44,6 +48,7 @@ namespace SEBlueprintOrganizer.Core
         public BpEntry Newest { get { return Rows.Count == 0 ? null : Rows.OrderByDescending(r => r.E.SbcTicks).First().E; } }
         public int ExactCount { get { return Rows.Count(r => r.Kind == DupKind.Exact); } }
         public int PartCount { get { return Rows.Count(r => r.IsPart); } }
+        public int DockedCount { get { return Rows.Count(r => r.IsDocked); } }
         public int NearCount { get { return Rows.Count(r => r.Kind == DupKind.Near); } }
     }
 
@@ -63,6 +68,7 @@ namespace SEBlueprintOrganizer.Core
             var all = entries.Where(e => e != null).ToList();
             if (parts == null) parts = SubgridParts.BestLinks(SubgridParts.Find(all));
             if (placement == null) placement = FamilyResolver.Resolve(all, groups);
+            SubgridParts.MarkDocked(parts.Values, placement);   // v12b: different family = "Docked in X"
             Func<BpEntry, string> famOf = e => FamilyResolver.FamilyOf(placement, e);
             Func<BpEntry, FamilyPlacement> placeOf = e => { FamilyPlacement p; return placement.TryGetValue(e.Path, out p) ? p : null; };
             Func<BpEntry, string, string> grid = (e, why) =>
@@ -88,7 +94,7 @@ namespace SEBlueprintOrganizer.Core
                     if (m == b || rows.ContainsKey(m.E.Path)) continue;
                     PartLink pl;
                     if (parts.TryGetValue(m.E.Path ?? "", out pl))
-                        rows[m.E.Path] = new DupRow { E = m.E, Kind = DupKind.Part, PartOf = pl, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, pl.Why) };
+                        rows[m.E.Path] = new DupRow { E = m.E, Kind = pl.Docked ? DupKind.Docked : DupKind.Part, PartOf = pl, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, pl.Why) };
                     else
                         rows[m.E.Path] = new DupRow { E = m.E, Kind = g.Exact ? DupKind.Exact : DupKind.Near, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, m.Why ?? "") };
                 }
@@ -98,15 +104,16 @@ namespace SEBlueprintOrganizer.Core
             {
                 if (rows.ContainsKey(e.Path)) continue;
                 PartLink pl3;
-                if (parts.TryGetValue(e.Path ?? "", out pl3)) rows[e.Path] = new DupRow { E = e, Kind = DupKind.Part, PartOf = pl3, Family = famOf(e), Placement = placeOf(e), Why = grid(e, pl3.Why) };
+                if (parts.TryGetValue(e.Path ?? "", out pl3)) rows[e.Path] = new DupRow { E = e, Kind = pl3.Docked ? DupKind.Docked : DupKind.Part, PartOf = pl3, Family = famOf(e), Placement = placeOf(e), Why = grid(e, pl3.Why) };
                 else rows[e.Path] = new DupRow { E = e, Kind = DupKind.None, Family = famOf(e), Placement = placeOf(e), Why = grid(e, "") };
             }
             var res = rows.Values.GroupBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Any(r => r.IsDuplicate || r.IsPart))
+                .Where(g => g.Any(r => r.IsDuplicate || r.IsPart || r.IsDocked))
                 .Select(g => new DupFamily { Name = g.Key, Rows = g.OrderByDescending(r => r.E.Canonical).ThenByDescending(r => r.E.SbcTicks).ThenBy(r => r.E.Name, StringComparer.OrdinalIgnoreCase).ToList() })
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
             foreach (var f in res) PreferWholeAsBaseline(f, parts);
             foreach (var f in res) MarkKeptAndOlder(f, all, parts);
+            foreach (var f in res) AddWholeCompanions(f, parts, famOf);
             return res;
         }
 
@@ -125,7 +132,7 @@ namespace SEBlueprintOrganizer.Core
                 if (whole == null || whole.Kind == DupKind.Baseline) continue;
                 if (parts.ContainsKey(whole.E.Path ?? "")) continue;   // the "whole" is itself a part of something else
                 whole.Kind = DupKind.Baseline;
-                b.Kind = DupKind.Part; b.PartOf = link;
+                b.Kind = link.Docked ? DupKind.Docked : DupKind.Part; b.PartOf = link;
                 b.Why = link.Why;
             }
         }
@@ -173,6 +180,35 @@ namespace SEBlueprintOrganizer.Core
                     r.Why = "older than \"" + (newest == null ? "?" : newest.Name) + "\", the family's newest version (kept)" + grid;
                 }
             }
+        }
+
+        /// <summary>
+        /// v12b: every part / docked row is listed next to its full blueprint. When the full blueprint is not in the same listed family, a companion row
+        /// for it is added to this family (it stays listed in its own family as well). The companion is kept and never selected.
+        /// </summary>
+        static void AddWholeCompanions(DupFamily f, IDictionary<string, PartLink> parts, Func<BpEntry, string> famOf)
+        {
+            if (parts == null || parts.Count == 0) return;
+            var add = new List<DupRow>();
+            foreach (var r in f.Rows)
+            {
+                if (!(r.IsPart || r.IsDocked) || r.PartOf == null || r.PartOf.Whole == null) continue;
+                var w = r.PartOf.Whole;
+                if (f.Rows.Any(x => string.Equals(x.E.Path, w.Path, StringComparison.OrdinalIgnoreCase))) continue;
+                if (add.Any(x => string.Equals(x.E.Path, w.Path, StringComparison.OrdinalIgnoreCase))) continue;
+                var names = f.Rows.Where(x => (x.IsPart || x.IsDocked) && x.PartOf != null && x.PartOf.Whole != null && string.Equals(x.PartOf.Whole.Path, w.Path, StringComparison.OrdinalIgnoreCase))
+                    .Select(x => x.E.Name).Distinct().ToList();
+                var own = famOf(w);
+                add.Add(new DupRow
+                {
+                    E = w, Kind = DupKind.None, Companion = true, Family = f.Name,
+                    Why = "the full blueprint (kept): " + string.Join(", ", names) + (names.Count == 1 ? " is " : " are ") + (r.IsDocked ? "docked in it" : "only a part of it")
+                          + (string.Equals(own, f.Name, StringComparison.OrdinalIgnoreCase) ? "" : "  ·  listed in its own family: " + own)
+                });
+            }
+            if (add.Count == 0) return;
+            f.Rows.AddRange(add);
+            f.Rows = f.Rows.OrderByDescending(r => r.E.Canonical).ThenByDescending(r => r.E.SbcTicks).ThenBy(r => r.E.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
         /// <summary>The duplicates of one family (never a baseline).</summary>

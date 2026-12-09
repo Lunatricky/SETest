@@ -17,6 +17,11 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Share (0..1) of the part's block ids that are in the whole.</summary>
         public double BlockShare;
         public bool BlocksEstimated;
+        /// <summary>
+        /// v12b: the part and the full blueprint are in different families (by name / notes file, and in the library's resolved families): the part is a
+        /// ship or piece sitting inside a much bigger build ("Docked in X"). It stays in its own family and is never a "Part of".
+        /// </summary>
+        public bool Docked;
 
         /// <summary>"only the subgrid(s) of X (1 of 3 grids)"</summary>
         public string Why
@@ -128,6 +133,28 @@ namespace SEBlueprintOrganizer.Core
             if (a.GridIdSet.Count != b.GridIdSet.Count) return a.GridIdSet.Count > b.GridIdSet.Count;
             if (Blocks(a) != Blocks(b)) return Blocks(a) > Blocks(b);
             return a.SbcTicks > b.SbcTicks;
+        }
+
+        /// <summary>
+        /// v12b: marks every link whose part and full blueprint are in different families. Same family = the same own family (name or notes file), or the same
+        /// family in the library (grid identity can put a part into the full blueprint's family, as with "Turret 4 railgun hinge part").
+        /// </summary>
+        public static void MarkDocked(IEnumerable<PartLink> links, IDictionary<string, FamilyPlacement> placement)
+        {
+            foreach (var l in links)
+            {
+                if (l == null || l.Part == null || l.Whole == null) continue;
+                var ownSame = string.Equals(FamilyResolver.OwnFamily(l.Part), FamilyResolver.OwnFamily(l.Whole), StringComparison.OrdinalIgnoreCase);
+                var libSame = string.Equals(FamilyResolver.FamilyOf(placement, l.Part), FamilyResolver.FamilyOf(placement, l.Whole), StringComparison.OrdinalIgnoreCase);
+                l.Docked = !ownSame && !libSame;
+            }
+        }
+
+        /// <summary>The status text of a link: "Part of X" or "Docked in X".</summary>
+        public static string StatusText(PartLink l)
+        {
+            if (l == null || l.Whole == null) return "";
+            return (l.Docked ? "Docked in " : "Part of ") + l.Whole.Name;
         }
 
         public static bool IsPart(IDictionary<string, PartLink> parts, BpEntry e)

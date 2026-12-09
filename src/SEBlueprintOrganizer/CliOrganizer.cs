@@ -262,11 +262,14 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var entries = idx.Entries.Where(e => e != null).ToList();
             var links = SubgridParts.Find(entries);
             var best = SubgridParts.BestLinks(links);
-            var fams = DupFamilies.Build(entries, groups);
+            var placement = FamilyResolver.Resolve(entries, groups);
+            SubgridParts.MarkDocked(best.Values, placement);   // v12b
+            var fams = DupFamilies.Build(entries, groups, placement, best);
             var rowOf = new Dictionary<string, DupRow>(StringComparer.OrdinalIgnoreCase);
             foreach (var f in fams) foreach (var r in f.Rows) if (!rowOf.ContainsKey(r.E.Path)) rowOf[r.E.Path] = r;
             Console.WriteLine("Blueprints: " + entries.Count);
-            Console.WriteLine("Part links (a blueprint that is only a subgrid / part of a fuller one): " + links.Count + "   parts: " + best.Count + "   by grids: " + links.Count(l => l.ByGrids) + "   by block ids: " + links.Count(l => !l.ByGrids));
+            Console.WriteLine("Part links (a blueprint that is only a subgrid / part of a fuller one): " + links.Count + "   blueprints: " + best.Count + "   by grids: " + links.Count(l => l.ByGrids) + "   by block ids: " + links.Count(l => !l.ByGrids));
+            Console.WriteLine("   same family (\"Part of\"): " + best.Values.Count(l => !l.Docked) + "   different family (\"Docked in\"): " + best.Values.Count(l => l.Docked));
             Console.WriteLine();
             foreach (var l in best.Values.OrderBy(l => l.Whole.Name, StringComparer.OrdinalIgnoreCase).ThenBy(l => l.Part.Name, StringComparer.OrdinalIgnoreCase))
             {
@@ -283,7 +286,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
 
         static string KindText(DupKind k)
         {
-            return k == DupKind.Baseline ? "Baseline (kept)" : k == DupKind.Exact ? "Exact duplicate" : k == DupKind.Near ? "Near duplicate" : k == DupKind.Older ? "Older version" : k == DupKind.Part ? "Part of" : "plain version (kept)";
+            return k == DupKind.Baseline ? "Baseline (kept)" : k == DupKind.Exact ? "Exact duplicate" : k == DupKind.Near ? "Near duplicate" : k == DupKind.Older ? "Older version" : k == DupKind.Part ? "Part of" : k == DupKind.Docked ? "Docked in" : "plain version (kept)";
         }
 
         /// <summary>v10, read-only: the Duplicates tab as text: the library's families that hold a duplicate, copies marked, the baseline kept.</summary>
@@ -292,12 +295,12 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var fams = DupFamilies.Build(idx.Entries, groups);
             foreach (var f in fams)
             {
-                Console.WriteLine(f.Name + "  (" + f.Rows.Count + " versions, " + f.ExactCount + " exact, " + f.NearCount + " near" + (f.PartCount > 0 ? ", " + f.PartCount + " part" + (f.PartCount == 1 ? "" : "s") : "") + ")");
+                Console.WriteLine(f.Name + "  (" + f.Rows.Count + " versions, " + f.ExactCount + " exact, " + f.NearCount + " near" + (f.PartCount > 0 ? ", " + f.PartCount + " part" + (f.PartCount == 1 ? "" : "s") : "") + (f.DockedCount > 0 ? ", " + f.DockedCount + " docked" : "") + ")");
                 foreach (var r in f.Rows)
-                    Console.WriteLine("   " + (r.Kind == DupKind.Baseline ? "keep  " : r.Kind == DupKind.Exact ? "EXACT " : r.Kind == DupKind.Near ? "NEAR  " : r.Kind == DupKind.Older ? "older " : r.Kind == DupKind.Part ? "PART  " : "      ") + Trunc(r.E.RelPath, 50).PadRight(52) + r.E.Blocks.ToString().PadLeft(8) + " blocks" + (string.IsNullOrEmpty(r.Why) ? "" : "   " + r.Why));
+                    Console.WriteLine("   " + (r.Kind == DupKind.Baseline ? "keep  " : r.Kind == DupKind.Exact ? "EXACT " : r.Kind == DupKind.Near ? "NEAR  " : r.Kind == DupKind.Older ? "older " : r.Kind == DupKind.Part ? "PART  " : r.Kind == DupKind.Docked ? "DOCK  " : r.Companion ? "full  " : "      ") + Trunc(r.E.RelPath, 50).PadRight(52) + r.E.Blocks.ToString().PadLeft(8) + " blocks" + (string.IsNullOrEmpty(r.Why) ? "" : "   " + r.Why));
             }
             var sel = DupFamilies.AllCandidates(fams);
-            Console.WriteLine(Plural.N(fams.Count, "family", "families") + ", " + Plural.N(sel.Count, "duplicate") + " to select (" + Plural.N(DupFamilies.ExactCandidates(fams).Count, "exact copy", "exact copies") + "); baselines are never selected; " + Plural.N(DupFamilies.AllOlder(fams).Count, "older version") + " more with \"Also select older versions\"" + (fams.Sum(f => f.PartCount) > 0 ? "; " + Plural.N(fams.Sum(f => f.PartCount), "part") + " of a fuller blueprint (not selected)" : ""));
+            Console.WriteLine(Plural.N(fams.Count, "family", "families") + ", " + Plural.N(sel.Count, "duplicate") + " to select (" + Plural.N(DupFamilies.ExactCandidates(fams).Count, "exact copy", "exact copies") + "); baselines are never selected; " + Plural.N(DupFamilies.AllOlder(fams).Count, "older version") + " more with \"Also select older versions\"" + (fams.Sum(f => f.PartCount) > 0 ? "; " + Plural.N(fams.Sum(f => f.PartCount), "part") + " of a fuller blueprint (not selected)" : "") + (fams.Sum(f => f.DockedCount) > 0 ? "; " + fams.Sum(f => f.DockedCount) + " docked in a bigger build of another family (not selected)" : ""));
             return 0;
         }
 

@@ -401,16 +401,17 @@ namespace SEBlueprintOrganizer
             Dups = Duplicates.Find(Entries);
             FamPlace = FamilyResolver.Resolve(Entries, Dups);   // v11: one family resolution for the library table and the Duplicates tab
             Parts = SubgridParts.BestLinks(SubgridParts.Find(Entries));   // v12: blueprints that are only a subgrid / part of a fuller one
+            SubgridParts.MarkDocked(Parts.Values, FamPlace);   // v12b: a part in a different family is "Docked in X"
             _dupStatus.Clear();
             foreach (var g in Dups)
                 foreach (var m in g.Members)
                 {
                     if (m.Baseline && !Parts.ContainsKey(m.E.Path ?? "")) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = DupTicks.BaselineStatus(g); continue; }
                     PartLink pl;
-                    if (Parts.TryGetValue(m.E.Path ?? "", out pl)) { _dupStatus[m.E.Path] = "Part of " + pl.Whole.Name; continue; }
+                    if (Parts.TryGetValue(m.E.Path ?? "", out pl)) { _dupStatus[m.E.Path] = SubgridParts.StatusText(pl); continue; }
                     _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate";
                 }
-            foreach (var pl in Parts.Values) if (!_dupStatus.ContainsKey(pl.Part.Path)) _dupStatus[pl.Part.Path] = "Part of " + pl.Whole.Name;
+            foreach (var pl in Parts.Values) if (!_dupStatus.ContainsKey(pl.Part.Path)) _dupStatus[pl.Part.Path] = SubgridParts.StatusText(pl);
             _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline && !Parts.ContainsKey(m.E.Path ?? ""))) + ")";
             var nested = ProjectionsLibrary.WithNested(Entries).Count;
             _tabButtons["proj"].Text = nested == 0 ? "Projections" : "Projections (" + nested + ")";
@@ -1316,7 +1317,8 @@ namespace SEBlueprintOrganizer
         {
             if (list.Count == 0) return;
             var names = string.Join("\n", list.Take(12).Select(e => "  " + e.RelPath)) + (list.Count > 12 ? "\n  … and " + (list.Count - 12) + " more" : "");
-            if (!ChoiceDialog.YesCancel(this, "Snapshot and delete " + Plural.N(list.Count, "blueprint") + "?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
+            if (Environment.GetEnvironmentVariable("BPO_NO_PROMPT") != "1" &&   // test only (the GUI-shot checks): no confirmation dialog
+                !ChoiceDialog.YesCancel(this, "Snapshot and delete " + Plural.N(list.Count, "blueprint") + "?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
                 AppTitle, true, "Snapshot and delete")) return;
             var stop = BeginBatch();
             Bg("Deleting " + Plural.N(list.Count, "blueprint"), () =>
@@ -1357,10 +1359,14 @@ namespace SEBlueprintOrganizer
             return s == BatchItemState.Done ? "done       " : s == BatchItemState.NotStarted ? "not started" : s == BatchItemState.Failed ? "failed     " : "skipped    ";
         }
 
-        internal void ShowBatchSummary(string title, string text, IEnumerable<string> lines)
+        /// <summary>v12: the end summary of a batch (done, skipped, not started, with the blueprints that were not done). Test only: BPO_NO_PROMPT=1 shows it without waiting.</summary>
+        internal Form ShowBatchSummary(string title, string text, IEnumerable<string> lines)
         {
             var l = lines.ToList();
-            MessageBox.Show(this, text + (l.Count > 0 ? "\n\n" + string.Join("\n", l.Take(20)) + (l.Count > 20 ? "\n… and " + (l.Count - 20) + " more" : "") : ""), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
+            var d = new BatchSummaryDialog(title, text, l);
+            if (Environment.GetEnvironmentVariable("BPO_NO_PROMPT") == "1") { d.StartPosition = FormStartPosition.CenterParent; d.Show(this); }
+            else { using (d) d.ShowDialog(this); }
+            return d;
         }
 
         internal static string FmtSize(long b)
@@ -1369,6 +1375,29 @@ namespace SEBlueprintOrganizer
             if (b >= 1L << 20) return (b / (double)(1L << 20)).ToString("0.0") + " MB";
             if (b >= 1L << 10) return (b / 1024.0).ToString("0") + " KB";
             return b + " B";
+        }
+    }
+
+    /// <summary>v12: end-of-batch summary: "Stopped after k of n: d done, s skipped, u not started" and the blueprints that were not done. One OK button (nothing to cancel).</summary>
+    internal sealed class BatchSummaryDialog : QuietForm
+    {
+        public BatchSummaryDialog(string title, string text, List<string> lines)
+        {
+            Text = title;
+            Theme.Dialog(this);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false;
+            StartPosition = FormStartPosition.CenterParent;
+            var body = text + (lines.Count > 0 ? "\n\n" + string.Join("\n", lines.Take(20)) + (lines.Count > 20 ? "\n… and " + (lines.Count - 20) + " more" : "") : "");
+            var lbl = new Label { AutoSize = true, MaximumSize = new Size(620, 0), ForeColor = Theme.Txt, Font = new Font("Segoe UI", 9.5f), Text = body, Location = new Point(18, 16) };
+            Controls.Add(lbl);
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 8, 10, 0), BackColor = Theme.Bg };
+            var ok = Theme.Button("OK", true); ok.DialogResult = DialogResult.OK;
+            bar.Controls.Add(ok);
+            Controls.Add(bar);
+            AcceptButton = ok; CancelButton = ok;
+            var w = Math.Max(420, Math.Min(680, lbl.PreferredWidth + 40));
+            ClientSize = new Size(w, lbl.PreferredHeight + 16 + 48 + 14);
         }
     }
 }
