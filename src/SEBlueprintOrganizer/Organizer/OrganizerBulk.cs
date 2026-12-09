@@ -127,6 +127,7 @@ namespace SEBlueprintOrganizer
             _projGrid.Dock = DockStyle.Fill;
             _projGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             _projGrid.AccessibleName = "Blueprints with nested projections";
+            _projGrid.MultiSelect = true;   // v11: Ctrl-click, Shift-range and Ctrl+A highlight several rows, like the Library table
             _projGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "", Width = 40 });
             AddCol(_projGrid, "name", "Blueprint", 320);
             AddCol(_projGrid, "folder", "Folder", 190);
@@ -169,8 +170,55 @@ namespace SEBlueprintOrganizer
                 ShowTab("lib"); ShowDetail(be);
             };
             GridSort.Enable(_projGrid);
+            _projGrid.SelectionChanged += (o, e) =>
+            {
+                var n = _projGrid.SelectedRows.Count;
+                if (_projTitle != null && _projTitleBase != null) { var t = _projTitleBase + (n > 1 ? "  ·  " + n + " highlighted" : ""); if (_projTitle.Text != t) _projTitle.Text = t; }
+            };
+            _projGrid.ContextMenuStrip = BuildProjMenu();
+            _projGrid.CellMouseDown += (o, e) => { if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0 && !_projGrid.Rows[e.RowIndex].Selected) _projGrid.CurrentCell = _projGrid.Rows[e.RowIndex].Cells[e.ColumnIndex]; };
             _projPanel.Controls.Add(_projGrid);
             _projPanel.Controls.Add(head);
+        }
+
+        string _projTitleBase;
+
+        /// <summary>The highlighted rows' blueprints (Ctrl-click, Shift-range, Ctrl+A), in table order.</summary>
+        List<BpEntry> ProjHighlighted()
+        {
+            return _projGrid == null ? new List<BpEntry>() : _projGrid.SelectedRows.Cast<DataGridViewRow>().OrderBy(r => r.Index).Select(r => r.Tag as BpEntry).Where(b => b != null).ToList();
+        }
+
+        /// <summary>Sets the check box of every highlighted row (the highlight stays).</summary>
+        void ProjSetHighlighted(bool on)
+        {
+            foreach (DataGridViewRow row in _projGrid.SelectedRows)
+            {
+                var b = row.Tag as BpEntry; if (b == null) continue;
+                if (on) _projTicked.Add(b.Path); else _projTicked.Remove(b.Path);
+                row.Cells["tick"].Value = on ? CheckState.Checked : CheckState.Unchecked;
+            }
+            _projGrid.Invalidate(); UpdateProjButton();
+        }
+
+        ContextMenuStrip BuildProjMenu()
+        {
+            var m = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkColors()), BackColor = Theme.Panel, ForeColor = Theme.Txt };
+            var sel = new ToolStripMenuItem("Select the highlighted"); var clr = new ToolStripMenuItem("Clear the highlighted selection");
+            var clean = new ToolStripMenuItem("Clear nested projections in the highlighted…"); var open = new ToolStripMenuItem("Open details");
+            sel.Click += (o, e) => ProjSetHighlighted(true);
+            clr.Click += (o, e) => ProjSetHighlighted(false);
+            clean.Click += (o, e) => { _projTicked.Clear(); ProjSetHighlighted(true); CleanSelectedProjections(); };
+            open.Click += (o, e) => { var b = ProjHighlighted().FirstOrDefault(); if (b != null) { ShowTab("lib"); ShowDetail(b); } };
+            m.Items.AddRange(new ToolStripItem[] { sel, clr, clean, new ToolStripSeparator(), open });
+            m.Opening += (o, e) =>
+            {
+                var n = ProjHighlighted().Count;
+                if (n == 0) { e.Cancel = true; return; }
+                sel.Text = "Select the highlighted (" + n + ")"; clr.Text = "Clear the highlighted selection (" + n + ")"; clean.Text = "Clear nested projections in the highlighted (" + n + ")…";
+                clean.Enabled = _projBusy == 0; open.Visible = n == 1;
+            };
+            return m;
         }
 
         List<BpEntry> ProjectionRows()
@@ -197,7 +245,8 @@ namespace SEBlueprintOrganizer
             _projTicked.RemoveWhere(p => !allRows.Any(e => string.Equals(e.Path, p, StringComparison.OrdinalIgnoreCase)));
             var rows = ProjectionRows();
             var est = allRows.Sum(e => e.NestedProjBytesEstimate);
-            _projTitle.Text = "Projections  ·  " + Plural.N(allRows.Count, "blueprint") + " with nested projections" + (allRows.Count > 0 ? ", about " + BlueprintIndex.FormatBytes(est) + " in them" : "");
+            _projTitleBase = "Projections  ·  " + Plural.N(allRows.Count, "blueprint") + " with nested projections" + (allRows.Count > 0 ? ", about " + BlueprintIndex.FormatBytes(est) + " in them" : "");
+            _projTitle.Text = _projTitleBase;
             _projGrid.Rows.Clear();
             foreach (var e in rows)
             {

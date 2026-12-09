@@ -394,6 +394,7 @@ namespace SEBlueprintOrganizer
             Entries = snapshot.Where(e => e != null).ToList();
             Library.AssignCodes(Entries, S.Projects);
             Dups = Duplicates.Find(Entries);
+            FamPlace = FamilyResolver.Resolve(Entries, Dups);   // v11: one family resolution for the library table and the Duplicates tab
             _dupStatus.Clear();
             foreach (var g in Dups)
                 foreach (var m in g.Members)
@@ -418,6 +419,10 @@ namespace SEBlueprintOrganizer
             if (_tab == "dup") RebuildDups();
         }
 
+        /// <summary>v11: where each blueprint sits in the family grouping (its own family, or the family of the grid it matches).</summary>
+        internal Dictionary<string, FamilyPlacement> FamPlace = new Dictionary<string, FamilyPlacement>(StringComparer.OrdinalIgnoreCase);
+        internal string FamilyOf(BpEntry e) { return FamilyResolver.FamilyOf(FamPlace, e); }
+        internal FamilyPlacement PlacementOf(BpEntry e) { FamilyPlacement p; return e != null && e.Path != null && FamPlace.TryGetValue(e.Path, out p) ? p : null; }
         internal string DupStatus(BpEntry e) { string s; return _dupStatus.TryGetValue(e.Path, out s) ? s : ""; }
 
         // ---------- library ----------
@@ -571,8 +576,8 @@ namespace SEBlueprintOrganizer
             right.Controls.Add(filters[1]);
             right.Controls.Add(filters[0]);
             right.Controls.Add(scriptsLabel);
+            right.Controls.Add(_scriptsHint);   // v11: the hint sits ABOVE the find / Workshop buttons (docked later = further down)
             right.Controls.Add(fbtns);
-            right.Controls.Add(_scriptsHint);
             right.Controls.Add(_wsButtons);
             right.Controls.Add(pbtns);   // v10: added last = docked outermost = the bottom of the panel, under Rescan Workshop folder
 
@@ -949,14 +954,14 @@ namespace SEBlueprintOrganizer
             else
             {
                 _libTitle.Text = _folder == null ? "All blueprints" : _folder == "" ? "local" : _folder;
-                _libSub.Text = Plural.N(visible.Count, "blueprint") + " in " + Plural.N(visible.Select(e => e.Family ?? e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "family", "families") + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
+                _libSub.Text = Plural.N(visible.Count, "blueprint") + " in " + Plural.N(visible.Select(FamilyOf).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "family", "families") + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
             }
 
             _libSubBase = _libSub.Text;
             var first = _grid.FirstDisplayedScrollingRowIndex;
             _grid.SuspendLayout();
             _grid.Rows.Clear();
-            var fams = visible.GroupBy(e => e.Family ?? e.Name, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+            var fams = visible.GroupBy(FamilyOf, StringComparer.OrdinalIgnoreCase).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
             var rows = new List<DataGridViewRow>();
             foreach (var f in fams)
             {
@@ -993,6 +998,8 @@ namespace SEBlueprintOrganizer
                         StatusCell(e),
                         e.TagsText);
                     r.Tag = e;
+                    var pl = PlacementOf(e);
+                    if (pl != null && pl.ByGrid) r.Cells[1].ToolTipText = pl.Note;   // v11: the name stays the original one; the note says why it is in this family
                     if (_showThumbs) r.Height = 50;
                     rows.Add(r);
                 }
@@ -1022,6 +1029,8 @@ namespace SEBlueprintOrganizer
             var parts = new List<string>();
             var d = DupStatus(e);
             if (d.Length > 0) parts.Add(d);
+            var pl = PlacementOf(e);
+            if (pl != null && pl.ByGrid) parts.Add("by grid (own: " + pl.Own + ")");
             if (e.Canonical) parts.Add("Canonical");
             if (e.SidecarError != null) parts.Add("Notes file unreadable");
             var b5 = B5.ShortText(e.B5);
