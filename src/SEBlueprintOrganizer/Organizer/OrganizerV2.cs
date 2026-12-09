@@ -112,7 +112,7 @@ namespace SEBlueprintOrganizer
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 outFile = d.FileName;
             }
-            Bg("Making the preview JPG of " + e.Name, () => WorkshopThumb.Export(e.Path, null, outFile), r =>
+            Bg("Making the preview JPG of " + e.Name, () => WorkshopThumb.Export(e.Path, null, outFile, WorkshopThumb.Limit, H), r =>
             {
                 SetStatus(r.Message);
                 if (!r.Written) MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);

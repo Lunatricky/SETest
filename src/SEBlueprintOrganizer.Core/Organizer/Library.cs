@@ -301,7 +301,7 @@ namespace SEBlueprintOrganizer.Core
         /// Moves a blueprint folder to another folder under root (destFolderRel "" = local itself) and rewrites every sidecar "source"
         /// that pointed at the old path (or, for older sidecars, at the old folder name). Returns the new folder.
         /// </summary>
-        public static string Move(string root, string dir, string destFolderRel, out int sourcesUpdated)
+        public static string Move(string root, string dir, string destFolderRel, out int sourcesUpdated, HistoryStore history = null)
         {
             sourcesUpdated = 0;
             dir = Path.GetFullPath(dir).TrimEnd('\\', '/');
@@ -312,15 +312,16 @@ namespace SEBlueprintOrganizer.Core
             if (string.Equals(dest, dir, StringComparison.OrdinalIgnoreCase)) return dir;
             if (Directory.Exists(dest)) throw new IOException("there is already a folder " + LibraryScan.RelPath(root, dest));
             Directory.CreateDirectory(destParent);
+            if (history != null) history.Snapshot(dir, "Before move to " + (string.IsNullOrEmpty(destFolderRel) ? "local" : destFolderRel));
             Directory.Move(dir, dest);
             var newRel = LibraryScan.RelPath(root, dest);
-            sourcesUpdated = UpdateSources(root, oldRel, newRel, Path.GetFileName(dir));
+            sourcesUpdated = UpdateSources(root, oldRel, newRel, Path.GetFileName(dir), history, Path.GetFullPath(dest).TrimEnd('\\', '/'));
             Log.Info("Moved " + oldRel + " to " + newRel + (sourcesUpdated > 0 ? " (" + Plural.N(sourcesUpdated, "source path") + " updated)" : ""));
             return dest;
         }
 
         /// <summary>Rewrites sidecar "source" values equal to oldRel (or the bare old name in older sidecars) to newRel.</summary>
-        public static int UpdateSources(string root, string oldRel, string newRel, string oldName)
+        public static int UpdateSources(string root, string oldRel, string newRel, string oldName, HistoryStore history = null, string movedTo = null)
         {
             int n = 0;
             foreach (var d in LibraryScan.BlueprintDirs(root))
@@ -332,6 +333,8 @@ namespace SEBlueprintOrganizer.Core
                 bool hit = LibraryScan.SameRel(src, oldRel) || (src.IndexOf('/') < 0 && src.IndexOf('\\') < 0 && string.Equals(src, oldName, StringComparison.OrdinalIgnoreCase) && !Directory.Exists(LibraryScan.FullPath(root, src)));
                 if (!hit) continue;
                 sc.Source = newRel;
+                // the moved blueprint itself was snapshotted before the move
+                if (history != null && !string.Equals(Path.GetFullPath(d).TrimEnd('\\', '/'), movedTo, StringComparison.OrdinalIgnoreCase)) history.Snapshot(d, "Before updating the source path in the notes file");
                 sc.Save(d);
                 n++;
             }

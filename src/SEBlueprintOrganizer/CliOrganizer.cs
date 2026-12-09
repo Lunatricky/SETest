@@ -284,7 +284,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var idx = OpenIndex(p);
             var dir = FindBp(p, idx, a.Pos[0]);
             int n;
-            var dest = LibraryOps.Move(p.BlueprintsDir, dir, a.Pos[1], out n);
+            var dest = LibraryOps.Move(p.BlueprintsDir, dir, a.Pos[1], out n, p.History);
             Console.WriteLine("Moved to " + LibraryScan.RelPath(p.BlueprintsDir, dest) + (n > 0 ? " (" + Plural.N(n, "source path") + " updated)" : ""));
             return 0;
         }

@@ -133,7 +133,7 @@ Workshop scripts, project finder, find blueprints:
                 foreach (var g in ParseBpPicks(p, idx, a.Pos[2]).GroupBy(x => x.Key, StringComparer.OrdinalIgnoreCase))
                 {
                     if (g.Any(x => x.Value < 0)) { Console.Error.WriteLine("Give the PB number: <blueprint>#<pb>"); bad++; continue; }
-                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(x => x.Value).ToList(), "marked", dry);
+                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(x => x.Value).ToList(), "marked", dry, p.History);
                     Console.WriteLine("  " + lc);
                     if (!lc.Ok) bad++;
                 }
@@ -160,7 +160,7 @@ Workshop scripts, project finder, find blueprints:
                     if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
                 }
                 int bad = 0;
-                foreach (var t in targets) { var lc = WorkshopLinks.Unlink(t.Key, src.Workshop.Id, t.Value, dry); Console.WriteLine("  " + lc); if (!lc.Ok) bad++; }
+                foreach (var t in targets) { var lc = WorkshopLinks.Unlink(t.Key, src.Workshop.Id, t.Value, dry, p.History); Console.WriteLine("  " + lc); if (!lc.Ok) bad++; }
                 return bad == 0 ? 0 : 1;
             }
             // update-linked
@@ -279,7 +279,7 @@ Workshop scripts, project finder, find blueprints:
                 int bad = 0;
                 foreach (var g in groups)
                 {
-                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(m => m.Pb).Distinct().ToList(), "marked", a.Has("--dry-run"));
+                    var lc = WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, g.Select(m => m.Pb).Distinct().ToList(), "marked", a.Has("--dry-run"), p.History);
                     Console.WriteLine("  " + lc);
                     if (!lc.Ok) bad++;
                 }

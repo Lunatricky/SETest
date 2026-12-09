@@ -38,7 +38,28 @@ namespace SEBlueprintOrganizer.Core
 
         // ---------------- blueprint notes (bpo-notes.json) ----------------
 
-        public void SaveSidecar(string dir, Sidecar sc) { sc.Save(dir); }
+        /// <summary>
+        /// Saves the notes file. Every change of a notes file is snapshotted to .history first (the rule: bp.sbc, the notes file and the
+        /// thumbnail are snapshotted before a write). Nothing is snapshotted when the content does not change.
+        /// </summary>
+        public void SaveSidecar(string dir, Sidecar sc) { SaveSidecar(dir, sc, "Before saving notes", true); }
+
+        public void SaveSidecar(string dir, Sidecar sc, string trigger, bool snapshot)
+        {
+            if (snapshot && NotesWouldChange(dir, sc)) History.Snapshot(dir, trigger);
+            sc.Save(dir);
+        }
+
+        /// <summary>True when saving sc would write something different from the notes file on disk (or create it).</summary>
+        public static bool NotesWouldChange(string dir, Sidecar sc)
+        {
+            try
+            {
+                var p = Sidecar.PathIn(dir);
+                return !File.Exists(p) || File.ReadAllText(p) != sc.ToJson();
+            }
+            catch { return true; }
+        }
 
         /// <summary>Sets canonical on one blueprint and clears it on every other blueprint of the family that has a sidecar.</summary>
         public List<string> SetCanonical(BlueprintIndex index, string dir)
@@ -51,12 +72,12 @@ namespace SEBlueprintOrganizer.Core
             if (err != null) throw new InvalidDataException(err);
             if (sc == null) sc = Sidecar.New(Path.GetFileName(dir), me != null ? me.Family : null, null, null);
             var fam = sc.Family;
-            if (!sc.Canonical) { sc.Canonical = true; SaveSidecar(dir, sc); changed.Add(Path.GetFileName(dir) + ": canonical"); }
+            if (!sc.Canonical) { sc.Canonical = true; SaveSidecar(dir, sc, "Before setting canonical", true); changed.Add(Path.GetFileName(dir) + ": canonical"); }
             foreach (var e in index.Entries.Where(x => !string.Equals(x.Path, dir, StringComparison.OrdinalIgnoreCase) && string.Equals(x.Family, fam, StringComparison.OrdinalIgnoreCase)))
             {
                 var o = Sidecar.TryLoad(e.Path, out err);
                 if (o == null || !o.Canonical) continue;
-                o.Canonical = false; SaveSidecar(e.Path, o); changed.Add(e.Name + ": no longer canonical");
+                o.Canonical = false; SaveSidecar(e.Path, o, "Before clearing canonical", true); changed.Add(e.Name + ": no longer canonical");
             }
             return changed;
         }
@@ -74,7 +95,7 @@ namespace SEBlueprintOrganizer.Core
                 bool ch = false;
                 if (!string.IsNullOrWhiteSpace(addTag)) ch |= sc.AddTag(addTag);
                 if (!string.IsNullOrWhiteSpace(removeTag)) ch |= sc.RemoveTag(removeTag);
-                if (ch || !Sidecar.Exists(e.Path)) { SaveSidecar(e.Path, sc); n++; }
+                if (ch || !Sidecar.Exists(e.Path)) { SaveSidecar(e.Path, sc, "Before changing family tags", true); n++; }
             }
             return n;
         }
@@ -101,6 +122,7 @@ namespace SEBlueprintOrganizer.Core
             }
             if (json == null) throw new FileNotFoundException("No earlier " + Sidecar.FileName + " for " + Path.GetFileName(dir) + " in the index or in the snapshots in " + History.Root);
             var sc = Sidecar.Parse(json);
+            History.Snapshot(dir, "Before restoring the notes file");
             sc.Save(dir);
             Log.Info(Path.GetFileName(dir) + ": restored " + Sidecar.FileName + " from " + from);
             return Sidecar.PathIn(dir);
@@ -214,7 +236,7 @@ namespace SEBlueprintOrganizer.Core
                     if (cur != null && after != null) { after.LastPushed = cur.LastPushed; }
                     if (after != null && (cur == null || cur.ToJson() != after.ToJson()))
                     {
-                        SaveSidecar(dir, after);
+                        SaveSidecar(dir, after, "Before Apply recipe (notes file)", !plan.WritesSbc);
                         ar.Wrote.Add(Sidecar.FileName + (cur == null ? " created" : " updated") + " (scripts " + string.Join(", ", after.Scripts) + (after.Tags.Count > 0 ? "; tags " + string.Join(", ", after.Tags) : "") + ")");
                     }
                 }

@@ -13,6 +13,7 @@ namespace SEBlueprintOrganizer.Core
         public int Width, Height, Quality, SourceWidth, SourceHeight;
         public long Bytes;
         public bool Written;
+        public SnapshotInfo Snapshot;
         public string Message;
     }
 
@@ -76,11 +77,17 @@ namespace SEBlueprintOrganizer.Core
             throw new InvalidOperationException("could not get the picture under " + BlueprintIndex.FormatBytes(limit) + " even at 5 % size");
         }
 
+        static bool IsInside(string file, string dir)
+        {
+            var d = Path.GetFullPath(dir).TrimEnd('\\', '/') + "\\";
+            return Path.GetFullPath(file).StartsWith(d, StringComparison.OrdinalIgnoreCase);
+        }
+
         /// <summary>
         /// Writes the Workshop JPG for a blueprint. Source: <paramref name="source"/> or the blueprint's thumb.png.
         /// Output: <paramref name="output"/> or thumb-workshop.jpg in the blueprint folder. Refuses to overwrite thumb.png.
         /// </summary>
-        public static WorkshopThumbResult Export(string dir, string source = null, string output = null, long limit = Limit)
+        public static WorkshopThumbResult Export(string dir, string source = null, string output = null, long limit = Limit, HistoryStore history = null)
         {
             var r = new WorkshopThumbResult { Source = source ?? Thumbs.PathIn(dir) };
             if (!File.Exists(r.Source)) { r.Message = source == null ? "no thumb.png in " + dir : "picture not found: " + source; return r; }
@@ -93,6 +100,8 @@ namespace SEBlueprintOrganizer.Core
                 var picture = File.ReadAllBytes(r.Source);
                 using (var ms = new MemoryStream(picture)) using (var img = Image.FromStream(ms)) { r.SourceWidth = img.Width; r.SourceHeight = img.Height; }
                 var jpg = Make(picture, limit, out w, out h, out q);
+                // writing into the blueprint folder changes the blueprint: snapshot first
+                if (history != null && IsInside(r.Output, dir)) r.Snapshot = history.Snapshot(dir, "Before preview JPG");
                 var tmp = r.Output + ".bpo-tmp";
                 File.WriteAllBytes(tmp, jpg);
                 if (File.Exists(r.Output)) File.Delete(r.Output);

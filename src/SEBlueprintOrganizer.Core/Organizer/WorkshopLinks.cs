@@ -44,7 +44,7 @@ namespace SEBlueprintOrganizer.Core
 
     /// <summary>
     /// v7: workshop script links recorded in the blueprint notes file (bpo-notes.json, "workshopLinks"). The links are the app's index for
-    /// workshop scripts (no visible tag). Notes-file-only edits: no snapshot needed.
+    /// workshop scripts (no visible tag). Every change of the notes file is snapshotted to .history first (when a HistoryStore is passed).
     /// </summary>
     public static class WorkshopLinks
     {
@@ -180,6 +180,8 @@ namespace SEBlueprintOrganizer.Core
         {
             public string Dir, Name, Status, Message;
             public int Added, Refreshed, Removed;
+            /// <summary>Snapshot taken before the notes file was written (null when no HistoryStore was passed).</summary>
+            public SnapshotInfo Snapshot;
             public bool Ok { get { return Status != "Failed"; } }
             public override string ToString() { return (Name ?? Path.GetFileName(Dir ?? "")) + ": " + Status + (string.IsNullOrEmpty(Message) ? "" : " - " + Message); }
         }
@@ -189,7 +191,7 @@ namespace SEBlueprintOrganizer.Core
         /// workshop script gets its hash, title and date refreshed; a PB linked to another workshop script is re-linked to this one.
         /// Creates the sidecar when there is none.
         /// </summary>
-        public static LinkChange Link(string dir, string workshopId, string title, IList<int> picks, string how, bool dryRun = false)
+        public static LinkChange Link(string dir, string workshopId, string title, IList<int> picks, string how, bool dryRun = false, HistoryStore history = null)
         {
             var r = new LinkChange { Dir = dir, Name = Path.GetFileName(dir.TrimEnd('\\', '/')) };
             BlueprintFile bp = null;
@@ -225,6 +227,7 @@ namespace SEBlueprintOrganizer.Core
                 if (r.Added + r.Refreshed == 0) { r.Status = "Unchanged"; r.Message = string.Join(", ", notes); return r; }
                 if (dryRun) { r.Status = "Preview"; r.Message = "would record: " + string.Join(", ", notes); return r; }
                 sc.WorkshopLinks = sc.WorkshopLinks.OrderBy(l => l.Pb).ToList();
+                if (history != null) r.Snapshot = history.Snapshot(dir, "Before recording a workshop link");
                 sc.Save(dir);
                 r.Status = "Linked";
                 r.Message = string.Join(", ", notes) + (created ? " (notes file created)" : "") + " in " + Sidecar.FileName;
@@ -235,7 +238,7 @@ namespace SEBlueprintOrganizer.Core
         }
 
         /// <summary>Removes links of a workshop script from a blueprint's sidecar: the picked PBs (#N now), or all of them when picks is null.</summary>
-        public static LinkChange Unlink(string dir, string workshopId, IList<int> picks, bool dryRun = false)
+        public static LinkChange Unlink(string dir, string workshopId, IList<int> picks, bool dryRun = false, HistoryStore history = null)
         {
             var r = new LinkChange { Dir = dir, Name = Path.GetFileName(dir.TrimEnd('\\', '/')) };
             BlueprintFile bp = null;
@@ -259,6 +262,7 @@ namespace SEBlueprintOrganizer.Core
                 r.Removed = remove.Count;
                 if (dryRun) { r.Status = "Preview"; r.Message = "would remove " + Plural.N(remove.Count, "link"); return r; }
                 foreach (var l in remove) sc.WorkshopLinks.Remove(l);
+                if (history != null) r.Snapshot = history.Snapshot(dir, "Before removing a workshop link");
                 if (sc.WorkshopLinks.Count == 0) sc.WorkshopLinks = null;
                 sc.Save(dir);
                 r.Status = "Unlinked";

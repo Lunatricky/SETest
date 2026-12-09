@@ -52,7 +52,7 @@ namespace SEBlueprintOrganizer.Core
                     // nothing written to bp.sbc (no snapshot): still record the link in the sidecar
                     if (!dryRun)
                     {
-                        var lc = WorkshopLinks.Link(dir, src.Workshop.Id, src.Title, idx, "updated");
+                        var lc = WorkshopLinks.Link(dir, src.Workshop.Id, src.Title, idx, "updated", false, h);
                         if (lc.Status == "Linked") w.Message += "; " + lc.Message;
                         else if (lc.Status == "Failed") { r.Status = cu.Status = "Failed"; w.Message += "; link not recorded: " + lc.Message; }
                     }

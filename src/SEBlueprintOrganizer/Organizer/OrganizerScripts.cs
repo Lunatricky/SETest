@@ -261,7 +261,7 @@ namespace SEBlueprintOrganizer
             });
         }
 
-        /// <summary>v7: "Mark only, don't update" / "Unlink ticked": sidecar-only edits, no snapshot.</summary>
+        /// <summary>v7: "Mark only, don't update" / "Unlink ticked": sidecar-only edits; a snapshot is taken first.</summary>
         void RunLinkChange(ScriptSource src, List<GridMatch> picks, bool unlink)
         {
             if (!src.IsWorkshop || picks.Count == 0) return;
@@ -271,7 +271,7 @@ namespace SEBlueprintOrganizer
             foreach (var g in groups)
             {
                 var pbs = g.Where(m => m.Pb >= 0).Select(m => m.Pb).Distinct().ToList();
-                var lc = unlink ? WorkshopLinks.Unlink(g.Key, src.Workshop.Id, pbs) : WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, pbs, "marked");
+                var lc = unlink ? WorkshopLinks.Unlink(g.Key, src.Workshop.Id, pbs, false, H) : WorkshopLinks.Link(g.Key, src.Workshop.Id, src.Title, pbs, "marked", false, H);
                 results.Add(new GridUpdateResult { Dir = g.Key, Name = g.First().E.Name, RelPath = g.First().E.RelPath, Status = lc.Status, Message = lc.Message });
             }
             SetStatus(src.Title + ": " + results.Count(r => r.Ok) + " of " + Plural.N(results.Count, "blueprint") + " ok");
@@ -368,7 +368,7 @@ namespace SEBlueprintOrganizer
             bottom.Controls.Add(_ok); bottom.Controls.Add(close);
             if (Ws)
             {
-                // v7: record / remove the link in the sidecar only (no bp.sbc write, no snapshot)
+                // v7: record / remove the link in the sidecar only (no bp.sbc write; the notes file is snapshotted first)
                 _mark = Theme.Button("Record link only");
                 new ToolTip().SetToolTip(_mark, "Record in each blueprint's notes file (bpo-notes.json) that the selected PBs use this workshop script. Nothing in bp.sbc changes.");
                 _mark.Click += (o, e) => ConfirmLink(false);
@@ -469,7 +469,7 @@ namespace SEBlueprintOrganizer
             var list = string.Join("\n", bps.Take(14).Select(g => "• " + (g.First().E.RelPath ?? g.First().E.Name) + ": " + string.Join(", ", g.Select(m => "#" + m.Pb))));
             var text = (unlink ? "Remove the recorded link to " : "Record in the notes file that these PBs use ") + R.Script.Title + " (workshop " + R.Script.Workshop.Id + ")" + (unlink ? " from " : ": ") +
                        Plural.N(t.Count, "PB") + " in " + Plural.N(bps.Count, "blueprint") + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
-                       "\n\nOnly bpo-notes.json changes; bp.sbc, PB names and Custom Data stay as they are (no snapshot needed).";
+                       "\n\nOnly bpo-notes.json changes; bp.sbc, PB names and Custom Data stay as they are (a snapshot of the blueprint is taken first).";
             if (MessageBox.Show(this, text, unlink ? "Unlink selected" : "Record link only", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
             Picks = t;
             DialogResult = unlink ? DialogResult.No : DialogResult.Yes;

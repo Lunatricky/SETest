@@ -118,7 +118,7 @@ namespace SEBlueprintOrganizer
             var dir = FindBp(p, idx, a.Pos[0]);
             if (a.Has("--workshop-jpg"))
             {
-                var w = WorkshopThumb.Export(dir, null, a.Get("--out"));
+                var w = WorkshopThumb.Export(dir, null, a.Get("--out"), WorkshopThumb.Limit, p.History);
                 Console.WriteLine(w.Message);
                 return w.Written ? 0 : 2;
             }

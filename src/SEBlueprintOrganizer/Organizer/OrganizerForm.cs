@@ -1108,7 +1108,7 @@ namespace SEBlueprintOrganizer
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 var dest = d.Folder;
-                Bg("Moving " + e.Name, () => { int n; var to = LibraryOps.Move(P.BlueprintsDir, e.Path, dest, out n); return Tuple.Create(to, n); },
+                Bg("Moving " + e.Name, () => { int n; var to = LibraryOps.Move(P.BlueprintsDir, e.Path, dest, out n, H); return Tuple.Create(to, n); },
                     r => { SetStatus("Moved to " + LibraryScan.RelPath(P.BlueprintsDir, r.Item1) + (r.Item2 > 0 ? ", " + Plural.N(r.Item2, "source path") + " updated" : "")); if (_detailEntry != null) CloseDetail(); RefreshIndex(); });
             }
         }
