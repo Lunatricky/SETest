@@ -604,6 +604,22 @@ Check "v9 find-blueprints --all-workshop: advice about copies shown first" ($r.O
 $r = Run @('find-blueprints', '--all-workshop', '--mark', '--dry-run')
 Check "v9 find-blueprints --all-workshop --mark --dry-run records nothing" ($r.Code -eq 0 -and ($r.Out -match 'Would record' -or $r.Out -match 'Nothing to link')) $r.Out
 
+# ---------------- v10: the Duplicates tab as text (families like the Library) ----------------
+$near = Hash "$local\Near\Frigate\bp.sbc"
+$r = Run @('dupes', '--families')
+Check "v10 dupes --families: runs, read-only" ($r.Code -eq 0 -and $r.Out -match 'family|families' -and (Hash "$local\Near\Frigate\bp.sbc") -eq $near) $r.Out
+Check "v10 dupes --families: one baseline (keep) per group and copies marked EXACT / NEAR" ($r.Out -match '(?m)^\s+keep\s' -and $r.Out -match '(?m)^\s+EXACT\s' -and $r.Out -match '(?m)^\s+NEAR\s') $r.Out
+Check "v10 dupes --families: a near match under another name says which family it came from" ($r.Out -match 'own family: ') $r.Out
+Check "v10 dupes --families: the near match with another name is listed under the baseline's family, and says where it came from" ($r.Out -match '(?s)\nTotally different name\s+\(2 versions.*?keep\s+Near/Totally different name.*?NEAR\s+Near/Frigate\s.*?own family: Frigate') $r.Out
+Check "v10 dupes --families: a similar name without shared ids is never marked as a copy" ($r.Out -notmatch '(EXACT|NEAR)\s+Near/Frigate V2') $r.Out
+Check "v10 dupes --families: summary says baselines are never selected" ($r.Out -match 'baselines are never selected') $r.Out
+$sel = [int]([regex]::Match($r.Out, '(\d+) duplicates? to select').Groups[1].Value)
+$nearC = ([regex]::Matches($r.Out, '(?m)^\s+(EXACT|NEAR)\s')).Count
+Check "v10 dupes --families: the number to select = the EXACT + NEAR rows listed" ($sel -gt 0 -and $sel -eq $nearC) "$sel vs $nearC"
+$plain = Run @('dupes')
+Check "v10 dupes (plain) is unchanged by --families" ($plain.Code -eq 0 -and $plain.Out -match 'rule: shared EntityIds' -and $plain.Out -notmatch 'baselines are never selected') $plain.Out
+Check "v10: the families check left the library alone" ((Hash "$local\Near\Frigate\bp.sbc") -eq $near)
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same

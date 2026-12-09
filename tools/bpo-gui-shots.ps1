@@ -162,13 +162,14 @@ Write-Host ("after second arrow click=" + $libGrid.Rows.Count)
 Call $f 'ShowTab' @('dup'); Pump 800
 $dg = (Get $f '_dupGrid').psobject.BaseObject
 $tickCol = $dg.Columns['tick'].Index
-$gi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupGroup') { $gi = $i; break } }
+$gi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily') { $gi = $i; break } }
 GridClick $dg $tickCol $gi 10; Pump 300
 Write-Host ("dup family box after tick: " + $dg.Rows[$gi].Cells['tick'].Value + "  ticked=" + (Get $f '_dupTicked').Count)
 Shot $f '28-dup-family-selected'
-$mi = -1; for ($i = $gi + 1; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -eq $null -or $t.GetType().Name -ne 'DupMember') { break }; if ([string]$dg.Rows[$i].Cells['tick'].Value -eq 'Unchecked') { $mi = $i; break } }
+# v10: the baseline is never selected, so "mixed" comes from clearing one copy by hand
+$mi = -1; for ($i = $gi + 1; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -eq $null -or $t.GetType().Name -ne 'DupRow') { break }; if ([string]$dg.Rows[$i].Cells['tick'].Value -eq 'Checked') { $mi = $i; break } }
 if ($mi -ge 0) { GridClick $dg $tickCol $mi 10; Pump 300 }
-Write-Host ("dup family box after ticking the newest by hand: " + $dg.Rows[$gi].Cells['tick'].Value)
+Write-Host ("dup family box after clearing one copy by hand: " + $dg.Rows[$gi].Cells['tick'].Value)
 Shot $f '29-dup-family-mixed'
 GridClick $dg $tickCol $gi 10; Pump 200
 GridClick $dg $tickCol $gi 10; Pump 300
@@ -384,10 +385,13 @@ Shot $f 'v8-08-details-back-button'
 $pm = $f.GetType().GetMethod('ProcessCmdKey', $BF)
 $msg = [System.Windows.Forms.Message]::Empty
 $sbx = Get $f '_searchBox'
-$sbx.Text = 'abc'; Pump 400; $f.ActiveControl = $sbx; Pump 200
-$ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Back); [void]$pm.Invoke($f, $ar)
-V8Check 'Backspace does not leave the details while the search box has text' ((Get $f '_detailEntry') -ne $null)
+# v10: the search box moved above the folder tree (library page only), so it cannot have the focus while the details page is open;
+# the rule itself is checked on the function the key handler uses
+$sbx.Text = 'abc'; Pump 400
+$bkRule = $ft.GetMethod('BackKeyApplies', $BF)
+V8Check 'Backspace does not leave the details while a search box has text' (-not $bkRule.Invoke($null, [object[]]@([System.Windows.Forms.Keys]::Back, $sbx.psobject.BaseObject)))
 $sbx.Text = ''; Pump 400
+V8Check 'Backspace leaves the details when the search box is empty' ($bkRule.Invoke($null, [object[]]@([System.Windows.Forms.Keys]::Back, $sbx.psobject.BaseObject)))
 $f.ActiveControl = $null; Pump 100
 $ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Escape); [void]$pm.Invoke($f, $ar)
 Pump 400
@@ -406,11 +410,11 @@ V8Check 'X: right edge is at least the inset away from the box border' (($sbx9.C
 V8Check 'X: top and bottom are inside the border' (($cb.Y -ge ($exe.GetType('SEBlueprintOrganizer.SearchBox').GetField('Inset').GetValue($null))) -and ($sbx9.ClientSize.Height - ($cb.Y + $cb.Height) -ge ($exe.GetType('SEBlueprintOrganizer.SearchBox').GetField('Inset').GetValue($null))))
 Shot $f '63-search-x-inside-border'
 $sbx9.Text = ''; Pump 400
-# 2. the Workshop list-wide actions are buttons under Add project, not in the item menus
+# 2. the Workshop list-wide actions are buttons above Add project (v10), not in the item menus
 $tb = FindButton $f 'Update titles from Workshop'; $rb2 = FindButton $f 'Rescan Workshop folder'
 V8Check 'Workshop buttons exist: Update titles from Workshop / Rescan Workshop folder' (($tb -ne $null) -and ($rb2 -ne $null))
 $addBtn = FindButtonStarts $f 'Add project'
-V8Check 'the Workshop buttons are below Add project' (($addBtn -ne $null) -and ($tb.Parent.PointToScreen($tb.Location).Y -gt $addBtn.Parent.PointToScreen($addBtn.Location).Y))
+V8Check 'Add project is below the Workshop buttons (v10)' (($addBtn -ne $null) -and ($addBtn.Parent.PointToScreen($addBtn.Location).Y -gt $tb.Parent.PointToScreen($tb.Location).Y))
 $showWs.Checked = $true; Pump 500
 V8Check 'the Workshop buttons are enabled with the Workshop group shown' ($tb.Enabled -and $rb2.Enabled)
 $lb9 = (Get $f '_scripts').psobject.BaseObject
@@ -516,13 +520,217 @@ if ($w9001 -ne $null) {
 # Duplicates tab with the new near groups
 Call $f 'ShowTab' @('dup'); Pump 1500
 $dg = (Get $f '_dupGrid').psobject.BaseObject
-for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ([string]$dg.Rows[$i].Cells[1].Value -like 'Near*') { $dg.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $i - 1); break } }
+for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ([string]$dg.Rows[$i].Cells[6].Value -like 'Near*') { $dg.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $i - 1); break } }
 Pump 800
 Shot $f '71-duplicates-new-near-groups'
 $dups = Get $f 'Dups'
 Write-Host ("duplicates tab: " + @($dups | Where-Object Exact).Count + " exact groups, " + @($dups | Where-Object { -not $_.Exact }).Count + " near groups")
 foreach ($g in $dups) { Write-Host ("  " + $(if ($g.Exact) { 'EXACT ' } else { 'NEAR  ' }) + $g.Title + ": " + (($g.Members | ForEach-Object { $_.E.RelPath }) -join ' | ')) }
 Call $f 'ShowTab' @('lib'); Pump 300
+
+# ============ v10: shared button gap, family-based Duplicates tab, multi-select, panel buttons, search bar, Workshop remove ============
+# (run with Daniel's OK only: it shows the window, off-screen at -20000, without activation)
+function V10Check($name, [bool]$ok) { if (-not $ok) { throw "v10 check failed: $name" }; Write-Host "ok  $name" }
+Add-Type -Namespace Bpo -Name Win -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);'
+# presses a button of the next message box with this title (the box is off-screen, centred on the off-screen window)
+function AutoAnswer($title, $button) {
+  $script:ans = @{ T = $title; B = $button; N = 0 }
+  $script:ansTimer = New-Object System.Windows.Forms.Timer; $script:ansTimer.Interval = 250
+  $script:ansTimer.Add_Tick({
+    $script:ans.N++
+    $h = [Bpo.Win]::FindWindow('#32770', $script:ans.T)
+    if ($h -ne [IntPtr]::Zero) { $b = [Bpo.Win]::FindWindowEx($h, [IntPtr]::Zero, 'Button', $script:ans.B); if ($b -ne [IntPtr]::Zero) { [Bpo.Win]::SendMessage($b, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; $script:ansTimer.Stop() } }
+    if ($script:ans.N -gt 60) { $script:ansTimer.Stop() }
+  })
+  $script:ansTimer.Start()
+}
+function ScreenRect($c) { $c = $c.psobject.BaseObject; if ($c.Parent -ne $null) { $c.Parent.RectangleToScreen($c.Bounds) } else { $c.Bounds } }
+# px of free space between the bottom of a button and the top of the table below it
+function GapPx($btn, $grid) { (ScreenRect $grid).Top - (ScreenRect $btn).Bottom }
+function Lowest($panel) { $m = -99999; foreach ($c in $panel.Controls) { if ($c.Visible) { $b = (ScreenRect $c).Bottom; if ($b -gt $m) { $m = $b } } }; $m }
+
+Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); Pump 500
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; Pump 500
+$libGrid = (Get $f '_grid').psobject.BaseObject
+# --- item 7: the search bar sits above the folder tree, under the explanation text; not in the top bar
+$sbox = (Get $f '_searchBox').psobject.BaseObject
+$tree = (Get $f '_folders').psobject.BaseObject
+$hint = $null; foreach ($c in $tree.Parent.Controls) { if ($c -is [System.Windows.Forms.Label] -and $c.Text -like 'Click a folder to list it*') { $hint = $c } }
+V10Check 'item 7: the search box is in the same panel as the folder tree' ($sbox.Parent.Parent -eq $tree.Parent)
+V10Check 'item 7: it is above the folder tree' ((ScreenRect $sbox).Bottom -le (ScreenRect $tree).Top)
+V10Check 'item 7: it is under the explanation text' ($hint -ne $null -and (ScreenRect $sbox).Top -ge (ScreenRect $hint).Bottom)
+V10Check 'item 7: and directly above the tree (under 20 px between)' (((ScreenRect $tree).Top - (ScreenRect $sbox).Bottom) -lt 20)
+$topPanel = (Get $f '_tabs').Parent
+$hasSearch = $false; foreach ($c in $topPanel.Controls) { if ($c.GetType().Name -eq 'SearchBox') { $hasSearch = $true } }
+V10Check 'item 7: the top bar holds no search box any more' (-not $hasSearch)
+$n0 = $libGrid.Rows.Count
+$sbox.Text = 'Bushy'; Pump 900
+V10Check 'item 7: typing in the moved box still filters the library' ($libGrid.Rows.Count -gt 0 -and $libGrid.Rows.Count -lt $n0)
+$sbox.Text = ''; Pump 900
+V10Check 'item 7: clearing it brings the rows back' ($libGrid.Rows.Count -eq $n0)
+# --- item 5: Add project / Remove from list are the lowest buttons of the scripts panel, under Rescan Workshop folder
+$rescan = FindButton $f 'Rescan Workshop folder'; $addP = FindButtonStarts $f 'Add project'; $rem = FindButton $f 'Remove from list'; $upT = FindButton $f 'Update titles from Workshop'
+V10Check 'item 5: the buttons exist and are visible' ($rescan -ne $null -and $addP -ne $null -and $rem -ne $null -and $rescan.Visible -and $addP.Visible)
+V10Check 'item 5: Add project is under Rescan Workshop folder' ((ScreenRect $addP).Top -ge (ScreenRect $rescan).Bottom)
+V10Check 'item 5: Remove from list is on the same row, also under it' ((ScreenRect $rem).Top -ge (ScreenRect $rescan).Bottom -and [Math]::Abs((ScreenRect $rem).Top - (ScreenRect $addP).Top) -le 2)
+V10Check 'item 5: Update titles stays above Rescan' ((ScreenRect $upT).Bottom -le (ScreenRect $rescan).Top)
+$rightPanel = $addP.Parent.Parent
+V10Check 'item 5: nothing sits below them in the panel' ((Lowest $rightPanel) -eq (ScreenRect $addP.Parent).Bottom)
+# --- item 1: the gap between the lowest control of a head and the table
+$libHead = (Get $f '_libHead').psobject.BaseObject
+V10Check 'item 1: Library head (no script selected): gap >= 12 px' (((ScreenRect $libGrid).Top - (Lowest $libHead)) -ge 12)
+Shot $f '72-library-search-above-tree-buttons-at-bottom'
+$f.GetType().GetMethod('ToggleScript', $BF).Invoke($f, [object[]]@('FS')) | Out-Null; Pump 800
+$updAll = FindButtonStarts $libHead 'Update all selected'
+V10Check 'item 1: Library head with the script buttons: gap >= 12 px below the buttons' ((GapPx $updAll $libGrid) -ge 12)
+Write-Host ("  library gap with script buttons: " + (GapPx $updAll $libGrid) + " px")
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; Pump 600
+
+# --- item 4: Duplicates tab = library families, only those with copies
+Call $f 'ShowTab' @('dup'); Pump 1500
+$dg = (Get $f '_dupGrid').psobject.BaseObject
+$fams = FieldRaw $f '_dupFams'
+V10Check 'item 4: some families are listed' ($fams.Count -gt 0)
+$allOk = $true; $baseSet = @{}; $copySet = @{}; $exactSet = @{}
+foreach ($fm in $fams) { $hasCopy = $false; foreach ($r in $fm.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Exact' -or $k -eq 'Near') { $hasCopy = $true; $copySet[$r.E.Path] = 1; if ($k -eq 'Exact') { $exactSet[$r.E.Path] = 1 } }; if ($k -eq 'Baseline') { $baseSet[$r.E.Path] = 1 } }; if (-not $hasCopy) { $allOk = $false } }
+V10Check 'item 4: every listed family holds an exact or near copy' $allOk
+$heads = 0; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily') { $heads++ } }
+V10Check 'item 4: one family row per family (the same rows as the Library table)' ($heads -eq $fams.Count)
+$dupPanel = (Get $f '_dupPanel').psobject.BaseObject
+foreach ($cn in 'Blueprint', 'Folder', 'Blocks', 'vs baseline', 'Changed', 'Duplicate', 'Why') { $has = $false; foreach ($c in $dg.Columns) { if ($c.HeaderText -eq $cn) { $has = $true } }; V10Check ("item 4: column " + $cn) $has }
+$selAll = FindButton $dupPanel 'Select all duplicates'; $selFam = FindButton $dupPanel 'Select duplicates in this family'
+V10Check 'item 4: both select buttons exist' ($selAll -ne $null -and $selFam -ne $null)
+V10Check 'item 1: Duplicates tab: gap >= 12 px between the buttons and the table (was ~1 px)' ((GapPx $selAll $dg) -ge 12)
+Write-Host ("  duplicates gap: " + (GapPx $selAll $dg) + " px")
+Shot $f '73-duplicates-families'
+$selAll.PerformClick(); Pump 500
+$ticked = FieldRaw $f '_dupTicked'
+V10Check 'item 4: Select all duplicates selects every copy' ($ticked.Count -eq $copySet.Count)
+$bad = $false; foreach ($p in $ticked) { if ($baseSet.ContainsKey($p) -and -not $copySet.ContainsKey($p)) { $bad = $true } }
+V10Check 'item 4: no baseline is selected' (-not $bad)
+$tc = $dg.Columns['tick'].Index; $okHead = $true
+for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily' -and [string]$dg.Rows[$i].Cells[$tc].Value -ne 'Checked') { $okHead = $false } }
+V10Check 'item 4: every family box shows all selected' $okHead
+Shot $f '74-duplicates-select-all'
+(FindButton $dupPanel 'Select none').PerformClick(); Pump 400
+V10Check 'item 4: Select none clears' ((FieldRaw $f '_dupTicked').Count -eq 0)
+# one family: the highlighted row's family only
+$row1 = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -ne $null -and $t.GetType().Name -eq 'DupRow' -and ($t.Kind.ToString() -eq 'Exact' -or $t.Kind.ToString() -eq 'Near')) { $row1 = $i; break } }
+$dg.CurrentCell = $dg.Rows[$row1].Cells['name']; Pump 300
+$myFam = $null; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.E.Path -eq $dg.Rows[$row1].Tag.E.Path) { $myFam = $fm } } }
+$expect = 0; foreach ($r in $myFam.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Exact' -or $k -eq 'Near') { $expect++ } }
+$selFam.PerformClick(); Pump 500
+V10Check ('item 4: Select duplicates in this family selects that family only (' + $expect + ' of ' + $copySet.Count + ')') ((FieldRaw $f '_dupTicked').Count -eq $expect)
+Shot $f '75-duplicates-select-in-family'
+(FindButton $dupPanel 'Select none').PerformClick(); Pump 300
+# a near match under another name sits in the baseline's family, with the why
+$nearRow = $null; $nearFam = $null
+foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.Kind.ToString() -eq 'Near' -and $r.Why -like '*own family:*') { $nearRow = $r; $nearFam = $fm } } }
+if ($nearRow -ne $null) {
+  V10Check 'item 4: a near match with another family name is listed under the baseline family' ($nearRow.E.Family -ne $nearFam.Name -and $nearRow.Family -eq $nearFam.Name)
+  for ($i = 0; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -ne $null -and $t.GetType().Name -eq 'DupFamily' -and $t.Name -eq $nearFam.Name) { $dg.FirstDisplayedScrollingRowIndex = $i; break } }
+  Pump 500; Shot $f '76-duplicates-near-under-baseline-family'
+} else { Write-Host '  (no near match across family names in this sandbox)' }
+# the baseline cannot be selected by a click on its box
+$bi = -1; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { $t = $dg.Rows[$i].Tag; if ($t -ne $null -and $t.GetType().Name -eq 'DupRow' -and $t.Kind.ToString() -eq 'Baseline') { $bi = $i; break } }
+GridClick $dg $tc $bi 10; Pump 300
+V10Check 'item 4: a click on the baseline row selects nothing' ((FieldRaw $f '_dupTicked').Count -eq 0)
+
+# --- item 1 on the other tabs
+Call $f 'ShowTab' @('proj'); Pump 1200
+$projP = (Get $f '_projPanel').psobject.BaseObject; $pg = (Get $f '_projGrid').psobject.BaseObject
+V10Check 'item 1: Projections tab: gap >= 12 px' ((GapPx (FindButton $projP 'Select none') $pg) -ge 12)
+Write-Host ("  projections gap: " + (GapPx (FindButton $projP 'Select none') $pg) + " px")
+Shot $f '77-projections-gap'
+Call $f 'ShowTab' @('hist'); Pump 2500
+$histP = (Get $f '_histPanel').psobject.BaseObject; $hg = (Get $f '_histGrid').psobject.BaseObject
+V10Check 'item 1: History tab: gap >= 12 px' ((GapPx (FindButton $histP 'Refresh') $hg) -ge 12)
+Write-Host ("  history gap: " + (GapPx (FindButton $histP 'Refresh') $hg) + " px")
+Shot $f '78-history-gap'
+Call $f 'ShowTab' @('lib'); Pump 500
+if ($w9001 -ne $null) {
+  $src = (SInv $gf.GetMethod('ForWorkshop') @($w9001))
+  $res = (SInv $gf.GetMethod('Find') @((FieldRaw $f 'Entries'), $src, $projects, 0.3))
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); (NA $d) | Out-Null; $d.Show($f); Pump 1500
+  $dgrid = (Get $d '_g').psobject.BaseObject
+  V10Check 'item 1: Find blueprints dialog: gap >= 12 px' ((GapPx (FindButton $d 'Select none') $dgrid) -ge 12)
+  Write-Host ("  find dialog gap: " + (GapPx (FindButton $d 'Select none') $dgrid) + " px")
+  Shot $d '79-find-blueprints-gap'
+  $d.Close(); $d.Dispose(); Pump 300
+}
+
+# --- item 3: several rows in the library table
+V10Check 'item 3: the table allows several rows (full-row, multi-select)' ($libGrid.MultiSelect -and $libGrid.SelectionMode.ToString() -eq 'FullRowSelect')
+$idx = @(); for ($i = 0; $i -lt $libGrid.Rows.Count; $i++) { if ($libGrid.Rows[$i].Tag -ne $null -and $libGrid.Rows[$i].Tag.GetType().Name -eq 'BpEntry') { $idx += $i } }
+$libGrid.ClearSelection()
+$libGrid.Rows[$idx[0]].Selected = $true; $libGrid.Rows[$idx[2]].Selected = $true     # Ctrl-click: two apart
+Pump 300
+$sel = (Call $f 'SelectedEntries' @())
+V10Check 'item 3: Ctrl-click style selection of two rows' ($sel.Count -eq 2)
+V10Check 'item 3: the subtitle says how many are selected' ((Get $f '_libSub').Text -like '*2 selected*')
+$libGrid.ClearSelection(); for ($k = $idx[1]; $k -le $idx[1] + 3 -and $k -lt $libGrid.Rows.Count; $k++) { $libGrid.Rows[$k].Selected = $true }   # Shift-range, header rows inside it
+Pump 300
+$sel = (Call $f 'SelectedEntries' @())
+V10Check 'item 3: Shift-range selection: each blueprint once, family rows expand to their versions' ($sel.Count -ge 2 -and (@($sel | ForEach-Object { $_.Path } | Select-Object -Unique)).Count -eq $sel.Count)
+$libGrid.Focus() | Out-Null; $libGrid.ClearSelection(); $libGrid.CurrentCell = $libGrid.Rows[$idx[0]].Cells['name']
+$ka = New-Object System.Windows.Forms.KeyEventArgs ([System.Windows.Forms.Keys]'A, Control')
+$arr = New-Object 'object[]' 1; $arr[0] = $ka.psobject.BaseObject
+$handled = $libGrid.GetType().GetMethod('ProcessDataGridViewKey', $BF).Invoke($libGrid, $arr)
+Pump 400
+V10Check 'item 3: Ctrl+A selects every row' ($handled -and $libGrid.SelectedRows.Count -eq $libGrid.Rows.Count)
+$sel = (Call $f 'SelectedEntries' @())
+$vis = 0; foreach ($i in $idx) { $vis++ }
+V10Check 'item 3: Ctrl+A stands for every blueprint listed' ($sel.Count -eq $vis)
+# the row menu acts on the selection
+$ms = $libGrid.ContextMenuStrip
+$ce = New-Object System.ComponentModel.CancelEventArgs; $arr = New-Object 'object[]' 1; $arr[0] = $ce.psobject.BaseObject
+$ms.GetType().GetMethod('OnOpening', $BF).Invoke($ms, $arr) | Out-Null
+function MenuItem($text) { foreach ($it in $ms.Items) { if ($it.Text -like $text) { return $it } }; $null }
+V10Check 'item 3: menu with several selected: Update / Snapshot / Delete name the count' ((MenuItem 'Update scripts*selected)') -ne $null -and (MenuItem 'Snapshot now (*selected)') -ne $null -and (MenuItem 'Delete (snapshot first)*selected)') -ne $null)
+V10Check 'item 3: single-blueprint actions are hidden' (-not (MenuItem 'Open details').Available -and -not (MenuItem 'Move to folder*').Available -and -not (MenuItem 'Assign script*').Available)
+$libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.Rows[$idx[1]].Selected = $true; $libGrid.CurrentCell = $libGrid.Rows[$idx[1]].Cells['name']; Pump 300
+$ms.GetType().GetMethod('OnOpening', $BF).Invoke($ms, $arr) | Out-Null
+V10Check 'item 3: exactly two selected: Compare the two selected' ((MenuItem 'Compare the two selected*') -ne $null -and (MenuItem 'Compare the two selected*').Available)
+$libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.CurrentCell = $libGrid.Rows[$idx[0]].Cells['name']; Pump 300
+$ms.GetType().GetMethod('OnOpening', $BF).Invoke($ms, $arr) | Out-Null
+V10Check 'item 3: one selected: the full menu' ((MenuItem 'Open details').Available -and (MenuItem 'Move to folder*').Available -and (MenuItem 'Compare with*').Available)
+$libGrid.ClearSelection(); $libGrid.Rows[$idx[0]].Selected = $true; $libGrid.Rows[$idx[1]].Selected = $true; $libGrid.Rows[$idx[2]].Selected = $true; Pump 500
+Shot $f '80-library-multi-select'
+# the check box column and the script filter still work with several rows selected
+$f.GetType().GetMethod('ToggleScript', $BF).Invoke($f, [object[]]@('FS')) | Out-Null; Pump 900
+$tcl = $libGrid.Columns['tick'].Index; $brow = -1; for ($i = 0; $i -lt $libGrid.Rows.Count; $i++) { if ($libGrid.Rows[$i].Tag -ne $null -and $libGrid.Rows[$i].Tag.GetType().Name -eq 'BpEntry') { $brow = $i; break } }
+V10Check 'item 3: the script filter still lists blueprints' ($brow -ge 0 -and $libGrid.Columns['tick'].Visible)
+$before = [string]$libGrid.Rows[$brow].Cells[$tcl].Value
+GridClick $libGrid $tcl $brow 10; Pump 300
+V10Check 'item 3: the check box column still toggles a row' ([string]$libGrid.Rows[$brow].Cells[$tcl].Value -ne $before)
+GridClick $libGrid $tcl $brow 10; Pump 300
+$f.GetType().GetMethod('ClearScripts', $BF).Invoke($f, @()) | Out-Null; Pump 600
+
+# --- item 6: Remove from list for a Workshop script
+$items = (Get $f '_scripts').psobject.BaseObject
+$wi = -1; for ($i = 0; $i -lt $items.Items.Count; $i++) { $it = $items.Items[$i]; if ($it.Ws -ne $null -and $it.Ws.Id -eq '9001') { $wi = $i; break } }
+V10Check 'item 6: the Workshop script is in the list' ($wi -ge 0)
+$items.SelectedIndex = $wi; Pump 400
+V10Check 'item 6: Remove from list is enabled for a Workshop script' $rem.Enabled
+$cnt0 = $items.Items.Count
+$S = Get $f 'S'
+AutoAnswer 'Remove from list' 'OK'
+$rem.PerformClick(); Pump 600
+$wi2 = -1; for ($i = 0; $i -lt $items.Items.Count; $i++) { $it = $items.Items[$i]; if ($it.Ws -ne $null -and $it.Ws.Id -eq '9001') { $wi2 = $i } }
+V10Check 'item 6: the Workshop script left the list' ($wi2 -eq -1 -and $items.Items.Count -lt $cnt0)
+V10Check 'item 6: it is remembered in settings (HiddenWorkshop)' ($S.IsWorkshopHidden('9001') -and ((Get-Content "$App\data\settings.json" -Raw) -match 'HiddenWorkshop'))
+V10Check 'item 6: the Workshop folder and the scripts still exist' ($wsAll.Scripts.Count -ge 1)
+Shot $f '81-workshop-script-removed-from-list'
+Call $f 'ShowHiddenWorkshop' @(); Pump 600
+$wi3 = -1; for ($i = 0; $i -lt $items.Items.Count; $i++) { $it = $items.Items[$i]; if ($it.Ws -ne $null -and $it.Ws.Id -eq '9001') { $wi3 = $i } }
+V10Check 'item 6: Tools > Show hidden Workshop scripts brings it back' ($wi3 -ge 0 -and -not $S.IsWorkshopHidden('9001'))
+# a Remove from list on a local project is unchanged: it asks, Cancel keeps it
+$li = -1; for ($i = 0; $i -lt $items.Items.Count; $i++) { $it = $items.Items[$i]; if ($it.Code -eq 'FS') { $li = $i; break } }
+$items.SelectedIndex = $li; Pump 300
+AutoAnswer 'Remove from list' 'Cancel'
+$projN = $S.Projects.Count
+$rem.PerformClick(); Pump 600
+V10Check 'item 6: a local project: Cancel keeps it' ($S.Projects.Count -eq $projN)
 
 Write-Host ("shots in $Out")
 $f.Close(); Pump 500
