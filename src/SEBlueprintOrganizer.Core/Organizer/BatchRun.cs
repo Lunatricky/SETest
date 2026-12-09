@@ -59,6 +59,7 @@ namespace SEBlueprintOrganizer.Core
             {
                 if (stop != null && stop.Requested) { res.Stopped = true; break; }
                 if (progress != null) progress(i + 1, list.Count, list[i]);
+                TestSlowDown();
                 try
                 {
                     var r = step(list[i]);
@@ -71,7 +72,19 @@ namespace SEBlueprintOrganizer.Core
             }
             return res;
         }
+
+        /// <summary>
+        /// Test only: BPO_BATCH_DELAY_MS (a number of milliseconds, at most 10000) makes every blueprint of a batch take that long, so the GUI-shot
+        /// checks can catch the Abort button while a batch runs. Not set in normal use.
+        /// </summary>
+        public static void TestSlowDown()
+        {
+            int ms;
+            var v = Environment.GetEnvironmentVariable("BPO_BATCH_DELAY_MS");
+            if (!string.IsNullOrEmpty(v) && int.TryParse(v, out ms) && ms > 0) Thread.Sleep(Math.Min(ms, 10000));
+        }
     }
+
 
     /// <summary>v12: Ctrl+C during a CLI batch asks the batch to stop after the current blueprint (instead of killing the process mid-write).</summary>
     public static class CliStop

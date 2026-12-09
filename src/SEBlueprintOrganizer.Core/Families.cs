@@ -192,6 +192,7 @@ namespace SEBlueprintOrganizer.Core
                 {
                     var e = todo[bi];
                     if (stop != null && stop.Requested) { if (result != null) result.Stopped = true; break; }
+                    BatchRun.TestSlowDown();
                     var dir = Path.GetFullPath(e.Path).TrimEnd('\\', '/');
                     if (!dir.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException(e.Name + " is not in " + root + "; not deleting");
                     if (!Directory.Exists(dir)) { Log.Warn(e.Name + ": already gone"); if (result != null) { result.Items[bi].State = BatchItemState.Skipped; result.Items[bi].Message = "already gone"; } continue; }

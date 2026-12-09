@@ -393,6 +393,12 @@ namespace SEBlueprintOrganizer
             dupTimer.Tick += (o, e) => { dupTimer.Stop(); _dupQuery = _dupSearch.Text.Trim(); RebuildDups(); };
             _dupSearch.TextChanged += (o, e) => { dupTimer.Stop(); dupTimer.Start(); };
             bar.Controls.AddRange(new Control[] { _dupSearch, _dupDelete, selAll, _dupFamilyBtn, _dupOlderBtn, tickExact, keepAll, dupCmp });
+            bar.WrapContents = true;   // v12b: the filter labels may wrap to a second line; the head grows and the 12 px gap stays
+            _dupFilters = new DupFilters();
+            _dupFilterBar = new FilterBar(bar, () => RebuildDups(), () => _dupFilters.Clear(), flagLabel: "Selected only", getFlag: () => _dupFilters.SelectedOnly, setFlag: v => _dupFilters.SelectedOnly = v);
+            _dupFilterBar.Add(_dupFilters.Type); _dupFilterBar.Add(_dupFilters.Matched); _dupFilterBar.Add(_dupFilters.Folder);
+            bar.Controls.Add(_dupFilterBar.Button);
+            bar.Controls.SetChildIndex(_dupFilterBar.Button, bar.Controls.IndexOf(_dupSearch) + 1);
             head.Controls.Add(Theme.Label("Nothing is deleted without a snapshot in .history. The highlighted rows (Ctrl-click, Shift-click, Ctrl+A) can be selected, cleared or deleted from the right-click menu; Space toggles them.", Theme.Dim));
             head.Controls.Add(bar);
             HeadLayout.Head(head);   // v10: sized to its content + the shared button gap, so the table never starts at the buttons
@@ -425,8 +431,8 @@ namespace SEBlueprintOrganizer
                 }
                 var r = row.Tag as DupRow;
                 if (r == null) return;
-                if (col == "name") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : r.Kind == DupKind.Older ? Theme.Dim : r.Kind == DupKind.Part ? Theme.Part : Theme.Txt;
-                else if (col == "dup") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : r.Kind == DupKind.Part ? Theme.Part : Theme.Dim;
+                if (col == "name") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : r.Kind == DupKind.Older ? Theme.Dim : r.Kind == DupKind.Part ? Theme.Part : r.Kind == DupKind.Docked ? Theme.Docked : Theme.Txt;
+                else if (col == "dup") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : r.Kind == DupKind.Part ? Theme.Part : r.Kind == DupKind.Docked ? Theme.Docked : Theme.Dim;
                 else e.CellStyle.ForeColor = Theme.Dim;
             };
             // the baseline, the family's newest version and a canonical one have nothing to select: no box (duplicates and older versions have one)
@@ -595,7 +601,8 @@ namespace SEBlueprintOrganizer
             var exact = _dupFams.Sum(f => f.ExactCount); var near = _dupFams.Sum(f => f.NearCount);
             var older = _dupFams.Sum(f => f.OlderCount);
             var parts = _dupFams.Sum(f => f.PartCount);
-            _dupTitleBase = "Duplicates  ·  " + Plural.N(_dupFams.Count, "family", "families") + ", " + Plural.N(exact, "exact copy", "exact copies") + ", " + Plural.N(near, "near copy", "near copies") + (older > 0 ? ", " + Plural.N(older, "older version") : "") + (parts > 0 ? ", " + Plural.N(parts, "part") : "");
+            var docked = _dupFams.Sum(f => f.DockedCount);   // v12b
+            _dupTitleBase = "Duplicates  ·  " + Plural.N(_dupFams.Count, "family", "families") + ", " + Plural.N(exact, "exact copy", "exact copies") + ", " + Plural.N(near, "near copy", "near copies") + (older > 0 ? ", " + Plural.N(older, "older version") : "") + (parts > 0 ? ", " + Plural.N(parts, "part") : "") + (docked > 0 ? ", " + Plural.N(docked, "docked") : "");
             _dupTitle.Text = _dupTitleBase;
             var firstRow = _dupGrid.FirstDisplayedScrollingRowIndex;
             _dupGrid.SuspendLayout();
@@ -608,6 +615,13 @@ namespace SEBlueprintOrganizer
                 // v12: search (name, family, folder, status / why). A family is listed when its name matches (all its rows) or when a row matches (only those rows).
                 var famHit = dq.Length == 0 || TabSearch.Matches(dq, f.Name);
                 var visRows = famHit ? f.Rows : f.Rows.Where(r => DupRowMatches(dq, f, r)).ToList();
+                if (_dupFilters.Active)
+                {
+                    // v12b: filters combine with the search. A row passes when it passes the filters; the full-blueprint companion of a shown part / docked row stays next to it.
+                    var hits = visRows.Where(r => !r.Companion && _dupFilters.Passes(r, _dupTicked.Contains(r.E.Path))).ToList();
+                    visRows = visRows.Where(r => hits.Contains(r) || (r.Companion && hits.Any(h => (h.IsPart || h.IsDocked) && h.PartOf != null && h.PartOf.Whole != null
+                        && string.Equals(h.PartOf.Whole.Path, r.E.Path, StringComparison.OrdinalIgnoreCase)))).ToList();
+                }
                 if (visRows.Count == 0) continue;
                 dupShown++;
                 var collapsed = dq.Length == 0 && _dupCollapsed.Contains(f.Name);
@@ -616,6 +630,7 @@ namespace SEBlueprintOrganizer
                 if (f.NearCount > 0) badges.Add(f.NearCount + " near");
                 if (f.OlderCount > 0) badges.Add(f.OlderCount + " older");
                 if (f.PartCount > 0) badges.Add(f.PartCount + " part" + (f.PartCount == 1 ? "" : "s"));
+                if (f.DockedCount > 0) badges.Add(f.DockedCount + " docked");
                 var hr = new DataGridViewRow();
                 hr.CreateCells(_dupGrid, ToCheck(DupFamilies.HeaderState(f, _dupTicked)),
                     (collapsed ? "▸ " : "▾ ") + f.Name + "   " + f.Rows.Count + (f.Rows.Count == 1 ? " version" : " versions") + (collapsed ? "  · collapsed" : ""),
@@ -633,7 +648,7 @@ namespace SEBlueprintOrganizer
                         e.Blocks.ToString("N0"),
                         r.Kind == DupKind.Baseline ? "baseline" : r.IsDuplicate && r.Member != null ? r.Member.DeltaPct.ToString("+0.0;-0.0;0") + " %" : "",
                         e.Changed.ToString("yyyy-MM-dd HH:mm"),
-                        r.Kind == DupKind.Baseline ? "Baseline" : r.Kind == DupKind.Exact ? "Exact duplicate" : r.Kind == DupKind.Near ? "Near duplicate" : r.Kind == DupKind.Older ? "Older version" : r.Kind == DupKind.Part ? "Part of " + (r.PartOf == null || r.PartOf.Whole == null ? "?" : r.PartOf.Whole.Name) : "",
+                        r.Kind == DupKind.Baseline ? "Baseline" : r.Kind == DupKind.Exact ? "Exact duplicate" : r.Kind == DupKind.Near ? "Near duplicate" : r.Kind == DupKind.Older ? "Older version" : r.Kind == DupKind.Part || r.Kind == DupKind.Docked ? SubgridParts.StatusText(r.PartOf) : r.Companion ? "Full blueprint (kept)" : "",
                         r.Why ?? "");
                     if (r.Placement != null && r.Placement.ByGrid) row.Cells[1].ToolTipText = r.Placement.Note;
                     row.Tag = r;
@@ -657,7 +672,7 @@ namespace SEBlueprintOrganizer
         static bool DupRowMatches(string q, DupFamily f, DupRow r)
         {
             var e = r.E;
-            var status = r.Kind == DupKind.Baseline ? "Baseline" : r.Kind == DupKind.Exact ? "Exact duplicate" : r.Kind == DupKind.Near ? "Near duplicate" : r.Kind == DupKind.Older ? "Older version" : r.Kind == DupKind.Part ? "Part of " + (r.PartOf == null || r.PartOf.Whole == null ? "?" : r.PartOf.Whole.Name) : "";
+            var status = r.Kind == DupKind.Baseline ? "Baseline" : r.Kind == DupKind.Exact ? "Exact duplicate" : r.Kind == DupKind.Near ? "Near duplicate" : r.Kind == DupKind.Older ? "Older version" : r.Kind == DupKind.Part || r.Kind == DupKind.Docked ? SubgridParts.StatusText(r.PartOf) : r.Companion ? "Full blueprint (kept)" : "";
             var folder = LibraryScan.FolderOf(e.RelPath);
             return TabSearch.Matches(q, e.Name, e.RelPath, f.Name, r.Family, folder.Length == 0 ? "local" : folder, status, r.Why);
         }
@@ -668,6 +683,10 @@ namespace SEBlueprintOrganizer
         ComboBox _histFamily;
         SearchBox _histSearch, _dupSearch;
         string _histQuery = "", _dupQuery = "";
+        DupFilters _dupFilters = new DupFilters();
+        FilterBar _dupFilterBar;
+        HistoryFilters _histFilters = new HistoryFilters();
+        FilterBar _histFilterBar;
         List<SnapshotInfo> _histAll = new List<SnapshotInfo>();
         Label _histInfo;
         bool _histLoading;
@@ -697,6 +716,14 @@ namespace SEBlueprintOrganizer
             histTimer.Tick += (o, e) => { histTimer.Stop(); _histQuery = _histSearch.Text.Trim(); FillHistory(); };
             _histSearch.TextChanged += (o, e) => { histTimer.Stop(); histTimer.Start(); };
             bar.Controls.AddRange(new Control[] { _histSearch, _histFamily, restore, restoreTo, cmp, open, refresh });
+            bar.WrapContents = true;
+            _histFilters = new HistoryFilters();
+            _histFilterBar = new FilterBar(bar, () => FillHistoryRows(), () => _histFilters.Clear(),
+                () => _histFilters.From, () => _histFilters.To, (f, t) => { _histFilters.From = f; _histFilters.To = t; },
+                "Blueprint no longer exists", () => _histFilters.GoneOnly, v => _histFilters.GoneOnly = v);
+            _histFilterBar.Add(_histFilters.Action);
+            bar.Controls.Add(_histFilterBar.Button);
+            bar.Controls.SetChildIndex(_histFilterBar.Button, bar.Controls.IndexOf(_histSearch) + 1);
             head.Controls.Add(bar);
             HeadLayout.Head(head);
 
@@ -741,12 +768,24 @@ namespace SEBlueprintOrganizer
         /// <summary>v12: the History rows for the family chosen and the search text (blueprint, family, folder, action/trigger).</summary>
         void FillHistory() { if (_histGrid != null) FillHistoryRows(); }
 
+        /// <summary>v12b: does the blueprint of a snapshot still exist in the library?</summary>
+        bool SnapshotBlueprintExists(SnapshotInfo s)
+        {
+            if (s == null) return false;
+            if (!string.IsNullOrEmpty(s.RelPath))
+            {
+                try { if (Directory.Exists(LibraryScan.FullPath(P.BlueprintsDir, s.RelPath))) return true; } catch { }
+            }
+            return Entries.Any(e => string.Equals(e.Name, s.Blueprint, StringComparison.OrdinalIgnoreCase));
+        }
+
         void FillHistoryRows()
         {
             var all = _histAll ?? new List<SnapshotInfo>();
             var shown = _histFamily.SelectedIndex > 0 ? all.Where(s => string.Equals(s.Family, (string)_histFamily.SelectedItem, StringComparison.OrdinalIgnoreCase)).ToList() : all;
             var q = _histQuery ?? "";
             if (q.Length > 0) shown = shown.Where(s => TabSearch.Matches(q, s.Blueprint, s.Family, s.RelPath, s.Trigger)).ToList();
+            if (_histFilters.Active) shown = shown.Where(s => _histFilters.Passes(s, SnapshotBlueprintExists(s))).ToList();   // v12b: filters combine with the search
             _histGrid.Rows.Clear();
             foreach (var s in shown)
             {

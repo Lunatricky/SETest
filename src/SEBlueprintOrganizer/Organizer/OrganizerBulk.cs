@@ -87,6 +87,9 @@ namespace SEBlueprintOrganizer
         ProgressBar _projBar;
         SearchBox _projSearch;
         string _projQuery = "";
+        ProjectionFilters _projFilters = new ProjectionFilters();
+        FilterBar _projFilterBar;
+        readonly Dictionary<string, KeyValuePair<long, ProjectionStats>> _projStats = new Dictionary<string, KeyValuePair<long, ProjectionStats>>(StringComparer.OrdinalIgnoreCase);
         readonly HashSet<string> _projTicked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         void BuildProjections()
@@ -115,6 +118,12 @@ namespace SEBlueprintOrganizer
             _projClean.Click += (o, e) => CleanSelectedProjections();
             new ToolTip().SetToolTip(_projClean, "Clears the nested projections of each selected blueprint. Each blueprint gets its own snapshot in .history first, is checked afterwards and restored if the check fails.");
             bar.Controls.AddRange(new Control[] { _projSearch, all, none, _projClean });
+            bar.WrapContents = true;
+            _projFilters = new ProjectionFilters();
+            _projFilterBar = new FilterBar(bar, () => RebuildProjections(), () => _projFilters.Clear());
+            _projFilterBar.Add(_projFilters.Depth); _projFilterBar.Add(_projFilters.Projectors); _projFilterBar.Add(_projFilters.Size); _projFilterBar.Add(_projFilters.Folder);
+            bar.Controls.Add(_projFilterBar.Button);
+            bar.Controls.SetChildIndex(_projFilterBar.Button, bar.Controls.IndexOf(_projSearch) + 1);
             head.Controls.Add(bar);
             _projBar = new ProgressBar { Width = 520, Height = 10, Style = ProgressBarStyle.Continuous, Visible = false, Margin = new Padding(0, 6, 0, 0) };
             head.Controls.Add(_projBar);
@@ -226,7 +235,18 @@ namespace SEBlueprintOrganizer
             var q = _projQuery ?? "";
             return ProjectionsLibrary.WithNested(Entries)
                 .Where(e => TabSearch.Matches(q, e.Name, e.RelPath, FamilyOf(e), LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath)))   // v12: name, family, folder
+                .Where(e => !_projFilters.Active || _projFilters.Passes(e, ProjStatsOf(e)))   // v12b: filters combine with the search
                 .OrderByDescending(e => e.NestedProjBytesEstimate).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        /// <summary>v12b: projection stats (nesting depth, projectors, projected grid size), read once per blueprint version.</summary>
+        ProjectionStats ProjStatsOf(BpEntry e)
+        {
+            KeyValuePair<long, ProjectionStats> c;
+            if (_projStats.TryGetValue(e.Path, out c) && c.Key == e.SbcTicks) return c.Value;
+            var st = ProjectionStatsReader.Read(e.Path);
+            _projStats[e.Path] = new KeyValuePair<long, ProjectionStats>(e.SbcTicks, st);
+            return st;
         }
 
         void UpdateProjButton()
