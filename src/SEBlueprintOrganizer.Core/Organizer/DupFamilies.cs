@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SEBlueprintOrganizer.Core
 {
-    public enum DupKind { None, Baseline, Exact, Near, Older }
+    public enum DupKind { None, Baseline, Exact, Near, Older, Part }
 
     /// <summary>One blueprint in the Duplicates tab: where it is listed and what it is there.</summary>
     public class DupRow
@@ -23,6 +23,9 @@ namespace SEBlueprintOrganizer.Core
         public bool IsOlder { get { return Kind == DupKind.Older; } }
         /// <summary>v11: a duplicate or an older version: the rows that have a check box.</summary>
         public bool CanSelect { get { return IsDuplicate || IsOlder; } }
+        /// <summary>v12: only a subgrid / part of <see cref="PartOf"/> (the fuller blueprint, which is kept). Not a duplicate, never selected by "Select all duplicates".</summary>
+        public bool IsPart { get { return Kind == DupKind.Part; } }
+        public PartLink PartOf;
         /// <summary>v11: set when the family is not the one the name gives (the blueprint was grouped by grid identity); see <see cref="FamilyPlacement.Note"/>.</summary>
         public FamilyPlacement Placement;
         public DupMember BaselineMember { get { return Group == null ? null : (Group.Baseline ?? Group.Members.FirstOrDefault()); } }
@@ -40,6 +43,7 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>The newest version of the family (any kind); it is never an older version.</summary>
         public BpEntry Newest { get { return Rows.Count == 0 ? null : Rows.OrderByDescending(r => r.E.SbcTicks).First().E; } }
         public int ExactCount { get { return Rows.Count(r => r.Kind == DupKind.Exact); } }
+        public int PartCount { get { return Rows.Count(r => r.IsPart); } }
         public int NearCount { get { return Rows.Count(r => r.Kind == DupKind.Near); } }
     }
 
@@ -54,9 +58,10 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>The family a blueprint has in the library table.</summary>
         public static string FamilyKey(BpEntry e) { return e.Family ?? e.Name; }
 
-        public static List<DupFamily> Build(IEnumerable<BpEntry> entries, IList<DupGroup> groups, IDictionary<string, FamilyPlacement> placement = null)
+        public static List<DupFamily> Build(IEnumerable<BpEntry> entries, IList<DupGroup> groups, IDictionary<string, FamilyPlacement> placement = null, IDictionary<string, PartLink> parts = null)
         {
             var all = entries.Where(e => e != null).ToList();
+            if (parts == null) parts = SubgridParts.BestLinks(SubgridParts.Find(all));
             if (placement == null) placement = FamilyResolver.Resolve(all, groups);
             Func<BpEntry, string> famOf = e => FamilyResolver.FamilyOf(placement, e);
             Func<BpEntry, FamilyPlacement> placeOf = e => { FamilyPlacement p; return placement.TryGetValue(e.Path, out p) ? p : null; };
@@ -81,18 +86,48 @@ namespace SEBlueprintOrganizer.Core
                 foreach (var m in g.Members)
                 {
                     if (m == b || rows.ContainsKey(m.E.Path)) continue;
-                    rows[m.E.Path] = new DupRow { E = m.E, Kind = g.Exact ? DupKind.Exact : DupKind.Near, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, m.Why ?? "") };
+                    PartLink pl;
+                    if (parts.TryGetValue(m.E.Path ?? "", out pl))
+                        rows[m.E.Path] = new DupRow { E = m.E, Kind = DupKind.Part, PartOf = pl, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, pl.Why) };
+                    else
+                        rows[m.E.Path] = new DupRow { E = m.E, Kind = g.Exact ? DupKind.Exact : DupKind.Near, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, m.Why ?? "") };
                 }
             }
             // 3. everything else is a plain member of its family
             foreach (var e in all)
-                if (!rows.ContainsKey(e.Path)) rows[e.Path] = new DupRow { E = e, Kind = DupKind.None, Family = famOf(e), Placement = placeOf(e), Why = grid(e, "") };
+            {
+                if (rows.ContainsKey(e.Path)) continue;
+                PartLink pl3;
+                if (parts.TryGetValue(e.Path ?? "", out pl3)) rows[e.Path] = new DupRow { E = e, Kind = DupKind.Part, PartOf = pl3, Family = famOf(e), Placement = placeOf(e), Why = grid(e, pl3.Why) };
+                else rows[e.Path] = new DupRow { E = e, Kind = DupKind.None, Family = famOf(e), Placement = placeOf(e), Why = grid(e, "") };
+            }
             var res = rows.Values.GroupBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
-                .Where(g => g.Any(r => r.IsDuplicate))
+                .Where(g => g.Any(r => r.IsDuplicate || r.IsPart))
                 .Select(g => new DupFamily { Name = g.Key, Rows = g.OrderByDescending(r => r.E.Canonical).ThenByDescending(r => r.E.SbcTicks).ThenBy(r => r.E.Name, StringComparer.OrdinalIgnoreCase).ToList() })
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
-            foreach (var f in res) MarkKeptAndOlder(f, all);
+            foreach (var f in res) PreferWholeAsBaseline(f, parts);
+            foreach (var f in res) MarkKeptAndOlder(f, all, parts);
             return res;
+        }
+
+        /// <summary>
+        /// v12: when the baseline row of a family is only a part of a fuller blueprint that is listed in the same family (but not in the same duplicate
+        /// group), the baseline moves to that fuller blueprint. The part becomes a "Part of" row.
+        /// </summary>
+        static void PreferWholeAsBaseline(DupFamily f, IDictionary<string, PartLink> parts)
+        {
+            if (parts == null || parts.Count == 0) return;
+            foreach (var b in f.Rows.Where(r => r.Kind == DupKind.Baseline).ToList())
+            {
+                PartLink link;
+                if (!parts.TryGetValue(b.E.Path ?? "", out link) || link.Whole == null) continue;
+                var whole = f.Rows.FirstOrDefault(r => r != b && string.Equals(r.E.Path, link.Whole.Path, StringComparison.OrdinalIgnoreCase));
+                if (whole == null || whole.Kind == DupKind.Baseline) continue;
+                if (parts.ContainsKey(whole.E.Path ?? "")) continue;   // the "whole" is itself a part of something else
+                whole.Kind = DupKind.Baseline;
+                b.Kind = DupKind.Part; b.PartOf = link;
+                b.Why = link.Why;
+            }
         }
 
         /// <summary>
@@ -100,15 +135,28 @@ namespace SEBlueprintOrganizer.Core
         /// baseline is picked inside its duplicate group, so a newer plain version can exist), the newest version and a canonical one are kept,
         /// and every other plain version is an "older version" that can be selected (never when it is protected: canonical, the source of another).
         /// </summary>
-        static void MarkKeptAndOlder(DupFamily f, IList<BpEntry> all)
+        static void MarkKeptAndOlder(DupFamily f, IList<BpEntry> all, IDictionary<string, PartLink> parts)
         {
             var newest = f.Newest;
+            // v12: the full blueprints that have a part in this family are kept (never an older version)
+            var wholes = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            if (parts != null)
+                foreach (var r in f.Rows)
+                {
+                    if (r.PartOf == null || r.PartOf.Whole == null) continue;
+                    List<string> l;
+                    if (!wholes.TryGetValue(r.PartOf.Whole.Path, out l)) wholes[r.PartOf.Whole.Path] = l = new List<string>();
+                    l.Add(r.E.Name);
+                }
             foreach (var r in f.Rows)
             {
+                List<string> partNames;
+                var isWhole = wholes.TryGetValue(r.E.Path ?? "", out partNames);
                 if (r.Kind == DupKind.Baseline)
                 {
                     if (r.E.Canonical) r.Why = "canonical (kept)";
                     else if (ReferenceEquals(r.E, newest)) r.Why = "newest (kept)";
+                    else if (isWhole) r.Why = "the full blueprint (kept)  ·  newer, but only a part of it: " + string.Join(", ", partNames);
                     else r.Why = "newest of its " + (r.Group != null && r.Group.Exact ? "exact copies" : "near matches") + " (kept)  ·  the family has a newer version: " + (newest == null ? "?" : newest.Name);
                     if (r.Placement != null && r.Placement.ByGrid) r.Why += "  ·  grouped by grid identity, own family: " + r.Placement.Own;
                     continue;
@@ -116,7 +164,8 @@ namespace SEBlueprintOrganizer.Core
                 if (r.Kind != DupKind.None) continue;
                 var protect = Families.ProtectReason(r.E, all);
                 var grid = r.Placement != null && r.Placement.ByGrid ? "  ·  grouped by grid identity, own family: " + r.Placement.Own : "";
-                if (ReferenceEquals(r.E, newest)) r.Why = "newest version of the family (kept)" + grid;
+                if (isWhole) r.Why = "the full blueprint (kept): " + string.Join(", ", partNames) + (partNames.Count == 1 ? " is only a part of it" : " are only parts of it") + grid;
+                else if (ReferenceEquals(r.E, newest)) r.Why = "newest version of the family (kept)" + grid;
                 else if (protect != null) r.Why = "kept: " + protect + grid;
                 else
                 {

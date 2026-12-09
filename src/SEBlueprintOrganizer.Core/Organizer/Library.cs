@@ -359,6 +359,7 @@ namespace SEBlueprintOrganizer.Core
                 // what is left only stays a candidate while it still has an unplaced neighbour
                 left.RemoveWhere(e => !edges[e].Keys.Any(left.Contains));
             }
+            SubgridParts.ApplyBaselines(res, SubgridParts.BestLinks(SubgridParts.Find(all)));   // v12: a part (subgrid) is never the baseline; the fuller blueprint is
             return res.OrderBy(x => x.Exact ? 0 : 1).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase).ToList();
         }
     }
