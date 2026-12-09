@@ -40,6 +40,9 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                                    project's tag needs a confirmation (asked in a console, else exit 2; --force skips the question);
                                    --push then runs Update scripts for that code
   bpo projections <blueprint>   projectors, what their projections hold and how deep they nest
+  bpo projections --library     every blueprint with nested projections (count, blocks, estimated size)
+  bpo clean-projections --library [--pick a,b] [--yes] [--dry-run]
+                                   clear the nested projections of every blueprint that has them (snapshot per blueprint)
   bpo clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]
                                    remove projections (default --nested: only projections inside projected grids)
   bpo compare <a> <b>           block-by-block comparison (structure + paint), grids, block counts, PB scripts

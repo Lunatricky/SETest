@@ -67,6 +67,15 @@ namespace SEBlueprintOrganizer
 
         static int ProjectionsCmd(Pusher p, Args a)
         {
+            if (a.Has("--library"))
+            {
+                var all = LibIndex(p, a);
+                var libRows = ProjectionsLibrary.WithNested(all.Entries).OrderByDescending(e => e.NestedProjBytesEstimate).ToList();
+                foreach (var e in libRows)
+                    Console.WriteLine(Trunc(e.RelPath ?? e.Name, 50).PadRight(52) + Plural.N(e.NestedProj, "nested projection").PadRight(24) + (e.NestedProjBlocks.ToString("N0") + " blocks").PadRight(16) + ("~" + BlueprintIndex.FormatBytes(e.NestedProjBytesEstimate)).PadRight(12) + "file " + BlueprintIndex.FormatBytes(e.SbcSize));
+                Console.WriteLine(Plural.N(libRows.Count, "blueprint") + " with nested projections, about " + BlueprintIndex.FormatBytes(libRows.Sum(e => e.NestedProjBytesEstimate)) + " in them (estimate from the block counts)");
+                return 0;
+            }
             if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo projections <blueprint>"); return 1; }
             var idx = OpenIndex(p);
             var dir = FindBp(p, idx, a.Pos[0]);
@@ -79,7 +88,31 @@ namespace SEBlueprintOrganizer
 
         static int CleanProjectionsCmd(Pusher p, Args a)
         {
-            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]"); return 1; }
+            if (a.Has("--library"))
+            {
+                var all = LibIndex(p, a);
+                var libRows = ProjectionsLibrary.WithNested(all.Entries);
+                if (a.Get("--pick") != null)
+                {
+                    var wanted = new HashSet<string>(a.Get("--pick").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(x => FindBp(p, all, x.Trim())), StringComparer.OrdinalIgnoreCase);
+                    libRows = libRows.Where(e => wanted.Contains(e.Path)).ToList();
+                }
+                if (libRows.Count == 0) { Console.WriteLine("No blueprint with nested projections" + (a.Get("--pick") != null ? " among the picked ones" : "") + "."); return 0; }
+                Console.WriteLine((a.Has("--dry-run") ? "Would clear" : "Clear") + " the nested projections of " + Plural.N(libRows.Count, "blueprint") + " (about " + BlueprintIndex.FormatBytes(libRows.Sum(e => e.NestedProjBytesEstimate)) + "; one snapshot each)");
+                if (!a.Has("--yes") && !a.Has("--dry-run"))
+                {
+                    if (!Interactive()) { Console.Error.WriteLine("Add --yes to write (snapshot first)."); return 2; }
+                    Console.Write("Continue? [y/N] ");
+                    var ans = Console.ReadLine();
+                    if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
+                }
+                p.History.FamilyOf = FamilyLookup(all);
+                var libResults = ProjectionsLibrary.CleanNested(p.History, libRows, a.Has("--dry-run"));
+                foreach (var x in libResults) Console.WriteLine("  " + (x.Key.RelPath ?? x.Key.Name) + ": " + x.Value.Status.ToUpperInvariant() + " - " + x.Value.Message);
+                Console.WriteLine(libResults.Count(x => x.Value.Ok) + " of " + Plural.N(libResults.Count, "blueprint") + " ok");
+                return libResults.All(x => x.Value.Ok) ? 0 : 1;
+            }
+            if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo clean-projections <blueprint> [--nested | --all | --projector #1[,#3]] [--dry-run]  |  bpo clean-projections --library [--pick a,b] [--yes] [--dry-run]"); return 1; }
             var idx = LibIndex(p, a);
             var dir = FindBp(p, idx, a.Pos[0]);
             var mode = a.Get("--projector") != null ? ProjectionClean.Selected : a.Has("--all") ? ProjectionClean.All : ProjectionClean.Nested;

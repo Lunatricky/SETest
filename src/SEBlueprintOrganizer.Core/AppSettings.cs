@@ -43,6 +43,8 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 19, EmitDefaultValue = false)] public List<string> WorkshopContentDirs;
         /// <summary>Scripts panel filter: all | local | workshop.</summary>
         [DataMember(Order = 20, EmitDefaultValue = false)] public string ScriptsShow;
+        /// <summary>v9 Scripts panel sort: name (default) | count (blueprints using the script) | date (last modified / updated).</summary>
+        [DataMember(Order = 21, EmitDefaultValue = false)] public string ScriptsSort;
 
         public string HistoryRoot
         {

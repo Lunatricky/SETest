@@ -43,6 +43,10 @@ namespace SEBlueprintOrganizer.Core
         public LinkedPb Linked;
         /// <summary>v7: the PB is recorded as running another workshop script.</summary>
         public List<string> OtherLinks = new List<string>();
+        /// <summary>v9 (all-scripts scan): false when another workshop script matches this PB better; it is then not selected by default.</summary>
+        public bool BestForPb = true;
+        /// <summary>v9: the title of the better matching script (when BestForPb is false).</summary>
+        public string BetterScript;
     }
 
     public class FindResult
@@ -119,10 +123,11 @@ namespace SEBlueprintOrganizer.Core
             return lp;
         }
 
-        /// <summary>Ticked by default: exact, stamped and likely matches that are not current yet, plus tagged PBs; never a PB tagged for another project.</summary>
+        /// <summary>Selected by default: exact, stamped and likely matches (a workshop script's exact copy only needs its link recorded), plus tagged PBs; never a PB tagged for another project, one linked to another script, or a link whose code the player changed.</summary>
         public static bool DefaultTick(GridMatch m, bool workshop)
         {
             if (m.OtherTags.Count > 0) return false;
+            if (!m.BestForPb) return false;
             if (workshop)
             {
                 if (m.Linked != null && m.Linked.State == WsLinkState.PbMissing) return false;
@@ -130,8 +135,9 @@ namespace SEBlueprintOrganizer.Core
                 if (m.Linked != null) return m.Linked.State == WsLinkState.ScriptUpdated;
                 if (m.OtherLinks.Count > 0) return false;
             }
-            // already the same code: nothing to write for a workshop script; a local one still needs its tag
-            if (m.Current) return !workshop && !m.Tagged;
+            // already the same code: for a workshop script it only needs its link recorded (selected by default, "Update" records it without writing);
+            // a local one still needs its tag
+            if (m.Current) return workshop || !m.Tagged;
             return m.Tagged || m.Match.IsLikely;
         }
 

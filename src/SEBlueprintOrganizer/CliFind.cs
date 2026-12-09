@@ -31,6 +31,11 @@ Workshop scripts, project finder, find blueprints:
                                    Workshop script: writes Script.cs into the picked PBs and records the link in the notes file.
   bpo find-blueprints <ws:...> --mark [--all | --pick ...] [--include-possible] [--dry-run]
                                    record the link of the picked PBs in the notes file only (no bp.sbc write, no snapshot)
+  bpo find-blueprints --all-workshop [--mark | --update] [--include-possible] [--yes] [--dry-run]
+                                   every blueprint against every subscribed workshop script in one pass, grouped by script. Without --mark /
+                                   --update it only lists (read-only). --mark / --update act on the default selects (exact, likely, linked
+                                   scripts that changed; a PB several scripts match goes to the best one); --include-possible adds the possible ones.
+                                   Prints a note first when copies or nested projections are in the library (bpo dupes, bpo projections --library).
 ";
 
         static readonly string[] FindValueFlags = { "--min", "--pick", "--script" };
@@ -209,8 +214,55 @@ Workshop scripts, project finder, find blueprints:
             return src;
         }
 
+        static int FindAllWorkshopCmd(Pusher p, Args a)
+        {
+            var scan = ScanWorkshop(p.S);
+            if (scan.Scripts.Count == 0) { Console.Error.WriteLine("No subscribed workshop scripts found (" + (scan.Note ?? scan.Summary) + ")."); return 1; }
+            var idx = LibIndex(p, a);
+            var advice = CleanupAdvice.For(idx.Entries);
+            if (advice.Any) Console.WriteLine("NOTE: " + advice.Message + "  (bpo dupes, bpo projections --library, bpo clean-projections --library)");
+            var res = BulkWorkshop.FindAll(idx.Entries, scan.Scripts, p.S.Projects, (i, n, t) => { if (i % 25 == 0 || i == n) Console.Error.WriteLine("  scanned " + i + " of " + n + " workshop scripts"); });
+            foreach (var fr in res.Results)
+            {
+                Console.WriteLine();
+                Console.WriteLine(fr.Script.Title + "  (workshop " + fr.Script.Workshop.Id + ")  " + Plural.N(fr.Matches.Count, "PB") + " in " + Plural.N(fr.Blueprints, "blueprint"));
+                foreach (var m in fr.Matches)
+                {
+                    var state = new List<string>();
+                    if (m.Current && m.Linked == null) state.Add("same code, not linked");
+                    if (m.Linked != null) state.Add(m.Linked.StateText);
+                    if (!m.BestForPb) state.Add("better match: " + m.BetterScript);
+                    if (m.OtherLinks.Count > 0) state.Add("linked to " + string.Join(", ", m.OtherLinks));
+                    Console.WriteLine("  " + (GridFinder.DefaultTick(m, true) ? "[x]   " : "[ ]   ") + Trunc(m.E.RelPath ?? m.E.Name, 42).PadRight(44) + Trunc("#" + m.Pb + " " + m.PbName + (m.Projection != null ? " (projected)" : ""), 32).PadRight(34) + Trunc(m.Match.Text, 44).PadRight(46) + string.Join(", ", state));
+                }
+            }
+            Console.WriteLine();
+            Console.WriteLine(res.Summary);
+            foreach (var s in res.Skipped) Console.Error.WriteLine("  skipped " + s);
+            if (!a.Has("--mark") && !a.Has("--update")) return 0;
+            var picks = res.Results.SelectMany(fr => fr.Matches.Where(m => GridFinder.DefaultTick(m, true) || (a.Has("--include-possible") && m.BestForPb && m.OtherTags.Count == 0 && m.OtherLinks.Count == 0 && !(m.Linked != null && m.Linked.State == WsLinkState.PbMissing) && m.Match.Kind == ScriptMatch.Kind.Similar && m.Linked == null))
+                .Select(m => new BulkPick { Script = fr.Script, M = m })).ToList();
+            if (picks.Count == 0) { Console.WriteLine("Nothing to " + (a.Has("--mark") ? "link" : "update") + "."); return 0; }
+            var bps = picks.Select(x => x.M.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).Count();
+            var dry = a.Has("--dry-run");
+            Console.WriteLine((dry ? "Would " : "") + (a.Has("--mark") ? "record " + Plural.N(picks.Count, "link") + " (notes files only)" : "update " + Plural.N(picks.Count, "PB") + " (one snapshot per blueprint and script)") + " in " + Plural.N(bps, "blueprint") + " for " + Plural.N(picks.Select(x => x.Script.Workshop.Id).Distinct().Count(), "workshop script"));
+            if (a.Has("--update") && !a.Has("--yes") && !dry)
+            {
+                if (!Interactive()) { Console.Error.WriteLine("Add --yes to write (snapshot first)."); return 2; }
+                Console.Write("Continue? [y/N] ");
+                var ans = Console.ReadLine();
+                if (ans == null || !ans.Trim().StartsWith("y", StringComparison.OrdinalIgnoreCase)) return 2;
+            }
+            p.History.FamilyOf = FamilyLookup(idx);
+            var results = a.Has("--mark") ? BulkWorkshop.Link(p.History, picks, dry) : BulkWorkshop.Update(p.History, picks, dry);
+            foreach (var r in results) Console.WriteLine("  " + r);
+            Console.WriteLine(results.Count(r => r.Ok) + " of " + results.Count + " ok");
+            return results.All(r => r.Ok) ? 0 : 1;
+        }
+
         static int FindGridsCmd(Pusher p, Args a)
         {
+            if (a.Has("--all-workshop")) return FindAllWorkshopCmd(p, a);
             if (a.Pos.Count < 1) { Console.Error.WriteLine("Usage: bpo find-blueprints <CODE | ws:<id>> [--min 0.3] [--update ...]"); return 1; }
             WorkshopScan scan;
             var src = ResolveScript(p, a.Pos[0], a.Get("--script"), out scan);

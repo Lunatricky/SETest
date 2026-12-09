@@ -20,7 +20,8 @@ namespace SEBlueprintOrganizer
         Dictionary<string, int> _hashBps = new Dictionary<string, int>();
         SearchBox _scriptSearch;
         RadioButton _showAll, _showLocal, _showWs;
-        Button _btnFindGrids;
+        Button _btnFindGrids, _btnFindAll, _btnWsTitles, _btnWsRescan;
+        ComboBox _scriptSort;
         string _scriptQuery = "";
 
         string ScriptsShow { get { var v = (S.ScriptsShow ?? "all").ToLowerInvariant(); return v == "local" || v == "workshop" ? v : "all"; } }
@@ -54,7 +55,25 @@ namespace SEBlueprintOrganizer
             t.Tick += (o, e) => { t.Stop(); _scriptQuery = _scriptSearch.Text.Trim(); RebuildSidebar(); };
             _scriptSearch.TextChanged += (o, e) => { t.Stop(); t.Start(); };
             sp.Controls.Add(_scriptSearch);
-            return new Control[] { bar, sp };
+
+            // v9: sort the list by name, by the number of blueprints using the script, or by date; remembered in settings.json
+            var sortRow = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 30, WrapContents = false, BackColor = Theme.Side, Padding = new Padding(0, 2, 0, 0) };
+            _scriptSort = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, FlatStyle = FlatStyle.Flat, BackColor = Theme.Panel, ForeColor = Theme.Txt, Width = 150, Margin = new Padding(4, 1, 0, 0), AccessibleName = "Sort scripts by" };
+            _scriptSort.Items.AddRange(new object[] { "Name", "Blueprints using it", "Date" });
+            _syncing = true;
+            _scriptSort.SelectedIndex = ScriptSort.Normalize(S.ScriptsSort) == ScriptSort.Count ? 1 : ScriptSort.Normalize(S.ScriptsSort) == ScriptSort.Date ? 2 : 0;
+            _syncing = false;
+            _scriptSort.SelectedIndexChanged += (o, e) =>
+            {
+                if (_syncing) return;
+                S.ScriptsSort = _scriptSort.SelectedIndex == 1 ? ScriptSort.Count : _scriptSort.SelectedIndex == 2 ? ScriptSort.Date : null;
+                try { S.Save(); } catch (Exception ex) { Log.Warn("Could not save settings.json: " + ex.Message); }
+                RebuildSidebar();
+            };
+            new ToolTip().SetToolTip(_scriptSort, "Name: A to Z. Blueprints using it: most first (local: carrying the tag; workshop: with a recorded link). Date: newest first (local: last edited source file; workshop: last update).");
+            sortRow.Controls.Add(new Label { Text = "Sort", AutoSize = true, ForeColor = Theme.Dim, Margin = new Padding(0, 6, 0, 0) });
+            sortRow.Controls.Add(_scriptSort);
+            return new Control[] { bar, sp, sortRow };
         }
 
         static bool ScriptHas(string s, string q) { return s != null && s.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0; }
@@ -72,12 +91,25 @@ namespace SEBlueprintOrganizer
                 }
             if (show != "workshop")
             {
-                var ps = S.Projects.OrderBy(x => x.Code).Where(p => q.Length == 0 || ScriptHas(p.Code, q) || ScriptHas(p.Name, q)).ToList();
-                if (show == "all") _scripts.Items.Add(new SideItem { Header = true, Title = "LOCAL PROJECTS  (" + ps.Count + (q.Length > 0 ? " of " + S.Projects.Count : "") + ")" });
-                foreach (var p in ps)
+                var sort = ScriptSort.Normalize(S.ScriptsSort);
+                var ps0 = S.Projects.Where(p => q.Length == 0 || ScriptHas(p.Code, q) || ScriptHas(p.Name, q)).ToList();
+                var rows = ps0.Select(p => new
                 {
-                    var n = Entries.Count(e => e.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase));
-                    _scripts.Items.Add(new SideItem { Code = p.Code, Title = p.Code + "  " + p.Name, Sub = (HasRecipe(p.Code) ? "recipe.json" : "no recipe.json") + (LatestStamp(p.Code) != null ? " · build " + LatestStamp(p.Code).Substring(LatestStamp(p.Code).IndexOf(' ') + 1) : ""), Count = n });
+                    P = p,
+                    N = Entries.Count(e => e.Codes.Contains(p.Code, StringComparer.OrdinalIgnoreCase)),
+                    D = sort == ScriptSort.Date ? ScriptSort.ProjectModified(p.Folder) : DateTime.MinValue,
+                }).ToList();
+                var ps = ScriptSort.Order(rows, sort, x => x.P.Code, x => x.N, x => x.D);
+                if (show == "all") _scripts.Items.Add(new SideItem { Header = true, Title = "LOCAL PROJECTS  (" + ps.Count + (q.Length > 0 ? " of " + S.Projects.Count : "") + ")" });
+                foreach (var row in ps)
+                {
+                    var p = row.P;
+                    var stamp = LatestStamp(p.Code);
+                    _scripts.Items.Add(new SideItem
+                    {
+                        Code = p.Code, Title = p.Code + "  " + p.Name, Count = row.N,
+                        Sub = (HasRecipe(p.Code) ? "recipe.json" : "no recipe.json") + (stamp != null ? " · build " + stamp.Substring(stamp.IndexOf(' ') + 1) : "") + (sort == ScriptSort.Date && row.D > DateTime.MinValue ? " · edited " + row.D.ToString("yyyy-MM-dd") : ""),
+                    });
                 }
             }
             if (show != "local")
@@ -87,13 +119,19 @@ namespace SEBlueprintOrganizer
                 var head = _ws == null ? (_wsLoading ? "WORKSHOP  (looking…)" : "WORKSHOP") : "WORKSHOP  (" + list.Count + (q.Length > 0 ? " of " + all.Count : "") + ")";
                 _scripts.Items.Add(new SideItem { Header = true, Title = head });
                 var linked = WorkshopLinks.Counts(Entries);
-                foreach (var w in list)
+                var wsort = ScriptSort.Normalize(S.ScriptsSort);
+                var wrows = list.Select(w =>
                 {
                     string h; int n = 0, nl = 0;
                     if (_wsHash.TryGetValue(w.Id, out h) && h != null) _hashBps.TryGetValue(h, out n);
                     linked.TryGetValue(w.Id, out nl);
+                    return new { W = w, N = n, L = nl };
+                }).ToList();
+                foreach (var row in ScriptSort.Order(wrows, wsort, x => x.W.Title, x => x.L, x => x.W.Updated))
+                {
+                    var w = row.W; int n = row.N, nl = row.L;
                     // v7: recorded links are the index; exact copies are only a hint while nothing is linked
-                    var sub = "workshop " + w.Id + (nl > 0 ? " · " + nl + " linked" : n > 0 ? " · " + n + " with this exact copy" : "");
+                    var sub = "workshop " + w.Id + (nl > 0 ? " · " + nl + " linked" : n > 0 ? " · " + n + " with this exact copy" : "") + (wsort == ScriptSort.Date && w.Updated > DateTime.MinValue ? " · updated " + w.Updated.ToString("yyyy-MM-dd") : "");
                     _scripts.Items.Add(new SideItem { Ws = w, Title = w.Title, Sub = sub, Count = nl > 0 ? nl : n });
                 }
                 if (_ws != null && all.Count == 0) _scripts.Items.Add(new SideItem { Header = true, Title = "  none found (" + (_ws.Note ?? "no Script.cs in the workshop folders") + ")" });
@@ -148,12 +186,12 @@ namespace SEBlueprintOrganizer
                 m.Items.Add(Item("Update linked blueprints…", () => UpdateLinked(it.Ws)));
                 m.Items.Add(Item("Open workshop folder", () => OpenFolder(it.Ws.Folder)));
                 m.Items.Add(Item("Open the Steam Workshop page", () => { try { System.Diagnostics.Process.Start("https://steamcommunity.com/sharedfiles/filedetails/?id=" + it.Ws.Id); } catch { } }));
-                m.Items.Add(new ToolStripSeparator());
-                m.Items.Add(Item("Get titles from Steam (all workshop scripts)", FetchWorkshopTitles));
-                m.Items.Add(Item("Rescan workshop folders", () => { _ws = null; RebuildSidebar(); LoadWorkshop(); }));
             }
             m.Show(_scripts, at);
         }
+
+        /// <summary>The list-level Workshop button: rescans the Steam workshop folders.</summary>
+        void RescanWorkshop() { _ws = null; RebuildSidebar(); LoadWorkshop(); }
 
         void FetchWorkshopTitles()
         {
@@ -319,7 +357,9 @@ namespace SEBlueprintOrganizer
             _possible = new CheckBox { Text = "Show possible matches", AutoSize = true, ForeColor = Theme.Txt, Checked = true, Margin = new Padding(0, 6, 14, 0), AccessibleName = "Show possible matches" };
             _possible.CheckedChanged += (o, e) => Fill();
             var tLikely = Theme.Button("Select all likely"); tLikely.Click += (o, e) => { _ticked.Clear(); foreach (var m in R.Matches) if (GridFinder.DefaultTick(m, Ws)) _ticked.Add(m); Fill(); };
-            var tAll = Theme.Button("Select all"); tAll.Click += (o, e) => { foreach (DataGridViewRow row in _g.Rows) { var m = row.Tag as GridMatch; if (m != null && !(Ws && m.Current)) _ticked.Add(m); } Fill(); };
+            var tAll = Theme.Button("Select all"); tAll.Click += (o, e) => { foreach (DataGridViewRow row in _g.Rows) { var m = row.Tag as GridMatch; if (m != null && !(m.Linked != null && m.Linked.State == WsLinkState.PbMissing)) _ticked.Add(m); } Fill(); };
+            tAll.AccessibleName = "Select all shown";
+            new ToolTip().SetToolTip(tAll, "Select every PB listed: exact, likely and possible matches (clear the Show possible matches box first to leave those out). A recorded link whose PB is gone is never selected.");
             var tNone = Theme.Button("Select none"); tNone.Click += (o, e) => { _ticked.Clear(); Fill(); };
             bar.Controls.AddRange(new Control[] { _possible, tLikely, tAll, tNone });
             top.Controls.Add(bar);

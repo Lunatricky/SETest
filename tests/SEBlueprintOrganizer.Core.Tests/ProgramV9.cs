@@ -127,5 +127,136 @@ namespace SEBlueprintOrganizer.Core.Tests
             var rows = Projections.List(carrier);
             Eq("agrees with the projector list: nested plan", c.NestedProj, Projections.Plan(rows, ProjectionClean.Nested).Count);
         }
+
+        // ---------- bulk workshop, projections library, advice, script sort ----------
+
+        static WorkshopScript WsDir(string root, string id, string title, string text)
+        {
+            var d = Path.Combine(root, "ws", id); Directory.CreateDirectory(d);
+            File.WriteAllText(Path.Combine(d, "Script.cs"), text);
+            var w = WorkshopScripts.Probe(d); w.Title = title;
+            return w;
+        }
+
+        static void BulkWorkshopTests()
+        {
+            var root = Path.Combine(Tmp, "v9bulk");
+            var h = Store(root);
+            var local = h.LocalRoot;
+            Func<string, string> X = t => System.Security.SecurityElement.Escape(t);
+            var alpha = WsFake("Alpha", 40, 1); var alphaOld = WsFake("Alpha", 30, 3); var beta = WsFake("Beta", 40, 2);
+            var wa = WsDir(root, "9101", "Alpha script", alpha); var wb = WsDir(root, "9102", "Beta script", beta);
+            var a = WriteBp(Path.Combine(local, "Ships", "A"), Grid("A", "0", Pb("Sorter", 1, X(alpha)), Pb("Old sorter", 2, X(alphaOld)), Pb("Nav", 3, X(beta)), Pb("Other", 4, "void Main(){}")));
+            var b = WriteBp(Path.Combine(local, "Ships", "B"), Grid("B", "0", Pb("Sorter", 1, X(alpha))));
+            var c = WriteBp(Path.Combine(local, "Ships", "C"), Grid("C", "0", Pb("Nothing", 1, "void Main(){}")));
+            var entries = new[] { a, b, c }.Select(d => { var e = BlueprintIndex.Parse(d); e.RelPath = LibraryScan.RelPath(local, d); return e; }).ToList();
+            BlueprintIndex.ReadSidecars(entries);
+            var res = BulkWorkshop.FindAll(entries, new[] { wa, wb }, new List<Project>());
+            Eq("two scripts have matches", 2, res.ScriptsWithMatches);
+            Check("scanned 3 blueprints", res.Scanned == 3, res.Scanned.ToString());
+            var ra = res.Results.First(r => r.Script.Workshop.Id == "9101"); var rb = res.Results.First(r => r.Script.Workshop.Id == "9102");
+            Check("Alpha: exact in A#0 and B#0, older copy in A#1 (likely)", ra.Matches.Count == 3 && ra.Matches.Count(m => m.Match.Kind == ScriptMatch.Kind.Exact) == 2 && ra.Matches.Any(m => m.E.Path == a && m.Pb == 1 && m.Match.IsLikely), ra.Summary);
+            Check("Beta: exact in A#2 only", rb.Matches.Count == 1 && rb.Matches[0].Pb == 2 && rb.Matches[0].Current);
+            Check("exact and likely are selected by default, even unlinked (their link is recorded)", ra.Matches.All(m => GridFinder.DefaultTick(m, true)) && GridFinder.DefaultTick(rb.Matches[0], true));
+            Check("summary", res.Summary.Contains("2 workshop scripts") && res.Summary.Contains("exact"), res.Summary);
+            // a PB two scripts match equally: selected under one only
+            var twin = WsDir(root, "9103", "Alpha twin", alpha);
+            var res2 = BulkWorkshop.FindAll(entries, new[] { wa, twin }, new List<Project>());
+            var onB = res2.All.Where(m => m.E.Path == b).ToList();
+            Check("same PB under two scripts: exactly one keeps the default selection", onB.Count == 2 && onB.Count(m => GridFinder.DefaultTick(m, true)) == 1 && onB.Count(m => m.BestForPb) == 1 && onB.Any(m => m.BetterScript != null));
+            var conf = BulkWorkshop.Conflicts(res2.Results.SelectMany(r => r.Matches.Where(m => m.E.Path == b).Select(m => new BulkPick { Script = r.Script, M = m })).ToList());
+            Eq("selected under two scripts is a conflict", 1, conf.Count);
+            // link: one snapshot and one notes write per blueprint, two scripts at once
+            var picks = new List<BulkPick>();
+            foreach (var r in res.Results) foreach (var m in r.Matches) if (m.E.Path == a && GridFinder.DefaultTick(m, true)) picks.Add(new BulkPick { Script = r.Script, M = m });
+            Eq("A: 3 PBs picked (two Alpha, one Beta)", 3, picks.Count);
+            var sbc = File.ReadAllBytes(Path.Combine(a, "bp.sbc"));
+            var dry = BulkWorkshop.Link(h, picks, true);
+            Check("dry run: preview, nothing written", dry.Count == 1 && dry[0].Status == "Preview" && !Sidecar.Exists(a));
+            var lk = BulkWorkshop.Link(h, picks);
+            Check("linked in one write with one snapshot", lk.Count == 1 && lk[0].Status == "Linked" && lk[0].Snapshot != null, lk.Count > 0 ? lk[0].ToString() : "none");
+            var sc = Sidecar.Load(a);
+            Check("notes file holds 3 links to two scripts", sc.WorkshopLinks.Count == 3 && sc.WorkshopLinks.Select(l => l.WorkshopId).Distinct().Count() == 2);
+            Check("bp.sbc untouched by link only", File.ReadAllBytes(Path.Combine(a, "bp.sbc")).SequenceEqual(sbc));
+            Eq("again: unchanged", "Unchanged", BulkWorkshop.Link(h, picks)[0].Status);
+            // linked-and-current is no longer selected; the older copy (linked, script updated) is
+            BlueprintIndex.ReadSidecars(entries);
+            var res3 = BulkWorkshop.FindAll(entries, new[] { wa, wb }, new List<Project>());
+            var cur = res3.All.Where(m => m.E.Path == a).ToDictionary(m => m.Pb);
+            Check("after linking: exact ones are linked and current (not selected), the older copy is linked with an updated script (selected)",
+                !GridFinder.DefaultTick(cur[0], true) && !GridFinder.DefaultTick(cur[2], true) && cur[1].Linked != null && cur[1].Linked.State == WsLinkState.ScriptUpdated && GridFinder.DefaultTick(cur[1], true));
+            // update writes the script text and records the link
+            var upd = BulkWorkshop.Update(h, res3.All.Where(m => m.E.Path == a && GridFinder.DefaultTick(m, true)).Select(m => new BulkPick { Script = res3.Results.First(r => r.Matches.Contains(m)).Script, M = m }).ToList());
+            Check("update: the older Alpha copy now holds Alpha", upd.Count == 1 && upd[0].Ok, upd.Count > 0 ? upd[0].ToString() : "none");
+            var bp = BlueprintFile.Load(a);
+            Check("PB #1 program is the workshop script", bp.Pbs[1].Program == alpha && bp.Pbs[1].DisplayName == "Old sorter");
+            bp.Release();
+        }
+
+        static void CleanupAdviceTests()
+        {
+            var e1 = NearE("A", Range(1, 50), null, "h1", 3); var e2 = NearE("A copy", Range(1, 50), null, "h1", 2);              // exact copy
+            var e3 = NearE("B", Range(100, 50), null, "h2", 3); var e4 = NearE("B edited", Range(100, 30).Concat(Range(500, 30)), null, "h3", 2);   // near
+            var e5 = NearE("C", Range(900, 50), null, "h4", 3); e5.NestedProj = 2; e5.NestedProjBlocks = 10;
+            var clean = new[] { e1, e3, e5 }.ToList(); clean.Remove(e5);
+            Check("a clean library: no advice", !CleanupAdvice.For(new[] { e1, e3 }).Any && CleanupAdvice.For(new[] { e1, e3 }).Message == "");
+            var a = CleanupAdvice.For(new[] { e1, e2, e3, e4, e5 });
+            Check("1 exact copy + 1 near copy = 2 duplicates; 1 blueprint with nested projections", a.ExactCopies == 1 && a.NearCopies == 1 && a.DuplicateCount == 2 && a.NestedBlueprints == 1 && a.NestedProjections == 2);
+            Eq("message", "2 duplicates and 1 blueprint with nested projections. Cleaning up first means fewer blueprints to link.", a.Message);
+            Eq("first stop is the Duplicates tab", "dup", a.FirstTab);
+            var onlyProj = CleanupAdvice.For(new[] { e1, e5 });
+            Eq("only projections: its own message and tab", "1 blueprint with nested projections. Cleaning up first means fewer blueprints to link.", onlyProj.Message);
+            Eq("only projections: Projections tab", "proj", onlyProj.FirstTab);
+            Eq("only duplicates", "1 duplicate. Cleaning up first means fewer blueprints to link.", CleanupAdvice.For(new[] { e1, e2 }).Message);
+        }
+
+        static void ProjectionsLibraryTests()
+        {
+            var root = Path.Combine(Tmp, "v9projlib");
+            var h = Store(root);
+            var arm = Block("MyObjectBuilder_CubeBlock", "SmallBlockArmorBlock", 0, 0, 0);
+            Func<string, string> make = name => WriteBp(Path.Combine(h.LocalRoot, name), Grid("Carrier", "0", Block("MyObjectBuilder_CubeBlock", "LargeBlockArmorBlock", 0, 0, 0),
+                Projector("Printer", 1, Grid("Missile", "0", arm, Projector("Inner printer", 1, Grid("Bomblet", "0", arm, arm))))));
+            var withNested = make("Carrier");
+            var withNested2 = make("Carrier 2");
+            var plain = WriteBp(Path.Combine(h.LocalRoot, "Plain"), Grid("Plain", "0", arm));
+            var entries = new[] { withNested, withNested2, plain }.Select(d => { var e = BlueprintIndex.Parse(d); e.RelPath = LibraryScan.RelPath(h.LocalRoot, d); return e; }).ToList();
+            var rows = ProjectionsLibrary.WithNested(entries);
+            Check("two blueprints listed, the plain one not", rows.Count == 2 && rows.All(e => e.NestedProj == 1 && e.NestedProjBlocks == 2));
+            var before = File.ReadAllBytes(Path.Combine(withNested, "bp.sbc"));
+            var dry = ProjectionsLibrary.CleanNested(h, rows, true);
+            Check("dry run writes nothing", dry.All(r => r.Value.Status == "Preview") && File.ReadAllBytes(Path.Combine(withNested, "bp.sbc")).SequenceEqual(before));
+            var steps = 0;
+            var res = ProjectionsLibrary.CleanNested(h, rows.Take(1), false, (i, n, t) => steps++);
+            Check("cleaned one: written with a snapshot; progress reported", res.Count == 1 && res[0].Value.Status == "Written" && res[0].Value.Snapshot != null && steps == 1, res.Count > 0 ? res[0].Value.ToString() : "none");
+            var after = BlueprintIndex.Parse(rows[0].Path);
+            Check("index: no nested projections left, the outer projection stays", after.NestedProj == 0 && after.NestedProjBlocks == 0 && after.ProjBlocks >= 1, after.NestedProj + "/" + after.ProjBlocks);
+            Check("the other blueprint untouched", BlueprintIndex.Parse(rows[1].Path).NestedProj == 1);
+            var again = ProjectionsLibrary.CleanNested(h, rows.Take(1));
+            Eq("second run: unchanged", "Unchanged", again[0].Value.Status);
+            Check("projector blocks stay", Projections.List(rows[0].Path).Count == 2);
+        }
+
+        static void ScriptSortTests()
+        {
+            var items = new[] { new { N = "Bravo", C = 2, D = new DateTime(2026, 1, 5) }, new { N = "alpha", C = 9, D = new DateTime(2026, 3, 1) }, new { N = "Charlie", C = 2, D = new DateTime(2026, 2, 1) } };
+            Func<string, string> o = sort => string.Join(",", ScriptSort.Order(items, sort, x => x.N, x => x.C, x => x.D).Select(x => x.N));
+            Eq("name, case-insensitive A-Z", "alpha,Bravo,Charlie", o("name"));
+            Eq("count: most first, ties by name", "alpha,Bravo,Charlie", o("count"));
+            Eq("date: newest first", "alpha,Charlie,Bravo", o("date"));
+            Eq("unknown value = name", "alpha,Bravo,Charlie", o("nonsense"));
+            Eq("null = name", ScriptSort.Name, ScriptSort.Normalize(null));
+            Eq("labels", "Blueprints using it", ScriptSort.Label("COUNT"));
+            var dir = Path.Combine(Tmp, "v9sort", "proj"); Directory.CreateDirectory(Path.Combine(dir, "obj"));
+            File.WriteAllText(Path.Combine(dir, "Program.cs"), "x"); File.SetLastWriteTime(Path.Combine(dir, "Program.cs"), new DateTime(2026, 5, 1));
+            File.WriteAllText(Path.Combine(dir, "obj", "Gen.cs"), "x"); File.SetLastWriteTime(Path.Combine(dir, "obj", "Gen.cs"), new DateTime(2026, 9, 1));
+            Eq("project date: newest source file, obj ignored", new DateTime(2026, 5, 1), ScriptSort.ProjectModified(dir));
+            Eq("missing folder", DateTime.MinValue, ScriptSort.ProjectModified(Path.Combine(Tmp, "v9sort", "nope")));
+            var s = new AppSettings { ScriptsSort = "count" };
+            var sp = Path.Combine(Tmp, "v9sort", "settings.json");
+            s.Save(sp);
+            bool created;
+            Eq("sort choice round-trips in settings.json", "count", AppSettings.Load(sp, out created).ScriptsSort);
+        }
     }
 }

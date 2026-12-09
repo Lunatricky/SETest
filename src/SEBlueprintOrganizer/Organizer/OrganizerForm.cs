@@ -42,7 +42,7 @@ namespace SEBlueprintOrganizer
         int _busy;
 
         // chrome
-        Panel _content, _libPanel, _detailPanel, _dupPanel, _histPanel, _workPanel;
+        Panel _content, _libPanel, _detailPanel, _dupPanel, _projPanel, _histPanel, _workPanel;
         FlowLayoutPanel _tabs;
         readonly Dictionary<string, Button> _tabButtons = new Dictionary<string, Button>();
         string _tab = "lib";
@@ -57,6 +57,7 @@ namespace SEBlueprintOrganizer
         bool _b5Filter;
         RadioButton _matchAll, _matchAny;
         Label _scriptsHint;
+        FlowLayoutPanel _wsButtons;
         DataGridView _grid;
         Label _libTitle, _libSub;
         FlowLayoutPanel _scriptBar;
@@ -77,6 +78,7 @@ namespace SEBlueprintOrganizer
             BuildLibrary();
             BuildDetail();
             BuildDuplicates();
+            BuildProjections();
             BuildHistory();
             BuildPublish();
             ShowTab("lib");
@@ -268,7 +270,7 @@ namespace SEBlueprintOrganizer
 
             var top = new Panel { Dock = DockStyle.Top, Height = 46, BackColor = Theme.Side, Padding = new Padding(10, 8, 10, 6) };
             _tabs = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Side };
-            foreach (var t in new[] { "lib|Library", "dup|Duplicates", "hist|History", "work|Publish" })
+            foreach (var t in new[] { "lib|Library", "dup|Duplicates", "proj|Projections", "hist|History", "work|Publish" })
             {
                 var parts = t.Split('|');
                 var key = parts[0];
@@ -324,11 +326,12 @@ namespace SEBlueprintOrganizer
             }
             _content.SuspendLayout();
             _content.Controls.Clear();
-            var p = key == "lib" ? (_detailEntry != null ? _detailPanel : _libPanel) : key == "dup" ? _dupPanel : key == "hist" ? _histPanel : _workPanel;
+            var p = key == "lib" ? (_detailEntry != null ? _detailPanel : _libPanel) : key == "dup" ? _dupPanel : key == "proj" ? _projPanel : key == "hist" ? _histPanel : _workPanel;
             _content.Controls.Add(p);
             _content.ResumeLayout();
             if (key == "hist") LoadHistory();
             if (key == "dup") RebuildDups();
+            if (key == "proj") RebuildProjections();
         }
 
         internal void SetStatus(string text) { if (_status != null) _status.Text = text; }
@@ -396,6 +399,9 @@ namespace SEBlueprintOrganizer
                     _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate";
                 }
             _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
+            var nested = ProjectionsLibrary.WithNested(Entries).Count;
+            _tabButtons["proj"].Text = nested == 0 ? "Projections" : "Projections (" + nested + ")";
+            if (_tab == "proj") RebuildProjections();
             _statusRight.Text = Entries.Count + " blueprints · " + Entries.Sum(e => e.Blocks).ToString("N0") + " blocks · " + (H == null ? "" : ".history " + H.FormatText);
             UpdateB5Count();
             RebuildSidebar();
@@ -441,7 +447,7 @@ namespace SEBlueprintOrganizer
             side.Controls.Add(folderLabel);
 
             // right: scripts (projects) - tick one or more to filter, bulk update, add and close project
-            var right = new Panel { Dock = DockStyle.Right, Width = 270, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
+            var right = new Panel { Dock = DockStyle.Right, Width = 300, BackColor = Theme.Side, Padding = new Padding(8, 8, 8, 8) };
             var scriptsLabel = new Label { Text = "Select scripts to filter blueprints", Dock = DockStyle.Top, Height = 24, ForeColor = Theme.Dim, Font = new Font("Segoe UI Semibold", 8f), TextAlign = ContentAlignment.BottomLeft };
             var matchBar = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 34, WrapContents = false, BackColor = Theme.Side, Padding = new Padding(0, 2, 0, 0) };
             _matchAll = new RadioButton { Text = "All of them", AutoSize = true, Checked = true, ForeColor = Theme.Txt, Margin = new Padding(0, 5, 6, 0), AccessibleName = "Match all selected scripts" };
@@ -523,23 +529,41 @@ namespace SEBlueprintOrganizer
             _btnAddProject.Click += (o, e) => AddProject();
             _btnCloseProject.Click += (o, e) => CloseProject();
             pbtns.Controls.Add(_btnAddProject); pbtns.Controls.Add(_btnCloseProject);
-            var fbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36, Padding = new Padding(0, 2, 0, 0), WrapContents = false, BackColor = Theme.Side };
+            var fbtns = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 74, Padding = new Padding(0, 2, 0, 0), WrapContents = false, FlowDirection = FlowDirection.TopDown, BackColor = Theme.Side };
             _btnFindGrids = Theme.Button("Find blueprints using it…");
-            _btnFindGrids.Margin = new Padding(0);
+            _btnFindGrids.Margin = new Padding(0, 0, 0, 4);
             _btnFindGrids.AccessibleName = "Find blueprints using the highlighted script";
             ptip.SetToolTip(_btnFindGrids, "Every PB in the library that runs the highlighted script, also untagged copies and older versions (matched by code), with the confidence. Then update all or some.");
             _btnFindGrids.Click += (o, e) => FindGrids(HighlightedScript());
-            fbtns.Controls.Add(_btnFindGrids);
+            _btnFindAll = Theme.Button("Find blueprints for all Workshop scripts…");
+            _btnFindAll.Margin = new Padding(0);
+            _btnFindAll.AccessibleName = "Find blueprints for all Workshop scripts";
+            ptip.SetToolTip(_btnFindAll, "One pass over every blueprint and every subscribed Workshop script (cached fingerprints). The results open in one window grouped by script, exact and likely matches selected, to record the links or update the scripts. Suggests cleaning up copies and nested projections first when there are any.");
+            _btnFindAll.Click += (o, e) => FindAllWorkshop();
+            fbtns.Controls.Add(_btnFindGrids); fbtns.Controls.Add(_btnFindAll);
+            // list-level Workshop actions live here (under Add project), not in a script's right-click menu
+            _wsButtons = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 74, Padding = new Padding(0, 6, 0, 0), WrapContents = false, FlowDirection = FlowDirection.TopDown, BackColor = Theme.Side };
+            _btnWsTitles = Theme.Button("Update titles from Workshop");
+            _btnWsTitles.Margin = new Padding(0, 0, 0, 4); _btnWsTitles.AccessibleName = "Update titles from Workshop";
+            ptip.SetToolTip(_btnWsTitles, "Ask the public Steam web API for the titles of all your Workshop scripts (only the item ids are sent). Saved in workshop-titles.json.");
+            _btnWsTitles.Click += (o, e) => FetchWorkshopTitles();
+            _btnWsRescan = Theme.Button("Rescan Workshop folder");
+            _btnWsRescan.Margin = new Padding(0); _btnWsRescan.AccessibleName = "Rescan Workshop folder";
+            ptip.SetToolTip(_btnWsRescan, "Read the Steam workshop folders again (read-only).");
+            _btnWsRescan.Click += (o, e) => RescanWorkshop();
+            _wsButtons.Controls.Add(_btnWsTitles); _wsButtons.Controls.Add(_btnWsRescan);
             _scriptsHint = new Label { Dock = DockStyle.Bottom, Height = 58, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f), Text = "Select a script's check box to filter blueprints. A click on the row only highlights it. Right-click or double-click a script to find the blueprints that use it." };
             var filters = BuildScriptFilters();
             right.Controls.Add(_scripts);
             right.Controls.Add(matchBar);
+            right.Controls.Add(filters[2]);
             right.Controls.Add(filters[1]);
             right.Controls.Add(filters[0]);
             right.Controls.Add(scriptsLabel);
             right.Controls.Add(fbtns);
             right.Controls.Add(_scriptsHint);
             right.Controls.Add(pbtns);
+            right.Controls.Add(_wsButtons);
 
             var main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 6) };
             _libHead = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Theme.Bg };
@@ -652,6 +676,21 @@ namespace SEBlueprintOrganizer
             if (_btnCloseProject != null) _btnCloseProject.Enabled = it != null && it.Code != null && S.Find(it.Code) != null;
             if (_btnClearScripts != null) _btnClearScripts.Enabled = _view.TickedCount > 0;
             if (_btnFindGrids != null) _btnFindGrids.Enabled = it != null && !it.Header && (it.Code != null || it.Ws != null);
+            UpdateWorkshopButtons();
+        }
+
+        /// <summary>The list-level Workshop buttons: shown unless the list is on Local only; enabled once the workshop scripts are loaded.</summary>
+        void UpdateWorkshopButtons()
+        {
+            if (_btnFindAll == null || _wsButtons == null) return;
+            var ws = ScriptsShow != "local";
+            var loaded = _ws != null && _ws.Scripts.Count > 0;
+            _wsButtons.Visible = ws;
+            _btnFindAll.Visible = ws;
+            _btnFindAll.Enabled = loaded;
+            _btnWsTitles.Enabled = loaded;
+            _btnWsRescan.Enabled = !_wsLoading;
+            _btnFindAll.Parent.Height = ws ? 74 : 36;
         }
 
         void SyncFolderTree()

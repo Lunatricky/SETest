@@ -193,6 +193,22 @@ namespace SEBlueprintOrganizer.Core
         /// </summary>
         public static LinkChange Link(string dir, string workshopId, string title, IList<int> picks, string how, bool dryRun = false, HistoryStore history = null)
         {
+            return LinkMany(dir, new[] { new LinkItem { WorkshopId = workshopId, Title = title, Picks = picks } }, how, dryRun, history);
+        }
+
+        /// <summary>One workshop script and the PBs (#N) of a blueprint to record against it.</summary>
+        public class LinkItem
+        {
+            public string WorkshopId, Title;
+            public IList<int> Picks;
+        }
+
+        /// <summary>
+        /// v9: records links to several workshop scripts in one blueprint with one sidecar write (and one snapshot). A PB that appears under
+        /// two scripts is linked to the last one.
+        /// </summary>
+        public static LinkChange LinkMany(string dir, IList<LinkItem> items, string how, bool dryRun = false, HistoryStore history = null)
+        {
             var r = new LinkChange { Dir = dir, Name = Path.GetFileName(dir.TrimEnd('\\', '/')) };
             BlueprintFile bp = null;
             try
@@ -205,24 +221,25 @@ namespace SEBlueprintOrganizer.Core
                 if (sc.WorkshopLinks == null) sc.WorkshopLinks = new List<WorkshopLink>();
                 bp = BlueprintFile.Load(dir);
                 var notes = new List<string>();
-                foreach (var i in (picks ?? new int[0]).Distinct().OrderBy(x => x))
-                {
-                    if (i < 0 || i >= bp.Pbs.Count) throw new ArgumentException("no PB #" + i + " (this blueprint has " + bp.Pbs.Count + " PBs)");
-                    var b = bp.Pbs[i];
-                    var nl = For(b, workshopId, title, how);
-                    // an existing link of this PB (to any workshop script)
-                    var old = sc.WorkshopLinks.Where(l => Resolve(l, bp.Pbs) == i).ToList();
-                    var same = old.FirstOrDefault(l => Same(l.WorkshopId, workshopId));
-                    if (same != null && Same(same.Hash, nl.Hash) && Same(same.Title, nl.Title))
+                foreach (var item in items ?? new LinkItem[0])
+                    foreach (var i in (item.Picks ?? new int[0]).Distinct().OrderBy(x => x))
                     {
-                        notes.Add("#" + i + " already linked");
-                        continue;
+                        if (i < 0 || i >= bp.Pbs.Count) throw new ArgumentException("no PB #" + i + " (this blueprint has " + bp.Pbs.Count + " PBs)");
+                        var b = bp.Pbs[i];
+                        var nl = For(b, item.WorkshopId, item.Title, how);
+                        // an existing link of this PB (to any workshop script)
+                        var old = sc.WorkshopLinks.Where(l => Resolve(l, bp.Pbs) == i).ToList();
+                        var same = old.FirstOrDefault(l => Same(l.WorkshopId, item.WorkshopId));
+                        if (same != null && Same(same.Hash, nl.Hash) && Same(same.Title, nl.Title))
+                        {
+                            notes.Add("#" + i + " already linked");
+                            continue;
+                        }
+                        foreach (var o in old) sc.WorkshopLinks.Remove(o);
+                        sc.WorkshopLinks.Add(nl);
+                        if (same != null) { r.Refreshed++; notes.Add("#" + i + " link refreshed"); }
+                        else { r.Added++; notes.Add("#" + i + " '" + b.DisplayName + "' linked" + (old.Count > 0 ? " (was " + old[0].WorkshopId + ")" : "")); }
                     }
-                    foreach (var o in old) sc.WorkshopLinks.Remove(o);
-                    sc.WorkshopLinks.Add(nl);
-                    if (same != null) { r.Refreshed++; notes.Add("#" + i + " link refreshed"); }
-                    else { r.Added++; notes.Add("#" + i + " '" + b.DisplayName + "' linked" + (old.Count > 0 ? " (was " + old[0].WorkshopId + ")" : "")); }
-                }
                 bp.Release(); bp = null;
                 if (r.Added + r.Refreshed == 0) { r.Status = "Unchanged"; r.Message = string.Join(", ", notes); return r; }
                 if (dryRun) { r.Status = "Preview"; r.Message = "would record: " + string.Join(", ", notes); return r; }
