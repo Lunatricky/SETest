@@ -48,6 +48,8 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("DupFamilies", DupFamiliesTests),
                 new KeyValuePair<string, Action>("LibrarySelection", LibrarySelectionTests),
                 new KeyValuePair<string, Action>("HiddenWorkshop", HiddenWorkshopTests),
+                new KeyValuePair<string, Action>("FamilyResolver", FamilyResolverTests),
+                new KeyValuePair<string, Action>("OlderVersions", OlderVersionsTests),
                 new KeyValuePair<string, Action>("CdMerge", CdMergeTests),
                 new KeyValuePair<string, Action>("Snapshots (zip)", () => SnapshotTests("zip")),
                 new KeyValuePair<string, Action>("Snapshots (7z)", () => SnapshotTests("7z")),

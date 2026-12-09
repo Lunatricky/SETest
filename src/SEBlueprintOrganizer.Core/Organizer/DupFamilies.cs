@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace SEBlueprintOrganizer.Core
 {
-    public enum DupKind { None, Baseline, Exact, Near }
+    public enum DupKind { None, Baseline, Exact, Near, Older }
 
     /// <summary>One blueprint in the Duplicates tab: where it is listed and what it is there.</summary>
     public class DupRow
@@ -19,6 +19,12 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Why it is a duplicate; for a near match under another family's baseline it also names its own family.</summary>
         public string Why;
         public bool IsDuplicate { get { return Kind == DupKind.Exact || Kind == DupKind.Near; } }
+        /// <summary>v11: a plain older version of the family (not a duplicate, not kept): it can be selected too, with "Also select older versions".</summary>
+        public bool IsOlder { get { return Kind == DupKind.Older; } }
+        /// <summary>v11: a duplicate or an older version: the rows that have a check box.</summary>
+        public bool CanSelect { get { return IsDuplicate || IsOlder; } }
+        /// <summary>v11: set when the family is not the one the name gives (the blueprint was grouped by grid identity); see <see cref="FamilyPlacement.Note"/>.</summary>
+        public FamilyPlacement Placement;
         public DupMember BaselineMember { get { return Group == null ? null : (Group.Baseline ?? Group.Members.FirstOrDefault()); } }
     }
 
@@ -29,31 +35,45 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>Canonical first, then newest (the same order as the library table).</summary>
         public List<DupRow> Rows = new List<DupRow>();
         public IEnumerable<DupRow> Duplicates { get { return Rows.Where(r => r.IsDuplicate); } }
+        public IEnumerable<DupRow> Older { get { return Rows.Where(r => r.IsOlder); } }
+        public int OlderCount { get { return Rows.Count(r => r.IsOlder); } }
+        /// <summary>The newest version of the family (any kind); it is never an older version.</summary>
+        public BpEntry Newest { get { return Rows.Count == 0 ? null : Rows.OrderByDescending(r => r.E.SbcTicks).First().E; } }
         public int ExactCount { get { return Rows.Count(r => r.Kind == DupKind.Exact); } }
         public int NearCount { get { return Rows.Count(r => r.Kind == DupKind.Near); } }
     }
 
     /// <summary>
     /// v10: the Duplicates tab uses the library's family grouping. Only families that hold a duplicate are listed; every blueprint
-    /// appears exactly once; the baseline (canonical, else newest) is never a selection candidate.
+    /// appears exactly once; the baseline (canonical, else newest) is never a selection candidate. v11: the family of each blueprint comes from
+    /// <see cref="FamilyResolver"/> (the same one the library table uses), plain older versions can be selected too, and the baseline's note
+    /// no longer calls it "newest" when a newer plain version exists.
     /// </summary>
     public static class DupFamilies
     {
         /// <summary>The family a blueprint has in the library table.</summary>
         public static string FamilyKey(BpEntry e) { return e.Family ?? e.Name; }
 
-        public static List<DupFamily> Build(IEnumerable<BpEntry> entries, IList<DupGroup> groups)
+        public static List<DupFamily> Build(IEnumerable<BpEntry> entries, IList<DupGroup> groups, IDictionary<string, FamilyPlacement> placement = null)
         {
             var all = entries.Where(e => e != null).ToList();
+            if (placement == null) placement = FamilyResolver.Resolve(all, groups);
+            Func<BpEntry, string> famOf = e => FamilyResolver.FamilyOf(placement, e);
+            Func<BpEntry, FamilyPlacement> placeOf = e => { FamilyPlacement p; return placement.TryGetValue(e.Path, out p) ? p : null; };
+            Func<BpEntry, string, string> grid = (e, why) =>
+            {
+                var p = placeOf(e);
+                return p != null && p.ByGrid ? (string.IsNullOrEmpty(why) ? "" : why + "  ·  ") + "grouped by grid identity, own family: " + p.Own : why;
+            };
             var rows = new Dictionary<string, DupRow>(StringComparer.OrdinalIgnoreCase);
-            // 1. baselines stay in their own family
+            // 1. baselines (canonical, else newest of their duplicates); they sit in the family the resolver gives them
             foreach (var g in groups)
             {
                 var b = g.Baseline ?? g.Members.FirstOrDefault();
                 if (b == null || rows.ContainsKey(b.E.Path)) continue;
-                rows[b.E.Path] = new DupRow { E = b.E, Kind = DupKind.Baseline, Group = g, Member = b, Family = FamilyKey(b.E), Why = b.Why };
+                rows[b.E.Path] = new DupRow { E = b.E, Kind = DupKind.Baseline, Group = g, Member = b, Family = famOf(b.E), Placement = placeOf(b.E), Why = b.Why };
             }
-            // 2. the copies go under the baseline's family (a near match with another name too), once, exact groups first
+            // 2. the copies go to the family the resolver gives them (a near or exact match with another name sits under its baseline's family)
             foreach (var g in groups.OrderBy(x => x.Exact ? 0 : 1))
             {
                 var b = g.Baseline ?? g.Members.FirstOrDefault();
@@ -61,26 +81,67 @@ namespace SEBlueprintOrganizer.Core
                 foreach (var m in g.Members)
                 {
                     if (m == b || rows.ContainsKey(m.E.Path)) continue;
-                    var fam = FamilyKey(b.E);
-                    var own = FamilyKey(m.E);
-                    var why = m.Why ?? "";
-                    if (!string.Equals(own, fam, StringComparison.OrdinalIgnoreCase)) why += (why.Length > 0 ? "  ·  " : "") + "own family: " + own;
-                    rows[m.E.Path] = new DupRow { E = m.E, Kind = g.Exact ? DupKind.Exact : DupKind.Near, Group = g, Member = m, Family = fam, Why = why };
+                    rows[m.E.Path] = new DupRow { E = m.E, Kind = g.Exact ? DupKind.Exact : DupKind.Near, Group = g, Member = m, Family = famOf(m.E), Placement = placeOf(m.E), Why = grid(m.E, m.Why ?? "") };
                 }
             }
-            // 3. everything else is a plain member of its own family
+            // 3. everything else is a plain member of its family
             foreach (var e in all)
-                if (!rows.ContainsKey(e.Path)) rows[e.Path] = new DupRow { E = e, Kind = DupKind.None, Family = FamilyKey(e) };
-            return rows.Values.GroupBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
+                if (!rows.ContainsKey(e.Path)) rows[e.Path] = new DupRow { E = e, Kind = DupKind.None, Family = famOf(e), Placement = placeOf(e), Why = grid(e, "") };
+            var res = rows.Values.GroupBy(r => r.Family, StringComparer.OrdinalIgnoreCase)
                 .Where(g => g.Any(r => r.IsDuplicate))
                 .Select(g => new DupFamily { Name = g.Key, Rows = g.OrderByDescending(r => r.E.Canonical).ThenByDescending(r => r.E.SbcTicks).ThenBy(r => r.E.Name, StringComparer.OrdinalIgnoreCase).ToList() })
                 .OrderBy(f => f.Name, StringComparer.OrdinalIgnoreCase).ToList();
+            foreach (var f in res) MarkKeptAndOlder(f, all);
+            return res;
+        }
+
+        /// <summary>
+        /// v11. Within a family: the baseline's note says what it is the baseline of ("newest" only when it really is the family's newest: a
+        /// baseline is picked inside its duplicate group, so a newer plain version can exist), the newest version and a canonical one are kept,
+        /// and every other plain version is an "older version" that can be selected (never when it is protected: canonical, the source of another).
+        /// </summary>
+        static void MarkKeptAndOlder(DupFamily f, IList<BpEntry> all)
+        {
+            var newest = f.Newest;
+            foreach (var r in f.Rows)
+            {
+                if (r.Kind == DupKind.Baseline)
+                {
+                    if (r.E.Canonical) r.Why = "canonical (kept)";
+                    else if (ReferenceEquals(r.E, newest)) r.Why = "newest (kept)";
+                    else r.Why = "newest of its " + (r.Group != null && r.Group.Exact ? "exact copies" : "near matches") + " (kept)  ·  the family has a newer version: " + (newest == null ? "?" : newest.Name);
+                    if (r.Placement != null && r.Placement.ByGrid) r.Why += "  ·  grouped by grid identity, own family: " + r.Placement.Own;
+                    continue;
+                }
+                if (r.Kind != DupKind.None) continue;
+                var protect = Families.ProtectReason(r.E, all);
+                var grid = r.Placement != null && r.Placement.ByGrid ? "  ·  grouped by grid identity, own family: " + r.Placement.Own : "";
+                if (ReferenceEquals(r.E, newest)) r.Why = "newest version of the family (kept)" + grid;
+                else if (protect != null) r.Why = "kept: " + protect + grid;
+                else
+                {
+                    r.Kind = DupKind.Older;
+                    r.Why = "older than \"" + (newest == null ? "?" : newest.Name) + "\", the family's newest version (kept)" + grid;
+                }
+            }
         }
 
         /// <summary>The duplicates of one family (never a baseline).</summary>
         public static List<string> Candidates(DupFamily f) { return f == null ? new List<string>() : f.Duplicates.Select(r => r.E.Path).ToList(); }
 
         public static List<string> AllCandidates(IEnumerable<DupFamily> fams) { return fams.SelectMany(Candidates).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+
+        /// <summary>v11: the plain older versions of one family (never the baseline, the newest version or a canonical one).</summary>
+        public static List<string> OlderCandidates(DupFamily f) { return f == null ? new List<string>() : f.Older.Select(r => r.E.Path).ToList(); }
+
+        public static List<string> AllOlder(IEnumerable<DupFamily> fams) { return fams.SelectMany(OlderCandidates).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+
+        /// <summary>Everything that has a check box: the duplicates and the older versions.</summary>
+        public static List<string> AllSelectable(IEnumerable<DupFamily> fams) { return fams.SelectMany(f => f.Rows.Where(r => r.CanSelect)).Select(r => r.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
+
+        public static int SelectOlderInFamily(DupFamily f, ISet<string> selected) { var c = OlderCandidates(f); foreach (var p in c) selected.Add(p); return c.Count; }
+
+        public static int SelectOlder(IEnumerable<DupFamily> fams, ISet<string> selected) { var c = AllOlder(fams); foreach (var p in c) selected.Add(p); return c.Count; }
 
         public static List<string> ExactCandidates(IEnumerable<DupFamily> fams) { return fams.SelectMany(f => f.Rows.Where(r => r.Kind == DupKind.Exact)).Select(r => r.E.Path).Distinct(StringComparer.OrdinalIgnoreCase).ToList(); }
 
