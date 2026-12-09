@@ -26,7 +26,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                                    updates every listed script each blueprint carries in one pass, one snapshot per blueprint.
   bpo static-test <blueprint> [--setup Full] [--code FS]
                                    read-only file check (exit 0 ok, 2 something failed)
-  bpo dupes                     exact duplicates (grid hash) and near duplicates (similar names, blocks within 10 %)
+  bpo dupes [--compare-old]     exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
+                                block EntityIds); --compare-old lists how the old rule (similar names, blocks within 10 %) differs. Read-only.
   bpo snapshot <blueprint>      take a snapshot now
   bpo history [--family F]      snapshots in the store, newest first
   bpo restore <snapshot-id> [--to <folder>]
@@ -234,14 +235,54 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
         static int DupesCmd(Pusher p, Args a)
         {
             var idx = LibIndex(p, a);
+            if (a.Has("--compare-old")) return CompareDupes(idx);
             var groups = Duplicates.Find(idx.Entries);
             foreach (var g in groups)
             {
-                Console.WriteLine((g.Exact ? "EXACT " : "NEAR  ") + g.Title + (g.Exact ? "  (grid hash " + g.Key.Substring(0, 12) + ")" : "  (name key \"" + g.Key + "\")"));
+                Console.WriteLine((g.Exact ? "EXACT " : "NEAR  ") + g.Title + (g.Exact ? "  (grid hash " + g.Key.Substring(0, 12) + ")" : ""));
                 foreach (var m in g.Members)
                     Console.WriteLine("   " + (m.Baseline ? "keep  " : "      ") + Trunc(m.E.RelPath, 50).PadRight(52) + m.E.Blocks.ToString().PadLeft(8) + " blocks" + (g.Exact || m.Baseline ? "" : "  " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%") + "  " + m.Why);
             }
-            Console.WriteLine(Plural.N(groups.Count(g => g.Exact), "exact group") + ", " + Plural.N(groups.Count(g => !g.Exact), "near group"));
+            Console.WriteLine(Plural.N(groups.Count(g => g.Exact), "exact group") + ", " + Plural.N(groups.Count(g => !g.Exact), "near group") + "  (rule: " + Duplicates.Matcher.Name + ")");
+            return 0;
+        }
+
+        /// <summary>Read-only: the pairs and groups of the old near-duplicate rule next to the current one, with examples each way.</summary>
+        static int CompareDupes(BlueprintIndex idx)
+        {
+            var entries = idx.Entries.Where(e => e != null && e.Error == null).ToList();
+            var oldPairs = LegacyNameRule.Pairs(entries);
+            var newPairs = Duplicates.NearPairs(entries);
+            Func<BpEntry, BpEntry, string> key = (x, y) => string.CompareOrdinal(x.Path, y.Path) < 0 ? x.Path + "|" + y.Path : y.Path + "|" + x.Path;
+            var oldKeys = new HashSet<string>(oldPairs.Select(t => key(t.Item1, t.Item2)), StringComparer.OrdinalIgnoreCase);
+            var newKeys = new HashSet<string>(newPairs.Select(t => key(t.Item1, t.Item2)), StringComparer.OrdinalIgnoreCase);
+            var oldG = LegacyNameRule.Groups(entries);
+            var all = Duplicates.Find(entries);
+            var newG = all.Where(g => !g.Exact).ToList();
+            Console.WriteLine("Blueprints: " + entries.Count + "   exact groups: " + all.Count(g => g.Exact) + " (" + all.Where(g => g.Exact).Sum(g => g.Members.Count) + " blueprints)");
+            Console.WriteLine("Blueprints with block ids: " + entries.Count(e => e.IdCount > 0) + ", with grid ids: " + entries.Count(e => e.GridIdSet.Count > 0));
+            Console.WriteLine("OLD rule (similar name + blocks within 10 %): " + oldPairs.Count + " pairs, " + oldG.Count + " groups, " + oldG.Sum(g => g.Members.Count) + " blueprints");
+            Console.WriteLine("NEW rule (" + Duplicates.Matcher.Name + "): " + newPairs.Count + " pairs, " + newG.Count + " groups, " + newG.Sum(g => g.Members.Count) + " blueprints");
+            Console.WriteLine("Pairs in both: " + newPairs.Count(t => oldKeys.Contains(key(t.Item1, t.Item2))) + "   new only: " + newPairs.Count(t => !oldKeys.Contains(key(t.Item1, t.Item2))) + "   old only: " + oldPairs.Count(t => !newKeys.Contains(key(t.Item1, t.Item2))));
+            Func<BpEntry, string> d = e => "\"" + e.Name + "\" [" + LibraryScan.FolderOf(e.RelPath) + ", " + e.Blocks + " blocks]";
+            Console.WriteLine();
+            Console.WriteLine("Found by the new rule, missed by the old (strongest first):");
+            foreach (var t in newPairs.Where(t => !oldKeys.Contains(key(t.Item1, t.Item2))).Take(12))
+                Console.WriteLine("  " + d(t.Item1) + "  <->  " + d(t.Item2) + "   " + t.Item3.Why);
+            Console.WriteLine();
+            Console.WriteLine("Found by the old rule, not by the new:");
+            foreach (var t in oldPairs.Where(t => !newKeys.Contains(key(t.Item1, t.Item2))).Take(12))
+                Console.WriteLine("  " + d(t.Item1) + "  <->  " + d(t.Item2));
+            Console.WriteLine();
+            Console.WriteLine("Near groups (new rule), largest first:");
+            foreach (var g in newG.OrderByDescending(g => g.Members.Count).Take(12))
+                Console.WriteLine("  " + g.Members.Count + " x " + g.Title + ": " + string.Join(" | ", g.Members.Take(6).Select(m => m.E.Name)));
+            // how much of the new rule's match is by block id vs grid id, and the score spread
+            var strong = newPairs.Count(t => t.Item3.Score >= 0.9); var mid = newPairs.Count(t => t.Item3.Score >= 0.5 && t.Item3.Score < 0.9); var weak = newPairs.Count(t => t.Item3.Score < 0.5);
+            Console.WriteLine();
+            Console.WriteLine("New-rule pair strength: >= 90 %: " + strong + ", 50-90 %: " + mid + ", 30-50 %: " + weak + "; by shared grid id: " + newPairs.Count(t => t.Item3.SharedGridIds > 0));
+            Func<Tuple<BpEntry, BpEntry, NearMatch>, double> ratio = t => Math.Min(t.Item1.Blocks, t.Item2.Blocks) / (double)Math.Max(1, Math.Max(t.Item1.Blocks, t.Item2.Blocks));
+            Console.WriteLine("New-rule pairs where the smaller blueprint has under 50 % of the larger one's blocks (a part of a bigger build rather than another version): " + newPairs.Count(t => ratio(t) < 0.5) + " of " + newPairs.Count);
             return 0;
         }
 

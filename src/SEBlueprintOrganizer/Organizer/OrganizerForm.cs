@@ -393,7 +393,7 @@ namespace SEBlueprintOrganizer
                 foreach (var m in g.Members)
                 {
                     if (m.Baseline) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = DupTicks.BaselineStatus(g); continue; }
-                    _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%";
+                    _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate";
                 }
             _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
             _statusRight.Text = Entries.Count + " blueprints · " + Entries.Sum(e => e.Blocks).ToString("N0") + " blocks · " + (H == null ? "" : ".history " + H.FormatText);

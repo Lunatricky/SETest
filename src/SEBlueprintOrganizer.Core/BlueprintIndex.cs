@@ -67,6 +67,25 @@ namespace SEBlueprintOrganizer.Core
         /// <summary>ScriptMatch.Version the PB fingerprints were made with (0 = none; re-read when the entry has programs).</summary>
         [DataMember(Order = 16, EmitDefaultValue = false)] public int SigV;
 
+        /// <summary>v9: number of distinct block EntityIds (CubeBlocks of the real grids; projections not counted).</summary>
+        [DataMember(Order = 17, EmitDefaultValue = false)] public int IdCount;
+        /// <summary>v9: bottom-k sketch of the block EntityIds (BlockIdSketch, base64 of sorted 32-bit hashes).</summary>
+        [DataMember(Order = 18, EmitDefaultValue = false)] public string IdSketch;
+        /// <summary>v9: EntityIds of the real grids, comma separated (sorted).</summary>
+        [DataMember(Order = 19, EmitDefaultValue = false)] public string GridIds;
+        /// <summary>v9: blocks stored inside projector projections (any depth) and inside nested projections (a projector inside a projection).</summary>
+        [DataMember(Order = 20, EmitDefaultValue = false)] public int ProjBlocks;
+        [DataMember(Order = 21, EmitDefaultValue = false)] public int NestedProjBlocks;
+        /// <summary>v9: projections held by a projector that is itself inside a projection (what "Clear nested projections" removes).</summary>
+        [DataMember(Order = 22, EmitDefaultValue = false)] public int NestedProj;
+
+        uint[] _idValues; HashSet<string> _gridIdSet;
+        public uint[] IdValues { get { return _idValues ?? (_idValues = BlockIdSketch.Decode(IdSketch)); } }
+        public HashSet<string> GridIdSet { get { return _gridIdSet ?? (_gridIdSet = new HashSet<string>((GridIds ?? "").Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))); } }
+
+        /// <summary>Rough size of the nested projections: the bp.sbc size times the share of nested projected blocks (an estimate, not measured).</summary>
+        public long NestedProjBytesEstimate { get { var all = (long)Blocks + ProjBlocks; return all <= 0 || NestedProjBlocks <= 0 ? 0 : (long)(SbcSize * (double)NestedProjBlocks / all); } }
+
         /// <summary>The cached PB fingerprints are current (or there is no program to fingerprint).</summary>
         public bool SigsCurrent { get { return SigV == ScriptMatch.Version || Pbs == null || !Pbs.Any(p => p.HasProgram); } }
 
@@ -151,7 +170,7 @@ namespace SEBlueprintOrganizer.Core
     /// </summary>
     public class BlueprintIndex
     {
-        const int FormatVersion = 3; // 2: PBs inside projector projections are included; 3: nested folders, grid hash, HasProgram
+        const int FormatVersion = 4; // 2: PBs inside projector projections are included; 3: nested folders, grid hash, HasProgram; 4: block/grid EntityId sketch, projection counts
         readonly object _gate = new object();
         public string CachePath { get; private set; }
         public string Root { get; private set; }
@@ -446,6 +465,11 @@ namespace SEBlueprintOrganizer.Core
                         var v = new IndexVisitor { E = e };
                         BlueprintWalk.Walk(r, v);
                         e.GridHash = GridHash.Combine(v.GridHashes);
+                        int idCount;
+                        var sketch = BlockIdSketch.Build(v.Ids, out idCount);
+                        e.IdCount = idCount; e.IdSketch = BlockIdSketch.Encode(sketch);
+                        e.GridIds = v.GridIds.Count == 0 ? null : string.Join(",", v.GridIds.Distinct().OrderBy(x => x, StringComparer.Ordinal));
+                        e.ProjBlocks = v.ProjBlocks; e.NestedProjBlocks = v.NestedProjBlocks; e.NestedProj = v.NestedProjections;
                         foreach (var kv in v.Where) kv.Key.Projection = kv.Value.Label;
                         small = v.Small; large = v.Large;
                     }
@@ -465,11 +489,32 @@ namespace SEBlueprintOrganizer.Core
             // grid hash: one signature list per open grid (projections nest inside their projector's grid)
             readonly Stack<GridHashSig> _open = new Stack<GridHashSig>();
             public readonly List<string> GridHashes = new List<string>();
+            // v9: EntityIds (real grids only) and projection statistics
+            public readonly List<uint> Ids = new List<uint>();
+            public readonly List<string> GridIds = new List<string>();
+            public int ProjBlocks, NestedProjBlocks;
+            readonly HashSet<Tuple<GridCtx, string>> _nestedProjections = new HashSet<Tuple<GridCtx, string>>();
+            public int NestedProjections { get { return _nestedProjections.Count; } }
 
-            public override void GridStart(GridCtx g) { if (!g.Projected) E.Grids++; _open.Push(new GridHashSig { Projected = g.Projected }); }
+            static int Depth(GridCtx g) { int d = 0; for (var x = g; x != null; x = x.Parent) if (x.Projected) d++; return d; }
+            void CountProjected(GridCtx g) { if (!g.Projected) return; ProjBlocks++; if (Depth(g) >= 2) NestedProjBlocks++; }
+
+            public override void GridStart(GridCtx g)
+            {
+                if (!g.Projected) E.Grids++;
+                // a grid held by a projector that is inside a projection: that projector's projection is a nested one (counted once per projector)
+                else if (Depth(g) == 2) _nestedProjections.Add(Tuple.Create(g.Parent, g.Projector));
+                _open.Push(new GridHashSig { Projected = g.Projected });
+            }
             public override void GridEnd(GridCtx g) { if (_open.Count > 0) GridHashes.Add(_open.Pop().Hash()); }
             public override bool GridField(GridCtx g, XmlReader r)
             {
+                if (r.LocalName == "EntityId")
+                {
+                    var id = r.ReadElementContentAsString().Trim();
+                    if (!g.Projected && id.Length > 0 && id != "0") GridIds.Add(id);
+                    return true;
+                }
                 if (r.LocalName != "GridSizeEnum") return false;
                 var val = r.ReadElementContentAsString();
                 if (_open.Count > 0) _open.Peek().Size = val;
@@ -478,16 +523,17 @@ namespace SEBlueprintOrganizer.Core
             }
             public override void ProjectorBlock(GridCtx g, string t, string st, string n, int x, int y, int z)
             {
-                if (!g.Projected) E.Blocks++;
+                if (!g.Projected) E.Blocks++; else CountProjected(g);
                 if (_open.Count > 0) _open.Peek().Blocks.Add(GridHash.Signature(t, st, x + "," + y + "," + z, null, null, null));
             }
             public override void Block(GridCtx g, XmlReader r, string type)
             {
-                if (!g.Projected) E.Blocks++;
+                if (!g.Projected) E.Blocks++; else CountProjected(g);
                 bool isPb = type == "MyObjectBuilder_MyProgrammableBlock" || type.EndsWith(":MyObjectBuilder_MyProgrammableBlock");
                 var f = r.IsEmptyElement ? new BlockFields() : ReadBlock(r, isPb);
                 if (r.IsEmptyElement) r.Read();
                 if (_open.Count > 0) _open.Peek().Blocks.Add(GridHash.Signature(type, f.Subtype, f.Min, f.Orientation, f.Color, f.Skin));
+                if (!g.Projected && !string.IsNullOrEmpty(f.EntityId) && f.EntityId != "0") Ids.Add(BlockIdSketch.HashId(f.EntityId));
                 if (isPb)
                 {
                     var pb = MakePb(f);
@@ -512,7 +558,7 @@ namespace SEBlueprintOrganizer.Core
             public int Number;
         }
 
-        /// <summary>Reads the fields the index and the grid hash need from one block element. Names, owners and entity ids are not read.</summary>
+        /// <summary>Reads the fields the index and the grid hash need from one block element. Names and owners are not read; the EntityId is (v9 near-duplicate sketch, PB links).</summary>
         internal static BlockFields ReadBlock(XmlReader r, bool isPb)
         {
             var f = new BlockFields();
@@ -532,13 +578,13 @@ namespace SEBlueprintOrganizer.Core
                             case "BlockOrientation": f.Orientation = sub.GetAttribute("Forward") + "/" + sub.GetAttribute("Up"); sub.Skip(); continue;
                             case "ColorMaskHSV": f.Color = sub.GetAttribute("x") + "," + sub.GetAttribute("y") + "," + sub.GetAttribute("z"); sub.Skip(); continue;
                             case "SkinSubtypeId": f.Skin = sub.ReadElementContentAsString(); continue;
+                            case "EntityId": f.EntityId = sub.ReadElementContentAsString().Trim(); continue;
                         }
                         if (isPb)
                         {
                             if (sub.LocalName == "CustomName") { f.Name = sub.ReadElementContentAsString(); continue; }
                             if (sub.LocalName == "Program") { f.Program = sub.ReadElementContentAsString(); continue; }
                             if (sub.LocalName == "NumberInGrid") { int.TryParse(sub.ReadElementContentAsString(), out f.Number); continue; }
-                            if (sub.LocalName == "EntityId") { f.EntityId = sub.ReadElementContentAsString().Trim(); continue; }
                         }
                         sub.Skip(); continue;
                     }

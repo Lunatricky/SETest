@@ -37,6 +37,9 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("TenPercent", TenPercentTests),
                 new KeyValuePair<string, Action>("GridHash", GridHashTests),
                 new KeyValuePair<string, Action>("Duplicates", DuplicateTests),
+                new KeyValuePair<string, Action>("NearDuplicates", NearDuplicateTests),
+                new KeyValuePair<string, Action>("BlockIdSketch", BlockIdSketchTests),
+                new KeyValuePair<string, Action>("IndexProjectionStats", IndexProjectionStatsTests),
                 new KeyValuePair<string, Action>("CdMerge", CdMergeTests),
                 new KeyValuePair<string, Action>("Snapshots (zip)", () => SnapshotTests("zip")),
                 new KeyValuePair<string, Action>("Snapshots (7z)", () => SnapshotTests("7z")),
@@ -100,12 +103,13 @@ namespace SEBlueprintOrganizer.Core.Tests
 
         static void TenPercentTests()
         {
-            Check("100 vs 90 within", Duplicates.WithinTenPercent(100, 90));
-            Check("100 vs 89 outside", !Duplicates.WithinTenPercent(100, 89));
-            Check("2140 vs 2018 within (5.7%)", Duplicates.WithinTenPercent(2140, 2018));
-            Check("4110 vs 3020 outside", !Duplicates.WithinTenPercent(4110, 3020));
-            Check("0 vs 0 within", Duplicates.WithinTenPercent(0, 0));
-            Check("symmetric", Duplicates.WithinTenPercent(90, 100));
+            // the pre-v9 rule, kept for `bpo dupes --compare-old`
+            Check("100 vs 90 within", LegacyNameRule.WithinTenPercent(100, 90));
+            Check("100 vs 89 outside", !LegacyNameRule.WithinTenPercent(100, 89));
+            Check("2140 vs 2018 within (5.7%)", LegacyNameRule.WithinTenPercent(2140, 2018));
+            Check("4110 vs 3020 outside", !LegacyNameRule.WithinTenPercent(4110, 3020));
+            Check("0 vs 0 within", LegacyNameRule.WithinTenPercent(0, 0));
+            Check("symmetric", LegacyNameRule.WithinTenPercent(90, 100));
         }
 
         // ---------- grid hash ----------
@@ -119,9 +123,16 @@ namespace SEBlueprintOrganizer.Core.Tests
                 + (owner != null ? "<Owner>" + owner + "</Owner><BuiltBy>" + owner + "</BuiltBy>" : "") + (name != null ? "<CustomName>" + name + "</CustomName>" : "") + extra + "</MyObjectBuilder_CubeBlock>";
         }
 
+        static int _gridSeq = 1000;
+        /// <summary>A grid with a chosen EntityId (Grid() gives every grid its own).</summary>
+        static string GridWithId(long id, string displayName, string pos, params string[] blocks)
+        {
+            return new System.Text.RegularExpressions.Regex("<EntityId>\\d+</EntityId>").Replace(Grid(displayName, pos, blocks), "<EntityId>" + id + "</EntityId>", 1);
+        }
+
         static string Grid(string displayName, string pos, params string[] blocks)
         {
-            return "<CubeGrid><SubtypeName /><EntityId>99</EntityId><PersistentFlags>CastShadows</PersistentFlags><PositionAndOrientation><Position x=\"" + pos + "\" y=\"0\" z=\"0\" /><Forward x=\"0\" y=\"0\" z=\"-1\" /><Up x=\"0\" y=\"1\" z=\"0\" /></PositionAndOrientation>"
+            return "<CubeGrid><SubtypeName /><EntityId>" + (++_gridSeq) + "</EntityId><PersistentFlags>CastShadows</PersistentFlags><PositionAndOrientation><Position x=\"" + pos + "\" y=\"0\" z=\"0\" /><Forward x=\"0\" y=\"0\" z=\"-1\" /><Up x=\"0\" y=\"1\" z=\"0\" /></PositionAndOrientation>"
                 + "<GridSizeEnum>Large</GridSizeEnum><CubeBlocks>" + string.Concat(blocks) + "</CubeBlocks><DisplayName>" + displayName + "</DisplayName></CubeGrid>";
         }
 
@@ -163,27 +174,14 @@ namespace SEBlueprintOrganizer.Core.Tests
 
         static void DuplicateTests()
         {
+            // v9 rule: grid / block EntityIds, not names or block counts (details in ProgramV9.cs)
             Func<string, int, string, long, BpEntry> E = (name, blocks, hash, ticks) => new BpEntry { Name = name, Path = "C:\\x\\" + name, RelPath = name, Blocks = blocks, GridHash = hash, SbcTicks = ticks };
-            var list = new List<BpEntry>
-            {
-                E("Nau", 14820, "h1", 30), E("Nau_1", 14820, "h1", 20), E("Nau 2026-11-copy", 13610, "h2", 10),
-                E("Missile-Salvo", 2140, "m1", 30), E("Missile-Salvo V2", 2086, "m2", 20), E("Missile-Salvo_1_1", 2018, "m3", 10),
-                E("Railgun Platform", 3020, "r", 5), E("Hive Tender", 3100, "t", 5), E("Wasp", 1000, "w1", 5), E("Wasp_2", 500, "w2", 4),
-            };
+            var list = new List<BpEntry> { E("Nau", 14820, "h1", 30), E("Nau_1", 14820, "h1", 20), E("Nau 2026-11-copy", 13610, "h2", 10), E("Missile-Salvo", 2140, "m1", 30), E("Missile-Salvo V2", 2086, "m2", 20) };
             list[0].Canonical = true;
             var groups = Duplicates.Find(list);
-            var exact = groups.Where(g => g.Exact).ToList();
-            var near = groups.Where(g => !g.Exact).ToList();
-            Eq("one exact group", 1, exact.Count);
-            Check("exact group is Nau + Nau_1, baseline canonical Nau", exact.Count == 1 && exact[0].Members.Count == 2 && exact[0].Baseline.E.Name == "Nau");
-            var nau = near.FirstOrDefault(g => g.Key == "nau");
-            Check("Nau near group has the -copy (8% fewer) and not the exact twin", nau != null && nau.Members.Count == 2 && nau.Members.Any(m => m.E.Name == "Nau 2026-11-copy"));
-            var ms = near.FirstOrDefault(g => g.Key == "missile salvo");
-            Check("Missile-Salvo near group has V2 and _1_1", ms != null && ms.Members.Count == 3);
-            Check("Railgun/Hive not compared (names differ)", !groups.Any(g => g.Members.Any(m => m.E.Name == "Railgun Platform")));
-            Check("Wasp_2 at 50% is not near", !near.Any(g => g.Key == "wasp"));
-            var d = ms.Members.First(m => m.E.Name == "Missile-Salvo_1_1").DeltaPct;
-            Check("delta -5.7%", Math.Abs(d - (-5.7)) < 0.05, d.ToString());
+            Eq("one exact group", 1, groups.Count(g => g.Exact));
+            Check("exact group is Nau + Nau_1, baseline canonical Nau", groups.Count(g => g.Exact) == 1 && groups[0].Members.Count == 2 && groups[0].Baseline.E.Name == "Nau");
+            Eq("similar names without shared ids are not near duplicates", 0, groups.Count(g => !g.Exact));
         }
 
         // ---------- Custom Data merge ----------
