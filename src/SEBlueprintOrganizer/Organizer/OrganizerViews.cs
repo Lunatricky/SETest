@@ -349,7 +349,7 @@ namespace SEBlueprintOrganizer
             var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 84, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             _dupTitle = new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Duplicates" };
             head.Controls.Add(_dupTitle);
-            head.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = "Exact: same blocks, positions, orientation and paint (any name). Near: the blueprints share a grid EntityId, or at least 30 % of the smaller one's block EntityIds (a copy or an edited save of the same build), whatever they are called. Baseline: canonical, else newest." });
+            head.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = "Exact: same blocks, positions, orientation and paint (any name). Near: the blueprints share a grid EntityId, or at least 30 % of the smaller one's block EntityIds (a copy or an edited save of the same build), whatever they are called, and only when the smaller blueprint has at least half the larger one's blocks. Baseline: canonical, else newest." });
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 6, 0, 0) };
             _dupDelete = Theme.Button("Snapshot and delete selected (0)");
             _dupDelete.ForeColor = Theme.Bad;

@@ -129,8 +129,13 @@ namespace SEBlueprintOrganizer.Core
         public const int MinSharedBlockIds = 3;
         /// <summary>Any shared grid EntityId makes two blueprints near-duplicates.</summary>
         public const int MinSharedGridIds = 1;
+        /// <summary>
+        /// Half-size cut: a pair only counts when the smaller blueprint has at least this share of the larger one's blocks. A small blueprint
+        /// whose ids are inside a much bigger build is a part of it, not another version of it.
+        /// </summary>
+        public const double MinBlockCountRatio = 0.50;
 
-        public string Name { get { return "shared EntityIds (grid ids, or " + (int)Math.Round(MinSharedBlockFraction * 100) + " % of the smaller blueprint's block ids)"; } }
+        public string Name { get { return "shared EntityIds (grid ids, or " + (int)Math.Round(MinSharedBlockFraction * 100) + " % of the smaller blueprint's block ids) and the smaller has >= " + (int)Math.Round(MinBlockCountRatio * 100) + " % of the larger one's blocks"; } }
 
         public NearMatch Compare(BpEntry a, BpEntry b)
         {
@@ -144,7 +149,7 @@ namespace SEBlueprintOrganizer.Core
             int smaller = Math.Min(a.IdCount, b.IdCount);
             bool blocks = c >= MinSharedBlockFraction && shared >= Math.Min(MinSharedBlockIds, smaller) && (exact || samples >= 2);
             r.Score = sg >= MinSharedGridIds ? Math.Max(c, 1.0) : c;
-            r.IsNear = sg >= MinSharedGridIds || blocks;
+            r.IsNear = (sg >= MinSharedGridIds || blocks) && SizeClose(a, b);
             if (r.IsNear)
             {
                 var parts = new List<string>();
@@ -153,6 +158,14 @@ namespace SEBlueprintOrganizer.Core
                 r.Why = string.Join("; ", parts);
             }
             return r;
+        }
+
+        /// <summary>True when the smaller blueprint has at least <see cref="MinBlockCountRatio"/> of the larger one's blocks (Blocks; the id count when Blocks is not set).</summary>
+        public static bool SizeClose(BpEntry a, BpEntry b)
+        {
+            int x = a.Blocks > 0 ? a.Blocks : a.IdCount, y = b.Blocks > 0 ? b.Blocks : b.IdCount;
+            if (x <= 0 || y <= 0) return false;
+            return Math.Min(x, y) / (double)Math.Max(x, y) >= MinBlockCountRatio;
         }
 
         public IEnumerable<ulong> BlockingKeys(BpEntry e)

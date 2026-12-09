@@ -54,16 +54,17 @@ namespace SEBlueprintOrganizer.Core.Tests
             var Edited = NearE("Zeta", Range(1, 60).Concat(Range(1000, 40)), null, "h2", 10);            // 60 % of A's ids, another name entirely
             var SameNameOnly = NearE("Nau V2", Range(5000, 100), null, "h3", 40);                       // similar name, no shared id
             var Little = NearE("Little part", Range(61, 20).Concat(Range(9000, 100)), null, "h4", 5);    // 20 of its 120 ids = 17 %
-            var Sub = NearE("Sub assembly", Range(1, 40), null, "h5", 6);                               // every id is in Nau (100 % of the smaller one)
+            var Sub = NearE("Sub assembly", Range(1, 40), null, "h5", 6);                               // every id is in Nau (100 % of the smaller one), but 40 of 100 blocks: under the half-size cut
+            var SubOk = NearE("Half size edit", Range(1, 55), null, "h9", 4);                            // every id is in Nau, 55 of 100 blocks: over the cut
             var G1 = NearE("Grid one", Range(20000, 30), new[] { "777", "778" }, "h6", 7);
             var G2 = NearE("Grid two", Range(30000, 50), new[] { "779", "777" }, "h7", 8);               // shares grid EntityId 777 only
             var Lone = NearE("Lone", Range(40000, 50), new[] { "1" }, "h8", 9);
-            var all = new List<BpEntry> { A, Twin, Edited, SameNameOnly, Little, Sub, G1, G2, Lone };
+            var all = new List<BpEntry> { A, Twin, Edited, SameNameOnly, Little, Sub, SubOk, G1, G2, Lone };
             var groups = Duplicates.Find(all);
             var near = groups.Where(g => !g.Exact).ToList();
             Eq("one exact group (Nau + copy)", 1, groups.Count(g => g.Exact));
             var nau = near.FirstOrDefault(g => g.Members.Any(m => m.E == A));
-            Check("Nau near group: Nau, Zeta, Sub assembly", nau != null && nau.Members.Count == 3 && nau.Members.Any(m => m.E == Edited) && nau.Members.Any(m => m.E == Sub), nau == null ? "none" : string.Join(",", nau.Members.Select(m => m.E.Name)));
+            Check("Nau near group: Nau, Zeta, Half size edit (not Sub assembly: under half the blocks)", nau != null && nau.Members.Count == 3 && nau.Members.Any(m => m.E == Edited) && nau.Members.Any(m => m.E == SubOk) && !nau.Members.Any(m => m.E == Sub), nau == null ? "none" : string.Join(",", nau.Members.Select(m => m.E.Name)));
             Check("baseline is the canonical one", nau.Baseline.E == A);
             Check("the exact twin is not repeated in the near group", !nau.Members.Any(m => m.E == Twin));
             Check("similar name, different ids: not near", !near.Any(g => g.Members.Any(m => m.E == SameNameOnly)));
@@ -74,9 +75,19 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("why mentions the share of block ids", nau.Members.Any(m => m.Why != null && m.Why.Contains("block ids")));
             Check("lone blueprint is in no group", !groups.Any(g => g.Members.Any(m => m.E == Lone)));
             Eq("two near groups", 2, near.Count);
-            // block count plays no part: same ids with very different declared block counts
+            // half-size cut: same ids but very different block counts (a part of a bigger build) is not near
             var X = NearE("X", Range(1, 100), null, "x1", 1, 100); var Y = NearE("Y", Range(1, 60).Concat(Range(500, 400)), null, "y1", 2, 460);
-            Check("block counts 100 vs 460 still near (60 % of the smaller)", Duplicates.Find(new[] { X, Y }).Count(g => !g.Exact) == 1);
+            Check("block counts 100 vs 460: not near (under half the blocks, though 60 % of the ids are shared)", Duplicates.Find(new[] { X, Y }).Count(g => !g.Exact) == 0);
+            var X2 = NearE("X2", Range(1, 100), null, "x2", 1, 100); var Y2 = NearE("Y2", Range(1, 60).Concat(Range(500, 140)), null, "y2", 2, 200);
+            Check("block counts 100 vs 200: near (exactly half)", Duplicates.Find(new[] { X2, Y2 }).Count(g => !g.Exact) == 1);
+            var X3 = NearE("X3", Range(1, 100), null, "x3", 1, 100); var Y3 = NearE("Y3", Range(1, 60).Concat(Range(500, 141)), null, "y3", 2, 201);
+            Check("block counts 100 vs 201: not near (just under half)", Duplicates.Find(new[] { X3, Y3 }).Count(g => !g.Exact) == 0);
+            // the cut also applies to a shared grid EntityId
+            var GA = NearE("Smaller with the grid", Range(1, 40), new[] { "555" }, "ga", 1); var GB = NearE("Big ship with the grid", Range(1, 400), new[] { "555" }, "gb", 2);
+            Check("shared grid EntityId, but 40 vs 400 blocks: not near", Duplicates.Find(new[] { GA, GB }).Count(g => !g.Exact) == 0);
+            var GC = NearE("Half of the big ship", Range(1, 200), new[] { "555" }, "gc", 2);
+            Check("shared grid EntityId, 200 vs 400 blocks: near", Duplicates.Find(new[] { GC, GB }).Count(g => !g.Exact) == 1);
+            Check("size cut constant 0.50", Math.Abs(EntityIdMatcher.MinBlockCountRatio - 0.50) < 1e-9);
             // big blueprints (sketched, not exact)
             var B1 = NearE("Big 1", Range(1, 5000), null, "b1", 1); var B2 = NearE("Big 2", Range(2001, 5000), null, "b2", 2); var B3 = NearE("Big 3", Range(100000, 5000), null, "b3", 3);
             var B4 = NearE("Big 4", Range(-4499, 5000), null, "b4", 4);   // ids 1..500 shared with Big 1 (10 %), none with Big 2
@@ -84,9 +95,9 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("big: 60 % shared is near, unrelated and 10 % are not", bg.Count == 1 && bg[0].Members.Count == 2 && bg[0].Members.Any(m => m.E == B1) && bg[0].Members.Any(m => m.E == B2), string.Join(";", bg.Select(g => string.Join(",", g.Members.Select(m => m.E.Name)))));
             // a small blueprint inside a big one is found through the sketch
             var Small = NearE("Small", Range(1, 150), null, "s1", 5);
-            Check("150 ids all inside a 5000-id blueprint: near", Duplicates.Find(new[] { B1, Small }).Count(g => !g.Exact) == 1);
+            Check("150 ids all inside a 5000-id blueprint: not near (half-size cut)", Duplicates.Find(new[] { B1, Small }).Count(g => !g.Exact) == 0);
             // pairs and the legacy comparison
-            Eq("pairs: Nau-Zeta, Nau-Sub, Zeta-Sub (Zeta and Sub share ids 1..40 in the first 60), Grid one-two", 4, Duplicates.NearPairs(all.Where(e => e != Twin)).Count);
+            Eq("pairs: Nau-Zeta, Nau-SubOk, Zeta-SubOk, Sub assembly-SubOk (55 % of each other), Grid one-two (Sub assembly is cut from Nau by size)", 5, Duplicates.NearPairs(all.Where(e => e != Twin)).Count);
             var legacy = LegacyNameRule.Pairs(new[] { A, Twin, SameNameOnly, Little });
             Check("legacy rule paired the similar names only when blocks are within 10 %", legacy.Count == 0 || legacy.All(p => NameKey.Similar(p.Item1.Name, p.Item2.Name)));
             // pluggable matcher

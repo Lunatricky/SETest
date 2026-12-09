@@ -27,7 +27,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
   bpo static-test <blueprint> [--setup Full] [--code FS]
                                    read-only file check (exit 0 ok, 2 something failed)
   bpo dupes [--compare-old]     exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
-                                block EntityIds); --compare-old lists how the old rule (similar names, blocks within 10 %) differs. Read-only.
+                                block EntityIds) and the smaller has >= 50 % of the larger one's blocks; --compare-old lists how the old rule (similar names, blocks within 10 %) differs. Read-only.
   bpo snapshot <blueprint>      take a snapshot now
   bpo history [--family F]      snapshots in the store, newest first
   bpo restore <snapshot-id> [--to <folder>]

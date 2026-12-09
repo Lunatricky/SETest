@@ -571,10 +571,12 @@ WriteBp9 "$local\Near\Frigate" 7001 (5001..5010)
 WriteBp9 "$local\Near\Totally different name" 7002 ((5001..5006) + (6001..6004))   # 60 % of the block ids, other grid id, other name
 WriteBp9 "$local\Near\Frigate V2" 7003 (8001..8010)                              # similar name, nothing shared
 WriteBp9 "$local\Near\Other" 7004 (9001..9010)
+WriteBp9 "$local\Near\Frigate part" 7005 (5001..5004)                                     # all its ids are in Frigate, but 4 of 10 blocks: under the half-size cut
 $r = Run @('dupes')
 Check "v9 dupes: shared block ids make a near group whatever the names" ($r.Code -eq 0 -and $r.Out -match '(?s)NEAR\s+(Frigate|Totally different name).*Near/Frigate.*Near/Totally different name|NEAR\s+(Frigate|Totally different name).*Near/Totally different name.*Near/Frigate') $r.Out
 Check "v9 dupes: similar name without shared ids is not a near duplicate" ($r.Out -notmatch 'Near/Frigate V2') $r.Out
 Check "v9 dupes: the rule is named in the summary" ($r.Out -match 'rule: shared EntityIds') $r.Out
+Check "v9 dupes: half-size cut, a small part inside a bigger blueprint is not near" ($r.Out -notmatch 'Near/Frigate part') $r.Out
 $r = Run @('dupes', '--compare-old')
 Check "v9 dupes --compare-old: old and new rule side by side (read-only)" ($r.Code -eq 0 -and $r.Out -match 'OLD rule' -and $r.Out -match 'NEW rule' -and $r.Out -match 'Found by the new rule, missed by the old' -and $r.Out -match 'Totally different name') $r.Out
 Check "v9: the near-duplicate checks left the library alone" ((Test-Path "$local\Near\Frigate\bp.sbc") -and (Test-Path "$local\Near\Frigate V2\bp.sbc"))
