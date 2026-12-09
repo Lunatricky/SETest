@@ -557,6 +557,51 @@ foreach ($cmd in @(@('lib'), @('index'), @('history'), @('notes', 'Ships/Bushy')
 }
 Check "CLI output never says sidecar or setest" ($bad.Count -eq 0) ($bad -join ', ')
 
+# ---------------- v9: near duplicates by EntityId, Projections tab CLI, all workshop scripts ----------------
+$bk9 = { param($id, $x) "<MyObjectBuilder_CubeBlock xsi:type=`"MyObjectBuilder_CubeBlock`"><SubtypeName>LargeBlockArmorBlock</SubtypeName><EntityId>$id</EntityId><Min x=`"$x`" y=`"0`" z=`"0`" /><BlockOrientation Forward=`"Forward`" Up=`"Up`" /><ColorMaskHSV x=`"0`" y=`"0`" z=`"0`" /></MyObjectBuilder_CubeBlock>" }
+function WriteBp9($dir, $gridId, $ids) {
+  New-Item -ItemType Directory $dir -Force | Out-Null
+  $blocks = ($ids | ForEach-Object { & $bk9 $_ $_ }) -join ''
+  $g = "<CubeGrid><SubtypeName /><EntityId>$gridId</EntityId><GridSizeEnum>Large</GridSizeEnum><CubeBlocks>$blocks</CubeBlocks><DisplayName>g</DisplayName></CubeGrid>"
+  $name = Split-Path $dir -Leaf
+  $x9 = "<?xml version=`"1.0`"?>`n<Definitions xmlns:xsd=`"http://www.w3.org/2001/XMLSchema`" xmlns:xsi=`"http://www.w3.org/2001/XMLSchema-instance`"><ShipBlueprints><ShipBlueprint xsi:type=`"MyObjectBuilder_ShipBlueprintDefinition`"><Id Type=`"MyObjectBuilder_ShipBlueprintDefinition`" Subtype=`"$name`" /><DisplayName>Morto</DisplayName><CubeGrids>$g</CubeGrids></ShipBlueprint></ShipBlueprints></Definitions>"
+  [IO.File]::WriteAllText("$dir\bp.sbc", $x9, (New-Object Text.UTF8Encoding $false))
+}
+WriteBp9 "$local\Near\Frigate" 7001 (5001..5010)
+WriteBp9 "$local\Near\Totally different name" 7002 ((5001..5006) + (6001..6004))   # 60 % of the block ids, other grid id, other name
+WriteBp9 "$local\Near\Frigate V2" 7003 (8001..8010)                              # similar name, nothing shared
+WriteBp9 "$local\Near\Other" 7004 (9001..9010)
+$r = Run @('dupes')
+Check "v9 dupes: shared block ids make a near group whatever the names" ($r.Code -eq 0 -and $r.Out -match '(?s)NEAR\s+(Frigate|Totally different name).*Near/Frigate.*Near/Totally different name|NEAR\s+(Frigate|Totally different name).*Near/Totally different name.*Near/Frigate') $r.Out
+Check "v9 dupes: similar name without shared ids is not a near duplicate" ($r.Out -notmatch 'Near/Frigate V2') $r.Out
+Check "v9 dupes: the rule is named in the summary" ($r.Out -match 'rule: shared EntityIds') $r.Out
+$r = Run @('dupes', '--compare-old')
+Check "v9 dupes --compare-old: old and new rule side by side (read-only)" ($r.Code -eq 0 -and $r.Out -match 'OLD rule' -and $r.Out -match 'NEW rule' -and $r.Out -match 'Found by the new rule, missed by the old' -and $r.Out -match 'Totally different name') $r.Out
+Check "v9: the near-duplicate checks left the library alone" ((Test-Path "$local\Near\Frigate\bp.sbc") -and (Test-Path "$local\Near\Frigate V2\bp.sbc"))
+
+# Projections tab CLI (Synthetic/Carrier was cleaned above; Carrier 2 still has its nested projection)
+$r = Run @('projections', '--library')
+Check "v9 projections --library lists the blueprint with nested projections" ($r.Code -eq 0 -and $r.Out -match 'Synthetic/Carrier 2' -and $r.Out -notmatch 'Synthetic/Carrier\s+1 nested' -and $r.Out -match '1 blueprint with nested projections') $r.Out
+$h2 = Hash "$local\Synthetic\Carrier 2\bp.sbc"
+$r = Run @('clean-projections', '--library', '--dry-run')
+Check "v9 clean-projections --library --dry-run writes nothing" ($r.Code -eq 0 -and $r.Out -match 'PREVIEW' -and (Hash "$local\Synthetic\Carrier 2\bp.sbc") -eq $h2) $r.Out
+$r = Run @('clean-projections', '--library')
+Check "v9 clean-projections --library without --yes refuses (no prompt in the sandbox)" ($r.Code -eq 2 -and (Hash "$local\Synthetic\Carrier 2\bp.sbc") -eq $h2) $r.Out
+$snapB = SnapIds
+$r = Run @('clean-projections', '--library', '--yes')
+$snapA = NewSnaps $snapB
+Check "v9 clean-projections --library --yes: cleared, one snapshot per blueprint" ($r.Code -eq 0 -and $r.Out -match 'WRITTEN' -and $snapA.Count -eq 1 -and (SnapTriggers $snapA) -match 'Before Clear projections \(nested\)') ($r.Out + ' ' + (SnapTriggers $snapA))
+$r = Run @('projections', '--library')
+Check "v9 projections --library: none left" ($r.Code -eq 0 -and $r.Out -match '0 blueprints with nested projections') $r.Out
+
+# every blueprint against every workshop script
+$hb = Hash "$wsBp\bp.sbc"
+$r = Run @('find-blueprints', '--all-workshop')
+Check "v9 find-blueprints --all-workshop: grouped by script, read-only" ($r.Code -eq 0 -and $r.Out -match 'Isy Inventory Sorter\s+\(workshop 9001\)' -and $r.Out -match 'workshop script' -and (Hash "$wsBp\bp.sbc") -eq $hb) $r.Out
+Check "v9 find-blueprints --all-workshop: advice about copies shown first" ($r.Out -match 'NOTE: .*duplicate.*Cleaning up first means fewer blueprints to link') $r.Out
+$r = Run @('find-blueprints', '--all-workshop', '--mark', '--dry-run')
+Check "v9 find-blueprints --all-workshop --mark --dry-run records nothing" ($r.Code -eq 0 -and ($r.Out -match 'Would record' -or $r.Out -match 'Nothing to link')) $r.Out
+
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }
 Check "real source blueprints unchanged" $same

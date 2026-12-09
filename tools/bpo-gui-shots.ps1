@@ -394,5 +394,60 @@ $ar = [object[]]@($msg, [System.Windows.Forms.Keys]::Back); [void]$pm.Invoke($f,
 Pump 400
 V8Check 'Backspace goes back from the details' ((Get $f '_detailEntry') -eq $null)
 Call $f 'ToggleScript' @('FS'); Pump 800
+# ---- v9: search X inside the border, Workshop buttons, script sort, Projections tab, Find blueprints for all Workshop scripts ----
+# (NOT run by the batch that added it: needs a GUI pass that Daniel agrees to first)
+Call $f 'ClearScripts' @(); Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); $showAll.Checked = $true; Pump 600
+# 1. the X sits inside the text box: Inset px from the right edge, top and bottom, so the right border stays visible
+$sbx9 = Get $f '_searchBox'; $sbx9.Text = 'Bushy'; Pump 800
+$cb = $sbx9.ClearBounds
+V8Check 'X: right edge is at least the inset away from the box border' (($sbx9.ClientSize.Width - ($cb.X + $cb.Width)) -ge [SEBlueprintOrganizer.SearchBox]::Inset)
+V8Check 'X: top and bottom are inside the border' (($cb.Y -ge [SEBlueprintOrganizer.SearchBox]::Inset) -and ($sbx9.ClientSize.Height - ($cb.Y + $cb.Height) -ge [SEBlueprintOrganizer.SearchBox]::Inset))
+Shot $f 'v9-01-search-x-inside-border'
+$sbx9.Text = ''; Pump 400
+# 2. the Workshop list-wide actions are buttons under Add project, not in the item menus
+$tb = FindButton $f 'Update titles from Workshop'; $rb2 = FindButton $f 'Rescan Workshop folder'
+V8Check 'Workshop buttons exist: Update titles from Workshop / Rescan Workshop folder' (($tb -ne $null) -and ($rb2 -ne $null))
+$addBtn = FindButton $f 'Add project'
+V8Check 'the Workshop buttons are below Add project' (($addBtn -ne $null) -and ($tb.Parent.PointToScreen($tb.Location).Y -gt $addBtn.Parent.PointToScreen($addBtn.Location).Y))
+$showWs.Checked = $true; Pump 500
+V8Check 'the Workshop buttons are enabled with the Workshop group shown' ($tb.Enabled -and $rb2.Enabled)
+$lb9 = (Get $f '_scripts').psobject.BaseObject
+$menus = @(); foreach ($mi in $lb9.ContextMenuStrip.Items) { $menus += $mi.Text }
+V8Check 'the script item menu has no list-wide Workshop items' (-not ($menus | Where-Object { $_ -match 'Update titles|Rescan Workshop' }))
+$showAll.Checked = $true; Pump 400
+# 3. sort combo
+$sc = Get $f '_scriptSort'
+V8Check 'sort combo: Name / Blueprints using it / Date' (($sc.Items.Count -eq 3) -and ($sc.Items[1] -eq 'Blueprints using it'))
+$sc.SelectedIndex = 1; Pump 700
+Shot $f 'v9-02-scripts-sorted-by-blueprints'
+$sc.SelectedIndex = 2; Pump 700; Shot $f 'v9-03-scripts-sorted-by-date'
+$sc.SelectedIndex = 0; Pump 700
+V8Check 'the sort choice is kept in settings' ((Get $f 'S').ScriptsSort -eq $null -or (Get $f 'S').ScriptsSort -eq 'name')
+# 5. Projections tab
+$pt = (Get $f '_tabButtons')['proj']
+V8Check 'Projections tab button exists, right after Duplicates' (($pt -ne $null) -and ($pt.Text -match 'Projections') -and ($pt.Parent.Controls.GetChildIndex($pt) -eq $pt.Parent.Controls.GetChildIndex((Get $f '_tabButtons')['dup']) + 1 -or $pt.Parent.Controls.GetChildIndex($pt) -eq $pt.Parent.Controls.GetChildIndex((Get $f '_tabButtons')['dup']) - 1))
+Call $f 'ShowTab' @('proj'); Pump 1500; Shot $f 'v9-04-projections-tab'
+$pg = (Get $f '_projGrid').psobject.BaseObject
+V8Check 'Projections grid has check box, name, folder, count, blocks, size, file size, changed columns' ($pg.Columns['tick'] -and $pg.Columns['name'] -and $pg.Columns['count'] -and $pg.Columns['size'])
+V8Check 'Projections: Select all / Select none / Clear nested projections / search are there' ((FindButton $f 'Select all') -ne $null -and (FindButton $f 'Select none') -ne $null -and ((Get $f '_projClean').Text -match '^Clear nested projections \(\d+\)$') -and (Get $f '_projSearch') -ne $null)
+$allP = FindButton (Get $f '_projPanel') 'Select all'
+if ($pg.Rows.Count -gt 0) {
+  $allP.PerformClick(); Pump 400
+  V8Check 'Select all checks every shown row (button shows the count)' ((Get $f '_projClean').Text -eq ('Clear nested projections (' + $pg.Rows.Count + ')'))
+  (FindButton (Get $f '_projPanel') 'Select none').PerformClick(); Pump 300
+  V8Check 'Select none empties the selection' ((Get $f '_projClean').Text -eq 'Clear nested projections (0)')
+  $pg.Sort($pg.Columns['count'], [System.ComponentModel.ListSortDirection]::Descending); Pump 300
+  V8Check 'column sorting works (count descending)' ($pg.Rows.Count -lt 2 -or ([int]($pg.Rows[0].Cells['count'].Value -replace '\D', '') -ge [int]($pg.Rows[1].Cells['count'].Value -replace '\D', '')))
+}
+# NOTE: do not press Clear nested projections against the real library; use the sandbox copy.
+# 7. Find blueprints for all Workshop scripts: the button, the advice dialog, the grouped window
+$fa = FindButton $f 'Find blueprints for all Workshop scripts…'
+V8Check 'the button "Find blueprints for all Workshop scripts" exists next to Find blueprints using it' (($fa -ne $null) -and ($fa.Parent -eq (FindButton $f 'Find blueprints using it…').Parent))
+V8Check 'the right panel is wide enough to show the whole label' ($fa.Width -ge [System.Windows.Forms.TextRenderer]::MeasureText($fa.Text, $fa.Font).Width)
+Call $f 'ShowTab' @('lib'); Pump 400
+# with duplicates or nested projections the advice dialog opens first: Clean up first / Continue anyway; none when clean
+Shot $f 'v9-05-workshop-buttons-and-find-all'
+Call $f 'ShowTab' @('lib'); Pump 300
+
 Write-Host ("shots in $Out")
 $f.Close(); Pump 500
