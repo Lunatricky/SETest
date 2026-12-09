@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Drawing;
 using System.Windows.Forms;
 using SEBlueprintOrganizer.Core;
 
@@ -18,6 +19,108 @@ namespace SEBlueprintOrganizer
         {
             public string Name, Title, Buttons, Problem;
             public bool OffersActions, HasCancel, EscIsCancel, CancelIsDefault;
+        }
+
+        /// <summary>
+        /// v12c: head-row layout. On Duplicates, History and Projections (with and without filter labels) every button in the head row shares the
+        /// same Top and Height, and the search box and the filter labels are vertically centred on the buttons (within ±1 px). Prints the values.
+        /// </summary>
+        static int HeadRowCheck(OrganizerForm f)
+        {
+            f.StartPosition = FormStartPosition.Manual;
+            f.Location = new Point(-20000, 100);
+            f.ShowInTaskbar = false;
+            f.Size = new Size(2400, 900);   // wide, so a head row does not wrap to a second line
+            var _ = f.Handle;   // lays out without showing the window
+            var bad = 0; var rows = 0;
+            foreach (var tab in new[] { "dup", "hist", "proj" })
+            {
+                f.ShowTab(tab);
+                f.PerformLayout();
+                var bar = HeadBarOf(f, tab);
+                if (bar == null) { Console.WriteLine("FAIL  head row " + tab + ": button row not found"); bad++; continue; }
+                foreach (var withChips in new[] { false, true })
+                {
+                    SetChips(f, tab, withChips);
+                    bar.PerformLayout();
+                    rows++;
+                    bad += CheckRow(tab + (withChips ? " (with filter labels)" : ""), bar);
+                }
+                SetChips(f, tab, false);
+            }
+            Console.WriteLine(rows + " head rows checked, " + bad + " break the head-row rule");
+            return bad;
+        }
+
+        static FlowLayoutPanel HeadBarOf(OrganizerForm f, string tab)
+        {
+            var name = tab == "dup" ? "_dupSearch" : tab == "hist" ? "_histSearch" : "_projSearch";
+            var sb = Field(f, name) as Control;
+            return sb == null ? null : sb.Parent as FlowLayoutPanel;
+        }
+
+        static object Field(object o, string name)
+        {
+            var fi = o.GetType().GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+            return fi == null ? null : fi.GetValue(o);
+        }
+
+        /// <summary>Turns on one filter of the tab (so its removable label shows) or clears them.</summary>
+        static void SetChips(OrganizerForm f, string tab, bool on)
+        {
+            var filters = Field(f, tab == "dup" ? "_dupFilters" : tab == "hist" ? "_histFilters" : "_projFilters");
+            var fb = Field(f, tab == "dup" ? "_dupFilterBar" : tab == "hist" ? "_histFilterBar" : "_projFilterBar");
+            if (filters == null || fb == null) return;
+            var choiceName = tab == "dup" ? "Type" : tab == "hist" ? "Action" : "Depth";
+            var choice = filters.GetType().GetField(choiceName).GetValue(filters);
+            var sel = (HashSet<string>)choice.GetType().GetField("Selected").GetValue(choice);
+            var opts = (System.Collections.IList)choice.GetType().GetField("Options").GetValue(choice);
+            sel.Clear();
+            if (on && opts.Count > 0) sel.Add((string)opts[opts.Count - 1]);
+            fb.GetType().GetMethod("Refresh", Type.EmptyTypes).Invoke(fb, null);
+        }
+
+        /// <summary>The control's own Visible setting (Control.Visible is also false while the window is not shown).</summary>
+        static bool OwnVisible(Control c)
+        {
+            var m = typeof(Control).GetMethod("GetState", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            return m == null || (bool)m.Invoke(c, new object[] { 2 });
+        }
+
+        static int CheckRow(string name, FlowLayoutPanel bar)
+        {
+            var buttons = new List<Control>(); var shorter = new List<Control>();
+            foreach (Control c in bar.Controls)
+            {
+                if (!OwnVisible(c)) continue;
+                if (c is Button) buttons.Add(c); else shorter.Add(c);
+            }
+            var problems = new List<string>();
+            var vals = new List<string>();
+            if (buttons.Count == 0) problems.Add("no buttons");
+            else
+            {
+                var top = buttons[0].Top; var h = buttons[0].Height;
+                foreach (var b in buttons)
+                {
+                    vals.Add(b.Text + " top " + b.Top + " h " + b.Height);
+                    if (b.Top != top) problems.Add("button '" + b.Text + "' top " + b.Top + " differs from " + top);
+                    if (b.Height != h) problems.Add("button '" + b.Text + "' height " + b.Height + " differs from " + h);
+                }
+                var centre = top + h / 2.0;
+                foreach (var c in shorter)
+                {
+                    if (c.Height >= h) continue;
+                    if (c.Top < top - 1) continue;   // a wrapped second line of filter labels
+                    var cc = c.Top + c.Height / 2.0;
+                    var label = c is SearchBox ? "search box" : "'" + c.Text.Trim() + "'";
+                    vals.Add(label + " top " + c.Top + " h " + c.Height + " centre off " + (cc - centre).ToString("+0.#;-0.#;0"));
+                    if (Math.Abs(cc - centre) > 1) problems.Add(label + " is not centred (off by " + (cc - centre).ToString("0.#") + " px)");
+                }
+            }
+            Console.WriteLine((problems.Count == 0 ? "ok    " : "FAIL  ") + "head row " + name + ": " + string.Join(" | ", vals)
+                + (problems.Count == 0 ? "" : "\n        " + string.Join("; ", problems)));
+            return problems.Count == 0 ? 0 : 1;
         }
 
         public static IEnumerable<Button> Buttons(Control root)
@@ -125,6 +228,10 @@ namespace SEBlueprintOrganizer
             Try("Results (ResultsDialog, display only)", () => new ResultsDialog(new List<GridUpdateResult>()), false, true);
             Try("Static test summary (StaticSummaryDialog, display only)", () => new StaticSummaryDialog(new List<StaticReport>()), false, true);
 
+            var headBad = 0;
+            try { headBad = HeadRowCheck(form()); }
+            catch (Exception ex) { Console.WriteLine("FAIL  head rows could not be checked: " + ex.GetType().Name + ": " + ex.Message); headBad = 1; }
+
             try { if (f != null) { f.Dispose(); } } catch { }
 
             int bad = 0;
@@ -137,7 +244,7 @@ namespace SEBlueprintOrganizer
                     + (ok ? "" : "\n        " + r.Problem));
             }
             Console.WriteLine(rows.Count + " dialogs checked, " + bad + " break the Cancel rule");
-            return bad == 0 ? 0 : 1;
+            return bad == 0 && headBad == 0 ? 0 : 1;
         }
     }
 }
