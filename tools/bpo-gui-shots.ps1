@@ -51,6 +51,9 @@ function PixelAt($form, $ctl, $pt) {
 function Off($pt) { New-Object System.Drawing.Point ($pt.X - 5), ($pt.Y - 5) }   # the blue fill beside the check mark
 function IsAccent($c) { ($c.B -gt 200) -and ($c.R -lt 120) -and ($c.G -gt 130) }
 function FindButton($root, $text) { foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button] -and $c.Text -eq $text) { return $c }; $r = FindButton $c $text; if ($r -ne $null) { return $r } }; $null }
+function FindButtonStarts($root, $prefix) { foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button] -and $c.Text.StartsWith($prefix)) { return $c }; $r = FindButtonStarts $c $prefix; if ($r -ne $null) { return $r } }; $null }
+# reads a field of the form without PowerShell unrolling a List into Object[]
+function FieldRaw($o, $n) { , $o.psobject.BaseObject.GetType().GetField($n, $BF).GetValue($o.psobject.BaseObject) }
 function Shot($form, $name) { $b = New-Object System.Drawing.Bitmap $form.Width, $form.Height; $form.DrawToBitmap($b, (New-Object System.Drawing.Rectangle 0, 0, $form.Width, $form.Height)); $b.Save((Join-Path $Out "$name.png")); "shot $name" }
 function Get($o, $n) { $o.GetType().GetField($n, $BF).GetValue($o) }
 function Call($o, $n, $a) { $arr = New-Object 'object[]' $a.Count; for ($i = 0; $i -lt $a.Count; $i++) { $x = $a[$i]; if ($x -is [psobject]) { $x = $x.psobject.BaseObject }; $arr[$i] = $x }; $o.GetType().GetMethod($n, $BF).Invoke($o, $arr) }
@@ -268,11 +271,11 @@ $pd.Close(); $pd.Dispose()
 $wl = $core.GetType('SEBlueprintOrganizer.Core.WorkshopLinks')
 $marked = "$sbLocal\Ws\Sorter marked"
 if ((Test-Path $marked) -and $w9001 -ne $null) {
-  $r = (SInv $wl.GetMethod('Link') @($marked, '9001', $w9001.Title, [int[]]@(0), 'marked', $false))
+  $r = (SInv $wl.GetMethod('Link') @($marked, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
   Write-Host ("mark Sorter marked: " + $r)
   $older = "$sbLocal\Ws\Sorter older"
   if (Test-Path $older) {
-    $r = (SInv $wl.GetMethod('Link') @($older, '9001', $w9001.Title, [int[]]@(0), 'marked', $false))
+    $r = (SInv $wl.GetMethod('Link') @($older, '9001', $w9001.Title, [int[]]@(0), 'marked', $false, $null))
     Write-Host ("mark Sorter older: " + $r)
     $t = [IO.File]::ReadAllText("$older\bp.sbc"); [IO.File]::WriteAllText("$older\bp.sbc", $t.Replace('Isy sorting part', 'Isy sorted part'))
   }
@@ -395,19 +398,18 @@ Pump 400
 V8Check 'Backspace goes back from the details' ((Get $f '_detailEntry') -eq $null)
 Call $f 'ToggleScript' @('FS'); Pump 800
 # ---- v9: search X inside the border, Workshop buttons, script sort, Projections tab, Find blueprints for all Workshop scripts ----
-# (NOT run by the batch that added it: needs a GUI pass that Daniel agrees to first)
 Call $f 'ClearScripts' @(); Call $f 'ShowTab' @('lib'); Call $f 'CloseDetail' @(); $showAll.Checked = $true; Pump 600
 # 1. the X sits inside the text box: Inset px from the right edge, top and bottom, so the right border stays visible
 $sbx9 = Get $f '_searchBox'; $sbx9.Text = 'Bushy'; Pump 800
 $cb = $sbx9.ClearBounds
-V8Check 'X: right edge is at least the inset away from the box border' (($sbx9.ClientSize.Width - ($cb.X + $cb.Width)) -ge [SEBlueprintOrganizer.SearchBox]::Inset)
-V8Check 'X: top and bottom are inside the border' (($cb.Y -ge [SEBlueprintOrganizer.SearchBox]::Inset) -and ($sbx9.ClientSize.Height - ($cb.Y + $cb.Height) -ge [SEBlueprintOrganizer.SearchBox]::Inset))
-Shot $f 'v9-01-search-x-inside-border'
+V8Check 'X: right edge is at least the inset away from the box border' (($sbx9.ClientSize.Width - ($cb.X + $cb.Width)) -ge ($exe.GetType('SEBlueprintOrganizer.SearchBox').GetField('Inset').GetValue($null)))
+V8Check 'X: top and bottom are inside the border' (($cb.Y -ge ($exe.GetType('SEBlueprintOrganizer.SearchBox').GetField('Inset').GetValue($null))) -and ($sbx9.ClientSize.Height - ($cb.Y + $cb.Height) -ge ($exe.GetType('SEBlueprintOrganizer.SearchBox').GetField('Inset').GetValue($null))))
+Shot $f '63-search-x-inside-border'
 $sbx9.Text = ''; Pump 400
 # 2. the Workshop list-wide actions are buttons under Add project, not in the item menus
 $tb = FindButton $f 'Update titles from Workshop'; $rb2 = FindButton $f 'Rescan Workshop folder'
 V8Check 'Workshop buttons exist: Update titles from Workshop / Rescan Workshop folder' (($tb -ne $null) -and ($rb2 -ne $null))
-$addBtn = FindButton $f 'Add project'
+$addBtn = FindButtonStarts $f 'Add project'
 V8Check 'the Workshop buttons are below Add project' (($addBtn -ne $null) -and ($tb.Parent.PointToScreen($tb.Location).Y -gt $addBtn.Parent.PointToScreen($addBtn.Location).Y))
 $showWs.Checked = $true; Pump 500
 V8Check 'the Workshop buttons are enabled with the Workshop group shown' ($tb.Enabled -and $rb2.Enabled)
@@ -419,14 +421,28 @@ $showAll.Checked = $true; Pump 400
 $sc = Get $f '_scriptSort'
 V8Check 'sort combo: Name / Blueprints using it / Date' (($sc.Items.Count -eq 3) -and ($sc.Items[1] -eq 'Blueprints using it'))
 $sc.SelectedIndex = 1; Pump 700
-Shot $f 'v9-02-scripts-sorted-by-blueprints'
-$sc.SelectedIndex = 2; Pump 700; Shot $f 'v9-03-scripts-sorted-by-date'
+Shot $f '64-scripts-sorted-by-blueprints'
+$sc.SelectedIndex = 2; Pump 700; Shot $f '65-scripts-sorted-by-date'
 $sc.SelectedIndex = 0; Pump 700
 V8Check 'the sort choice is kept in settings' ((Get $f 'S').ScriptsSort -eq $null -or (Get $f 'S').ScriptsSort -eq 'name')
+# the self-test cleans the nested projections of the sandbox, so put one synthetic blueprint with a nested projection back (sandbox only)
+$nestDir = Join-Path $sbLocal 'Synthetic\Carrier nested'
+if (-not (Test-Path "$nestDir\bp.sbc")) {
+  New-Item -ItemType Directory $nestDir -Force | Out-Null
+  $blk9 = { param($t, $s, $x) "<MyObjectBuilder_CubeBlock xsi:type=`"$t`"><SubtypeName>$s</SubtypeName><Min x=`"$x`" y=`"0`" z=`"0`" /><BlockOrientation Forward=`"Forward`" Up=`"Up`" /><ColorMaskHSV x=`"0`" y=`"0`" z=`"0`" /></MyObjectBuilder_CubeBlock>" }
+  $grid9 = { param($tag, $name, $blocks) "<$tag><SubtypeName /><EntityId>1</EntityId><GridSizeEnum>Small</GridSizeEnum><CubeBlocks>$blocks</CubeBlocks><DisplayName>$name</DisplayName></$tag>" }
+  $proj9 = { param($name, $x, $inner) "<MyObjectBuilder_CubeBlock xsi:type=`"MyObjectBuilder_Projector`"><SubtypeName>LargeProjector</SubtypeName><Min x=`"$x`" y=`"1`" z=`"0`" /><CustomName>$name</CustomName><ProjectedGrids>$inner</ProjectedGrids><KeepProjection>true</KeepProjection></MyObjectBuilder_CubeBlock>" }
+  $bomblet9 = & $grid9 'MyObjectBuilder_CubeGrid' 'Bomblet' ((& $blk9 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 0) + (& $blk9 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 1))
+  $missile9 = & $grid9 'MyObjectBuilder_CubeGrid' 'Missile' ((& $blk9 'MyObjectBuilder_CubeBlock' 'SmallBlockArmorBlock' 0) + (& $proj9 'Inner printer' 1 $bomblet9))
+  $carrier9 = & $grid9 'CubeGrid' 'Carrier' ((& $blk9 'MyObjectBuilder_CubeBlock' 'LargeBlockArmorBlock' 0) + (& $proj9 'Printer' 2 $missile9))
+  $xml9 = "<?xml version=`"1.0`"?>`n<Definitions xmlns:xsd=`"http://www.w3.org/2001/XMLSchema`" xmlns:xsi=`"http://www.w3.org/2001/XMLSchema-instance`"><ShipBlueprints><ShipBlueprint xsi:type=`"MyObjectBuilder_ShipBlueprintDefinition`"><Id Type=`"MyObjectBuilder_ShipBlueprintDefinition`" Subtype=`"Carrier`" /><DisplayName>Morto</DisplayName><CubeGrids>$carrier9</CubeGrids></ShipBlueprint></ShipBlueprints></Definitions>"
+  [IO.File]::WriteAllText("$nestDir\bp.sbc", $xml9, (New-Object Text.UTF8Encoding $false))
+  Call $f 'RefreshIndex' @(); Pump 6000; Call $f 'Reload' @(); Pump 1500
+}
 # 5. Projections tab
 $pt = (Get $f '_tabButtons')['proj']
 V8Check 'Projections tab button exists, right after Duplicates' (($pt -ne $null) -and ($pt.Text -match 'Projections') -and ($pt.Parent.Controls.GetChildIndex($pt) -eq $pt.Parent.Controls.GetChildIndex((Get $f '_tabButtons')['dup']) + 1 -or $pt.Parent.Controls.GetChildIndex($pt) -eq $pt.Parent.Controls.GetChildIndex((Get $f '_tabButtons')['dup']) - 1))
-Call $f 'ShowTab' @('proj'); Pump 1500; Shot $f 'v9-04-projections-tab'
+Call $f 'ShowTab' @('proj'); Pump 1500; Shot $f '66-projections-tab'
 $pg = (Get $f '_projGrid').psobject.BaseObject
 V8Check 'Projections grid has check box, name, folder, count, blocks, size, file size, changed columns' ($pg.Columns['tick'] -and $pg.Columns['name'] -and $pg.Columns['count'] -and $pg.Columns['size'])
 V8Check 'Projections: Select all / Select none / Clear nested projections / search are there' ((FindButton $f 'Select all') -ne $null -and (FindButton $f 'Select none') -ne $null -and ((Get $f '_projClean').Text -match '^Clear nested projections \(\d+\)$') -and (Get $f '_projSearch') -ne $null)
@@ -441,12 +457,71 @@ if ($pg.Rows.Count -gt 0) {
 }
 # NOTE: do not press Clear nested projections against the real library; use the sandbox copy.
 # 7. Find blueprints for all Workshop scripts: the button, the advice dialog, the grouped window
-$fa = FindButton $f 'Find blueprints for all Workshop scripts…'
-V8Check 'the button "Find blueprints for all Workshop scripts" exists next to Find blueprints using it' (($fa -ne $null) -and ($fa.Parent -eq (FindButton $f 'Find blueprints using it…').Parent))
-V8Check 'the right panel is wide enough to show the whole label' ($fa.Width -ge [System.Windows.Forms.TextRenderer]::MeasureText($fa.Text, $fa.Font).Width)
+# the scripts panel (right) belongs to the Library tab, so go back there before looking for its buttons
+Call $f 'ShowTab' @('lib'); Pump 600
+$fa = FindButtonStarts $f 'Find blueprints for all Workshop scripts'
+$fu = FindButtonStarts $f 'Find blueprints using it'
+V8Check 'the button "Find blueprints for all Workshop scripts" exists next to Find blueprints using it' (($fa -ne $null) -and ($fu -ne $null) -and ($fa.Parent -eq $fu.Parent))
+V8Check 'the right panel is wide enough to show the whole label' ($fa -ne $null -and $fa.Width -ge [System.Windows.Forms.TextRenderer]::MeasureText($fa.Text, $fa.Font).Width)
 Call $f 'ShowTab' @('lib'); Pump 400
-# with duplicates or nested projections the advice dialog opens first: Clean up first / Continue anyway; none when clean
-Shot $f 'v9-05-workshop-buttons-and-find-all'
+Shot $f '67-workshop-buttons-and-find-all'
+# advice dialog: built from the library counts, shown off-screen without activation, closed with Esc (nothing started)
+$advT = $core.GetType('SEBlueprintOrganizer.Core.CleanupAdvice')
+$argsA = New-Object 'object[]' 2; $argsA[0] = FieldRaw $f 'Entries'; $argsA[1] = FieldRaw $f 'Dups'
+$adv = $advT.GetMethod('For', [Reflection.BindingFlags]'Static,Public').Invoke($null, $argsA)
+Write-Host ("advice: any=" + $adv.Any + " text=" + $adv.Message)
+V8Check 'advice: the sandbox has duplicates, so the advice is offered' $adv.Any
+V8Check 'advice text names duplicates and says to clean up first' ($adv.Message -match 'duplicate' -and $adv.Message -match 'Cleaning up first')
+$ad = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CleanupAdviceDialog'), [object[]]@($adv.psobject.BaseObject)); (NA $ad) | Out-Null; $ad.Show($f); Pump 1200
+V8Check 'advice dialog has Clean up first and Continue anyway' ((FindButton $ad 'Clean up first') -ne $null -and (FindButton $ad 'Continue anyway') -ne $null)
+Shot $ad '68-cleanup-advice-dialog'
+$ad.Close(); $ad.Dispose(); Pump 300
+# grouped results window for every workshop script
+$bw = $core.GetType('SEBlueprintOrganizer.Core.BulkWorkshop')
+$wsAll = (Get $f '_ws')
+$argsB = New-Object 'object[]' 4; $argsB[0] = FieldRaw $f 'Entries'; $argsB[1] = FieldRaw $wsAll 'Scripts'; $argsB[2] = FieldRaw $s 'Projects'; $argsB[3] = $null
+$bulk = $bw.GetMethod('FindAll', [Reflection.BindingFlags]'Static,Public').Invoke($null, $argsB)
+Write-Host ("find-all: " + $bulk.Summary + "  groups: " + $bulk.Results.Count)
+$fd = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindAllDialog'), @($f, $bulk.psobject.BaseObject)); (NA $fd) | Out-Null; $fd.Show($f); Pump 1500
+$fg9 = (Get $fd '_g').psobject.BaseObject
+$hdr = 0; foreach ($row in $fg9.Rows) { if ($row.Tag -ne $null -and $row.Tag.GetType().Name -eq 'FindResult') { $hdr++ } }
+V8Check 'Find-all window: one header row per workshop script with matches' ($hdr -ge 2)
+$sel = 0; $exactSel = 0
+for ($i = 0; $i -lt $fg9.Rows.Count; $i++) { $m = $fg9.Rows[$i].Tag; if ($m -ne $null -and $m.GetType().Name -eq 'GridMatch' -and $fg9.Rows[$i].Cells['tick'].Value -eq $true) { $sel++; if ($m.Current) { $exactSel++ } } }
+Write-Host ("find-all: $sel rows selected by default, $exactSel of them exact")
+Shot $fd '69-find-all-workshop-grouped-by-script'
+$fd.Close(); $fd.Dispose(); Pump 300
+# single Find blueprints window after "Select all": exact matches are selected too
+if ($w9001 -ne $null) {
+  $src = (SInv $gf.GetMethod('ForWorkshop') @($w9001))
+  $res = (SInv $gf.GetMethod('Find') @((FieldRaw $f 'Entries'), $src, $projects, 0.3))
+  $d = [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.FindGridsDialog'), @($f, $res)); (NA $d) | Out-Null; $d.Show($f); Pump 1500
+  $g9 = (Get $d '_g').psobject.BaseObject
+  (FindButton $d 'Select none').PerformClick(); Pump 500
+  (FindButton $d 'Select all').PerformClick(); Pump 600
+  $ex = 0; $exOn = 0; $all = 0; $on = 0
+  for ($i = 0; $i -lt $g9.Rows.Count; $i++) {
+    $m = $g9.Rows[$i].Tag
+    if ($m -eq $null -or $m.GetType().Name -ne 'GridMatch') { continue }
+    $all++; $isOn = $g9.Rows[$i].Cells['tick'].Value -eq $true; if ($isOn) { $on++ }
+    if ($m.Current) { $ex++; if ($isOn) { $exOn++ } }
+    Write-Host ("  row " + $m.E.RelPath + " #" + $m.Pb + " " + $m.Match.Text + " current=" + $m.Current + " selected=" + $isOn)
+  }
+  Write-Host ("single find ws:9001: $on of $all rows selected after Select all, exact rows $exOn of $ex")
+  V8Check 'single Find window: Select all selects every shown row' ($all -gt 0 -and $on -eq $all)
+  V8Check 'single Find window: Select all selects the exact matches' ($ex -gt 0 -and $exOn -eq $ex)
+  Shot $d '70-find-blueprints-after-select-all-exact-selected'
+  $d.Close(); $d.Dispose(); Pump 300
+}
+# Duplicates tab with the new near groups
+Call $f 'ShowTab' @('dup'); Pump 1500
+$dg = (Get $f '_dupGrid').psobject.BaseObject
+for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ([string]$dg.Rows[$i].Cells[1].Value -like 'Near*') { $dg.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $i - 1); break } }
+Pump 800
+Shot $f '71-duplicates-new-near-groups'
+$dups = Get $f 'Dups'
+Write-Host ("duplicates tab: " + @($dups | Where-Object Exact).Count + " exact groups, " + @($dups | Where-Object { -not $_.Exact }).Count + " near groups")
+foreach ($g in $dups) { Write-Host ("  " + $(if ($g.Exact) { 'EXACT ' } else { 'NEAR  ' }) + $g.Title + ": " + (($g.Members | ForEach-Object { $_.E.RelPath }) -join ' | ')) }
 Call $f 'ShowTab' @('lib'); Pump 300
 
 Write-Host ("shots in $Out")
