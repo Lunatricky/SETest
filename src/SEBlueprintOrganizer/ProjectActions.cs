@@ -93,6 +93,7 @@ namespace SEBlueprintOrganizer
             _root.KeyDown += (o, e) => { if (e.KeyCode == Keys.Enter) { Scan(); e.SuppressKeyPress = true; } };
             bar.Controls.Add(_root); bar.Controls.Add(change); bar.Controls.Add(rescan);
             top.Controls.Add(bar);
+            HeadLayout.Head(top);
 
             _g = Dlg.Grid();
             _g.AccessibleName = "Projects found";

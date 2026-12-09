@@ -114,7 +114,7 @@ namespace SEBlueprintOrganizer
             }
             if (show != "local")
             {
-                var all = _ws == null ? new List<WorkshopScript>() : _ws.Scripts;
+                var all = _ws == null ? new List<WorkshopScript>() : _ws.Scripts.Where(w => !S.IsWorkshopHidden(w.Id)).ToList();   // v10: Remove from list hides one
                 var list = all.Where(w => q.Length == 0 || ScriptHas(w.Title, q) || ScriptHas(w.Id, q)).ToList();
                 var head = _ws == null ? (_wsLoading ? "WORKSHOP  (looking…)" : "WORKSHOP") : "WORKSHOP  (" + list.Count + (q.Length > 0 ? " of " + all.Count : "") + ")";
                 _scripts.Items.Add(new SideItem { Header = true, Title = head });
@@ -134,7 +134,8 @@ namespace SEBlueprintOrganizer
                     var sub = "workshop " + w.Id + (nl > 0 ? " · " + nl + " linked" : n > 0 ? " · " + n + " with this exact copy" : "") + (wsort == ScriptSort.Date && w.Updated > DateTime.MinValue ? " · updated " + w.Updated.ToString("yyyy-MM-dd") : "");
                     _scripts.Items.Add(new SideItem { Ws = w, Title = w.Title, Sub = sub, Count = nl > 0 ? nl : n });
                 }
-                if (_ws != null && all.Count == 0) _scripts.Items.Add(new SideItem { Header = true, Title = "  none found (" + (_ws.Note ?? "no Script.cs in the workshop folders") + ")" });
+                if (_ws != null && all.Count == 0 && _ws.Scripts.Count > 0) _scripts.Items.Add(new SideItem { Header = true, Title = "  all " + _ws.Scripts.Count + " hidden (Tools > Show hidden Workshop scripts)" });
+                else if (_ws != null && all.Count == 0) _scripts.Items.Add(new SideItem { Header = true, Title = "  none found (" + (_ws.Note ?? "no Script.cs in the workshop folders") + ")" });
             }
         }
 
@@ -186,6 +187,8 @@ namespace SEBlueprintOrganizer
                 m.Items.Add(Item("Update linked blueprints…", () => UpdateLinked(it.Ws)));
                 m.Items.Add(Item("Open workshop folder", () => OpenFolder(it.Ws.Folder)));
                 m.Items.Add(Item("Open the Steam Workshop page", () => { try { System.Diagnostics.Process.Start("https://steamcommunity.com/sharedfiles/filedetails/?id=" + it.Ws.Id); } catch { } }));
+                m.Items.Add(new ToolStripSeparator());
+                m.Items.Add(Item("Remove from list…", () => { HighlightWorkshop(it.Ws.Id); CloseProject(); }));
             }
             m.Show(_scripts, at);
         }
@@ -363,6 +366,7 @@ namespace SEBlueprintOrganizer
             var tNone = Theme.Button("Select none"); tNone.Click += (o, e) => { _ticked.Clear(); Fill(); };
             bar.Controls.AddRange(new Control[] { _possible, tLikely, tAll, tNone });
             top.Controls.Add(bar);
+            HeadLayout.Head(top);
 
             _g = Dlg.Grid();
             _g.AccessibleName = "Blueprints using the script";

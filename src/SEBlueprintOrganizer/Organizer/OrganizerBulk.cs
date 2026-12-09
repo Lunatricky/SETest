@@ -35,7 +35,7 @@ namespace SEBlueprintOrganizer
             }
             if (Idx != null && Idx.IsRefreshing && Entries.Any(e => !e.SigsCurrent))
                 SetStatus("The library is still being read: blueprints not fingerprinted yet are left out (run it again when it is done)");
-            var scripts = _ws.Scripts.ToList();
+            var scripts = _ws.Scripts.Where(w => !S.IsWorkshopHidden(w.Id)).ToList();
             Bg("Finding blueprints for " + Plural.N(scripts.Count, "workshop script"), () =>
                 BulkWorkshop.FindAll(Entries, scripts, S.Projects, (i, n, t) => Progress("Finding blueprints for workshop scripts: " + i + " of " + n + " · " + t)),
                 res =>
@@ -92,7 +92,7 @@ namespace SEBlueprintOrganizer
         void BuildProjections()
         {
             _projPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 8) };
-            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 150, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            var head = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             _projTitle = new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Projections" };
             head.Controls.Add(_projTitle);
             head.Controls.Add(new Label
@@ -118,8 +118,9 @@ namespace SEBlueprintOrganizer
             head.Controls.Add(bar);
             _projBar = new ProgressBar { Width = 520, Height = 10, Style = ProgressBarStyle.Continuous, Visible = false, Margin = new Padding(0, 6, 0, 0) };
             head.Controls.Add(_projBar);
-            _projSummary = new Label { AutoSize = true, MaximumSize = new Size(1100, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 4, 0, 0), Text = "" };
+            _projSummary = new Label { AutoSize = true, MaximumSize = new Size(1100, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 4, 0, 0), Text = "", Visible = false };   // shown only while it has text, so an empty line does not widen the gap
             head.Controls.Add(_projSummary);
+            HeadLayout.Head(head);   // v10: sized to its content + the shared button gap (was a fixed 150 px)
 
             _projGrid = new DataGridView();
             Theme.StyleGrid(_projGrid);
@@ -222,7 +223,7 @@ namespace SEBlueprintOrganizer
             _projBusy++;
             UpdateProjButton();
             _projBar.Minimum = 0; _projBar.Maximum = list.Count; _projBar.Value = 0; _projBar.Visible = true;
-            _projSummary.Text = "Clearing 0 of " + list.Count + "…";
+            _projSummary.Text = "Clearing 0 of " + list.Count + "…"; _projSummary.Visible = true;
             Bg("Clearing nested projections in " + Plural.N(list.Count, "blueprint"), () =>
             {
                 long before = 0, after = 0;
@@ -240,7 +241,7 @@ namespace SEBlueprintOrganizer
                 var res = done.Key;
                 int ok = res.Count(r => r.Value.Ok && r.Value.Status != "Unchanged"), same = res.Count(r => r.Value.Status == "Unchanged"), bad = res.Count(r => !r.Value.Ok);
                 _projSummary.Text = "Cleared nested projections in " + Plural.N(ok, "blueprint") + (done.Value > 0 ? ", " + BlueprintIndex.FormatBytes(done.Value) + " smaller" : "") + (same > 0 ? "; " + same + " had none left" : "") + (bad > 0 ? "; " + bad + " failed (restored from the snapshot)" : "") + ". Snapshots are in .history.";
-                _projSummary.ForeColor = bad > 0 ? Theme.Warn : Theme.Ok;
+                _projSummary.ForeColor = bad > 0 ? Theme.Warn : Theme.Ok; _projSummary.Visible = _projSummary.Text.Length > 0;
                 SetStatus(_projSummary.Text);
                 foreach (var r in res.Where(r => r.Value.Ok)) _projTicked.Remove(r.Key.Path);
                 if (bad > 0)
@@ -327,6 +328,7 @@ namespace SEBlueprintOrganizer
             tNone.Click += (o, e) => { _sel.Clear(); Fill(); };
             bar.Controls.AddRange(new Control[] { _possible, tLikely, tAll, tNone });
             top.Controls.Add(bar);
+            HeadLayout.Head(top);
 
             _g = Dlg.Grid();
             _g.AccessibleName = "Blueprints per workshop script";

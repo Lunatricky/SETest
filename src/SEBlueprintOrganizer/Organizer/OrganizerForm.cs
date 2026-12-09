@@ -260,6 +260,14 @@ namespace SEBlueprintOrganizer
             file.DropDownItems.Add(Item("Exit", Close));
             var tools = new ToolStripMenuItem("Tools") { ForeColor = Theme.Txt };
             tools.DropDownItems.Add(Item("Push and watch window…", () => new MainForm(S).Show()));
+            var showHidden = Item("Show hidden Workshop scripts", ShowHiddenWorkshop);
+            tools.DropDownOpening += (o, e) =>
+            {
+                var n = S.HiddenWorkshop == null ? 0 : S.HiddenWorkshop.Count;
+                showHidden.Text = n == 0 ? "Show hidden Workshop scripts" : "Show hidden Workshop scripts (" + n + ")";
+                showHidden.Enabled = n > 0;
+            };
+            tools.DropDownItems.Add(showHidden);
             tools.DropDownItems.Add(Item("Open settings.json", () => { try { Process.Start("notepad.exe", "\"" + Program.SettingsPath + "\""); } catch (Exception ex) { Error(ex); } }));
             tools.DropDownItems.Add(Item("Open log (bpo.log)", () => { try { Process.Start("notepad.exe", "\"" + AppPaths.LogPath + "\""); } catch (Exception ex) { Error(ex); } }));
             var help = new ToolStripMenuItem("Help") { ForeColor = Theme.Txt };
@@ -280,12 +288,7 @@ namespace SEBlueprintOrganizer
                 _tabButtons[key] = b;
                 _tabs.Controls.Add(b);
             }
-            _searchBox = new SearchBox("Search name, family, tag, code, folder", "Search blueprints") { Dock = DockStyle.Right, Width = 300 };
-            var searchTimer = new Timer { Interval = 250 };
-            searchTimer.Tick += (o, e) => { searchTimer.Stop(); _search = _searchBox.Text.Trim(); if (_tab != "lib") ShowTab("lib"); RebuildGrid(); };
-            _searchBox.TextChanged += (o, e) => { searchTimer.Stop(); searchTimer.Start(); };
             top.Controls.Add(_tabs);
-            top.Controls.Add(_searchBox);
 
             var ss = new StatusStrip { BackColor = Theme.Side, ForeColor = Theme.Dim, Renderer = new ToolStripProfessionalRenderer(new DarkColors()), SizingGrip = false };
             _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Dim };
@@ -439,10 +442,18 @@ namespace SEBlueprintOrganizer
             var folderHint = new Label { Text = "Click a folder to list it (clears the script filter).", Dock = DockStyle.Top, Height = 34, ForeColor = Theme.Dim, Font = new Font("Segoe UI", 8f) };
             _folders = new TreeView { Dock = DockStyle.Fill, BackColor = Theme.Side, ForeColor = Theme.Txt, BorderStyle = BorderStyle.None, HideSelection = false, FullRowSelect = true, ShowLines = false, ItemHeight = 22 };
             _folders.AccessibleName = "Blueprint folders";
+            // v10: the blueprint search sits right above the folder tree, under the explanation text
+            _searchBox = new SearchBox("Search name, family, tag, code, folder", "Search blueprints") { Dock = DockStyle.Fill };
+            var searchTimer = new Timer { Interval = 250 };
+            searchTimer.Tick += (o, e) => { searchTimer.Stop(); _search = _searchBox.Text.Trim(); if (_tab != "lib") ShowTab("lib"); RebuildGrid(); };
+            _searchBox.TextChanged += (o, e) => { searchTimer.Stop(); searchTimer.Start(); };
+            var searchHost = new Panel { Dock = DockStyle.Top, Height = 23 + 10, BackColor = Theme.Side, Padding = new Padding(0, 0, 0, 10) };
+            searchHost.Controls.Add(_searchBox);
             _folders.AfterSelect += (o, e) => { if (!_syncing) SelectFolderNode(e.Node); };
             // a click on the node that is already selected does not raise AfterSelect: still navigate (it may be hidden behind a script filter)
             _folders.NodeMouseClick += (o, e) => { if (!_syncing && e.Button == MouseButtons.Left && e.Node == _folders.SelectedNode && e.X >= e.Node.Bounds.Left) SelectFolderNode(e.Node); };
             side.Controls.Add(_folders);
+            side.Controls.Add(searchHost);
             side.Controls.Add(folderHint);
             side.Controls.Add(folderLabel);
 
@@ -522,7 +533,7 @@ namespace SEBlueprintOrganizer
             _btnAddProject.AccessibleName = "Add project"; _btnCloseProject.AccessibleName = "Remove from list";
             var ptip = new ToolTip();
             ptip.SetToolTip(_btnAddProject, "Open an MDK project folder (the one with the .csproj). Saved in settings.json.");
-            ptip.SetToolTip(_btnCloseProject, "Remove the highlighted script's project from this list. Nothing is deleted.");
+            ptip.SetToolTip(_btnCloseProject, "Remove the highlighted script (a project or a Workshop script) from this list. Nothing is deleted.");
             ptip.SetToolTip(_btnClearScripts, "Unselect every script and go back to browsing by folder.");
             ptip.SetToolTip(_matchAll, "Show only blueprints that carry every selected script.");
             ptip.SetToolTip(_matchAny, "Show blueprints that carry at least one selected script.");
@@ -562,8 +573,8 @@ namespace SEBlueprintOrganizer
             right.Controls.Add(scriptsLabel);
             right.Controls.Add(fbtns);
             right.Controls.Add(_scriptsHint);
-            right.Controls.Add(pbtns);
             right.Controls.Add(_wsButtons);
+            right.Controls.Add(pbtns);   // v10: added last = docked outermost = the bottom of the panel, under Rescan Workshop folder
 
             var main = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 6) };
             _libHead = new Panel { Dock = DockStyle.Top, Height = 92, BackColor = Theme.Bg };
@@ -592,6 +603,7 @@ namespace SEBlueprintOrganizer
             _grid = new DataGridView();
             Theme.StyleGrid(_grid);
             _grid.Dock = DockStyle.Fill;
+            _grid.MultiSelect = true;   // v10: Ctrl-click, Shift-range and Ctrl+A select several rows (the check box column is separate)
             _grid.AccessibleName = "Library grid";
             _grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             _grid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "", Width = 30 });
@@ -616,9 +628,11 @@ namespace SEBlueprintOrganizer
                 if (e.KeyCode == Keys.Enter) { var x = RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex); if (x != null) { ShowDetail(x); e.Handled = true; } }
                 if (e.KeyCode == Keys.Space && _code != null) { ToggleRow(_grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex); e.Handled = true; }
             };
-            _grid.ContextMenuStrip = BuildRowMenu(() => RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex));
+            _grid.ContextMenuStrip = BuildRowMenu(PickedEntries);
+            _grid.SelectionChanged += (o, e) => UpdateSelectionInfo();
             GridSort.Enable(_grid, r => r.Tag is FamRow);
-            _grid.CellMouseDown += (o, e) => { if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0) _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex]; };
+            // right-click: a row that is not selected becomes the selection; a row inside the selection keeps it (the menu then acts on all of it)
+            _grid.CellMouseDown += (o, e) => { if (e.Button == MouseButtons.Right && e.RowIndex >= 0 && e.ColumnIndex >= 0 && !_grid.Rows[e.RowIndex].Selected) _grid.CurrentCell = _grid.Rows[e.RowIndex].Cells[e.ColumnIndex]; };
 
             main.Controls.Add(_grid);
             main.Controls.Add(head);
@@ -673,7 +687,7 @@ namespace SEBlueprintOrganizer
         void UpdateCloseEnabled()
         {
             var it = _scripts == null ? null : _scripts.SelectedItem as SideItem;
-            if (_btnCloseProject != null) _btnCloseProject.Enabled = it != null && it.Code != null && S.Find(it.Code) != null;
+            if (_btnCloseProject != null) _btnCloseProject.Enabled = it != null && ((it.Code != null && S.Find(it.Code) != null) || it.Ws != null);   // v10: a Workshop script too
             if (_btnClearScripts != null) _btnClearScripts.Enabled = _view.TickedCount > 0;
             if (_btnFindGrids != null) _btnFindGrids.Enabled = it != null && !it.Header && (it.Code != null || it.Ws != null);
             UpdateWorkshopButtons();
@@ -718,9 +732,40 @@ namespace SEBlueprintOrganizer
             SetStatus("Added " + string.Join(", ", added.Select(p => p.Code)));
         }
 
+        void HighlightWorkshop(string id)
+        {
+            for (int i = 0; i < _scripts.Items.Count; i++) { var it = (SideItem)_scripts.Items[i]; if (!it.Header && it.Ws != null && it.Ws.Id == id) { _scripts.SelectedIndex = i; break; } }
+        }
+
+        /// <summary>v10: Remove from list for a Workshop script hides it in the Scripts panel (settings.json). Nothing is deleted or unlinked.</summary>
+        void RemoveWorkshopScript(WorkshopScript w)
+        {
+            if (w == null) return;
+            if (MessageBox.Show(this, "Remove \"" + w.Title + "\" (workshop " + w.Id + ") from the list?\n\nIt is only hidden in this list. The Steam workshop folder, your blueprints and the links recorded in their notes files are not touched. Tools > Show hidden Workshop scripts brings it back.",
+                "Remove from list", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            var wasFilter = _view.WorkshopIds.Contains(w.Id);
+            if (wasFilter) _view.ToggleWorkshop(w.Id);
+            S.HideWorkshop(w.Id);
+            S.Save();
+            Log.Info("Removed Workshop script " + w.Id + " from the list");
+            RebuildSidebar();
+            if (wasFilter) ScriptFilterChanged(); else UpdateCloseEnabled();
+            SetStatus("Removed " + w.Title + " from the list (Tools > Show hidden Workshop scripts brings it back)");
+        }
+
+        void ShowHiddenWorkshop()
+        {
+            var n = S.ShowAllWorkshop();
+            if (n == 0) return;
+            S.Save();
+            RebuildSidebar();
+            SetStatus(Plural.N(n, "Workshop script") + " back in the list");
+        }
+
         void CloseProject()
         {
             var it = _scripts.SelectedItem as SideItem;
+            if (it != null && it.Ws != null) { RemoveWorkshopScript(it.Ws); return; }
             var p = it == null || it.Code == null ? null : S.Find(it.Code);
             if (p == null) { MessageBox.Show(this, "Click a script in the list on the right first (the highlighted one is the one removed).", "Remove from list", MessageBoxButtons.OK, MessageBoxIcon.Information); return; }
             if (!ProjectActions.Close(this, S, p)) return;
@@ -873,7 +918,7 @@ namespace SEBlueprintOrganizer
             var wsView = _view.WorkshopIds.Count > 0;
             _grid.Columns["tick"].Visible = scriptView;
             _scriptBar.Visible = scriptView;
-            _libHead.Height = scriptView ? 92 : 54;
+            HeadLayout.FitHead(_libHead);   // v10: one head rule for every tab (ButtonGap below the lowest control)
 
             if (wsView)
             {
@@ -907,6 +952,7 @@ namespace SEBlueprintOrganizer
                 _libSub.Text = Plural.N(visible.Count, "blueprint") + " in " + Plural.N(visible.Select(e => e.Family ?? e.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count(), "family", "families") + (_search.Length > 0 ? "  ·  search: " + _search : "") + "  ·  double-click for details";
             }
 
+            _libSubBase = _libSub.Text;
             var first = _grid.FirstDisplayedScrollingRowIndex;
             _grid.SuspendLayout();
             _grid.Rows.Clear();
@@ -1055,6 +1101,33 @@ namespace SEBlueprintOrganizer
             UpdateTickCount();
         }
 
+        string _libSubBase = "";
+
+        /// <summary>The blueprints the table selection stands for: selected blueprint rows plus every blueprint under a selected family row, in table order.</summary>
+        internal List<BpEntry> SelectedEntries()
+        {
+            if (_grid == null) return new List<BpEntry>();
+            var rows = _grid.SelectedRows.Cast<DataGridViewRow>().OrderBy(r => r.Index).Select(r => r.Tag);
+            return LibrarySelection.Entries(rows, t => { var fr = t as FamRow; return fr == null ? null : fr.Members; });
+        }
+
+        /// <summary>The selection, or the current row when nothing is selected (a right-click on a row).</summary>
+        List<BpEntry> PickedEntries()
+        {
+            var l = SelectedEntries();
+            if (l.Count > 0) return l;
+            var cur = RowEntry(_grid, _grid.CurrentCell == null ? -1 : _grid.CurrentCell.RowIndex);
+            return cur == null ? l : new List<BpEntry> { cur };
+        }
+
+        void UpdateSelectionInfo()
+        {
+            if (_libSub == null || _grid == null || _detailEntry != null) return;
+            var n = SelectedEntries().Count;
+            var t = _libSubBase + (n > 1 ? "  ·  " + n + " selected" : "");
+            if (_libSub.Text != t) _libSub.Text = t;
+        }
+
         List<BpEntry> Ticked() { return _code == null ? new List<BpEntry>() : VisibleEntries().Where(e => !_unticked.Contains(e.Path)).ToList(); }
 
         void UpdateTickCount()
@@ -1066,26 +1139,63 @@ namespace SEBlueprintOrganizer
             _btnUpdateAll.Enabled = t > 0;
         }
 
-        ContextMenuStrip BuildRowMenu(Func<BpEntry> pick)
+        /// <summary>
+        /// The row menu. With one blueprint selected every action is there; with several, only the ones that make sense for a set
+        /// (update scripts, static test, snapshot, delete, and compare when exactly two are selected).
+        /// </summary>
+        ContextMenuStrip BuildRowMenu(Func<List<BpEntry>> picked)
         {
+            Func<BpEntry> pick = () => { var l = picked(); return l.Count == 1 ? l[0] : null; };
             var m = new ContextMenuStrip { Renderer = new ToolStripProfessionalRenderer(new DarkColors()), BackColor = Theme.Panel, ForeColor = Theme.Txt };
-            m.Items.Add(Item("Open details", () => { var e = pick(); if (e != null) ShowDetail(e); }));
-            m.Items.Add(Item("Update scripts…", () => { var e = pick(); if (e != null) UpdateScripts(new List<BpEntry> { e }, CodeFilter()); }));
-            m.Items.Add(Item("Static test…", () => { var e = pick(); if (e != null) OpenTests(e); }));
-            m.Items.Add(Item("Assign script to PBs…", () => { var e = pick(); if (e != null) AssignScript(e); }));
-            m.Items.Add(Item("Compare with…", () => { var e = pick(); if (e != null) OpenCompare(e); }));
-            m.Items.Add(Item("Projections…", () => { var e = pick(); if (e != null) OpenProjections(e); }));
-            m.Items.Add(Item("Export preview JPG…", () => { var e = pick(); if (e != null) ExportWorkshopJpg(e); }));
-            m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(Item("Move to folder…", () => { var e = pick(); if (e != null) MoveBlueprint(e); }));
-            m.Items.Add(Item("Snapshot now", () => { var e = pick(); if (e != null) SnapshotNow(e); }));
-            var b5Item = Item("Delete stale bp.sbcB5…", () => { var e = pick(); if (e != null) DeleteStaleB5(e); });
-            m.Items.Add(b5Item);
-            m.Items.Add(Item("Delete (snapshot first)…", () => { var e = pick(); if (e != null) DeleteBlueprints(new List<BpEntry> { e }); }));
-            m.Items.Add(new ToolStripSeparator());
-            m.Items.Add(Item("Open folder in Explorer", () => { var e = pick(); if (e != null) OpenFolder(e.Path); }));
-            m.Opening += (o, e) => { var pk = pick(); if (pk == null) { e.Cancel = true; return; } b5Item.Visible = pk.B5 == B5State.Stale; };
+            var singles = new List<ToolStripItem>();
+            Func<string, Action<BpEntry>, ToolStripItem> one = (text, act) => { var it = Item(text, () => { var e = pick(); if (e != null) act(e); }); singles.Add(it); m.Items.Add(it); return it; };
+            one("Open details", ShowDetail);
+            var update = Item("Update scripts…", () => { var l = picked(); if (l.Count > 0) UpdateScripts(l, CodeFilter()); });
+            m.Items.Add(update);
+            var stat = Item("Static test…", () => { var l = picked(); if (l.Count == 1) OpenTests(l[0]); else StaticMany(l); });
+            m.Items.Add(stat);
+            one("Assign script to PBs…", AssignScript);
+            var cmp = Item("Compare with…", () => { var l = picked(); if (l.Count == 1) OpenCompare(l[0]); else if (l.Count == 2) OpenCompare(l[0], l[1]); });
+            m.Items.Add(cmp);
+            one("Projections…", OpenProjections);
+            one("Export preview JPG…", ExportWorkshopJpg);
+            var sep1 = new ToolStripSeparator(); m.Items.Add(sep1);
+            one("Move to folder…", MoveBlueprint);
+            var snap = Item("Snapshot now", () => { var l = picked(); if (l.Count == 1) SnapshotNow(l[0]); else SnapshotMany(l); });
+            m.Items.Add(snap);
+            var b5Item = one("Delete stale bp.sbcB5…", DeleteStaleB5);
+            var del = Item("Delete (snapshot first)…", () => DeleteBlueprints(picked()));
+            m.Items.Add(del);
+            var sep2 = new ToolStripSeparator(); m.Items.Add(sep2);
+            one("Open folder in Explorer", e => OpenFolder(e.Path));
+            m.Opening += (o, e) =>
+            {
+                var l = picked();
+                if (l.Count == 0) { e.Cancel = true; return; }
+                var many = l.Count > 1;
+                var suffix = many ? " (" + l.Count + " selected)" : "";
+                foreach (var it in singles) it.Visible = !many;
+                b5Item.Visible = !many && l[0].B5 == B5State.Stale;
+                update.Text = "Update scripts…" + suffix;
+                stat.Text = "Static test…" + suffix;
+                snap.Text = "Snapshot now" + suffix;
+                del.Text = "Delete (snapshot first)…" + suffix;
+                cmp.Visible = !many || l.Count == 2;
+                cmp.Text = l.Count == 2 ? "Compare the two selected…" : "Compare with…";
+                sep1.Visible = !many; sep2.Visible = !many;
+            };
             return m;
+        }
+
+        void SnapshotMany(List<BpEntry> list)
+        {
+            if (list.Count == 0) return;
+            Bg("Snapshot of " + Plural.N(list.Count, "blueprint"), () =>
+            {
+                var done = 0;
+                foreach (var e in list) { H.Snapshot(e.Path, "Manual snapshot", e.Family); done++; Progress("Snapshot " + done + " of " + list.Count); }
+                return done;
+            }, n => SetStatus("Snapshot of " + Plural.N(n, "blueprint") + " in " + H.Root));
         }
 
         // ---------- actions shared by views ----------
@@ -1120,9 +1230,10 @@ namespace SEBlueprintOrganizer
 
         void UpdateTicked() { UpdateScripts(Ticked(), CodeFilter()); }
 
-        void StaticTicked()
+        void StaticTicked() { StaticMany(Ticked()); }
+
+        void StaticMany(List<BpEntry> t)
         {
-            var t = Ticked();
             if (t.Count == 0) return;
             var sel = CodeFilter();
             Bg("Static test on " + Plural.N(t.Count, "blueprint"),

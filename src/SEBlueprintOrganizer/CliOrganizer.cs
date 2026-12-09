@@ -26,8 +26,8 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                                    updates every listed script each blueprint carries in one pass, one snapshot per blueprint.
   bpo static-test <blueprint> [--setup Full] [--code FS]
                                    read-only file check (exit 0 ok, 2 something failed)
-  bpo dupes [--compare-old]     exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
-                                block EntityIds) and the smaller has >= 50 % of the larger one's blocks; --compare-old lists how the old rule (similar names, blocks within 10 %) differs. Read-only.
+  bpo dupes [--compare-old|--families]  exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
+                                block EntityIds) and the smaller has >= 50 % of the larger one's blocks; --compare-old lists how the old rule (similar names, blocks within 10 %) differs; --families prints them the way the Duplicates tab lists them (library families that hold a copy, baseline kept). Read-only.
   bpo snapshot <blueprint>      take a snapshot now
   bpo history [--family F]      snapshots in the store, newest first
   bpo restore <snapshot-id> [--to <folder>]
@@ -240,6 +240,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var idx = LibIndex(p, a);
             if (a.Has("--compare-old")) return CompareDupes(idx);
             var groups = Duplicates.Find(idx.Entries);
+            if (a.Has("--families")) return DupFamiliesCmd(idx, groups);
             foreach (var g in groups)
             {
                 Console.WriteLine((g.Exact ? "EXACT " : "NEAR  ") + g.Title + (g.Exact ? "  (grid hash " + g.Key.Substring(0, 12) + ")" : ""));
@@ -247,6 +248,21 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                     Console.WriteLine("   " + (m.Baseline ? "keep  " : "      ") + Trunc(m.E.RelPath, 50).PadRight(52) + m.E.Blocks.ToString().PadLeft(8) + " blocks" + (g.Exact || m.Baseline ? "" : "  " + m.DeltaPct.ToString("+0.0;-0.0;0") + "%") + "  " + m.Why);
             }
             Console.WriteLine(Plural.N(groups.Count(g => g.Exact), "exact group") + ", " + Plural.N(groups.Count(g => !g.Exact), "near group") + "  (rule: " + Duplicates.Matcher.Name + ")");
+            return 0;
+        }
+
+        /// <summary>v10, read-only: the Duplicates tab as text: the library's families that hold a duplicate, copies marked, the baseline kept.</summary>
+        static int DupFamiliesCmd(BlueprintIndex idx, List<DupGroup> groups)
+        {
+            var fams = DupFamilies.Build(idx.Entries, groups);
+            foreach (var f in fams)
+            {
+                Console.WriteLine(f.Name + "  (" + f.Rows.Count + " versions, " + f.ExactCount + " exact, " + f.NearCount + " near)");
+                foreach (var r in f.Rows)
+                    Console.WriteLine("   " + (r.Kind == DupKind.Baseline ? "keep  " : r.Kind == DupKind.Exact ? "EXACT " : r.Kind == DupKind.Near ? "NEAR  " : "      ") + Trunc(r.E.RelPath, 50).PadRight(52) + r.E.Blocks.ToString().PadLeft(8) + " blocks" + (r.IsDuplicate ? "   " + r.Why : ""));
+            }
+            var sel = DupFamilies.AllCandidates(fams);
+            Console.WriteLine(Plural.N(fams.Count, "family", "families") + ", " + Plural.N(sel.Count, "duplicate") + " to select (" + Plural.N(DupFamilies.ExactCandidates(fams).Count, "exact copy", "exact copies") + "); baselines are never selected");
             return 0;
         }
 

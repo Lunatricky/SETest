@@ -337,129 +337,222 @@ namespace SEBlueprintOrganizer
         }
 
         // ---------- duplicates ----------
+        // v10: the same family grouping and rows as the library table, limited to the families that hold an exact or near duplicate.
+        // A near match with another name is listed under its baseline's family, and the Why column says so.
 
         DataGridView _dupGrid;
         Label _dupTitle;
-        Button _dupDelete;
+        Button _dupDelete, _dupFamilyBtn;
         readonly HashSet<string> _dupTicked = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        readonly HashSet<string> _dupCollapsed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        List<DupFamily> _dupFams = new List<DupFamily>();
 
         void BuildDuplicates()
         {
             _dupPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 8) };
-            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 84, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            var head = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             _dupTitle = new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "Duplicates" };
             head.Controls.Add(_dupTitle);
-            head.Controls.Add(new Label { AutoSize = true, ForeColor = Theme.Dim, Text = "Exact: same blocks, positions, orientation and paint (any name). Near: the blueprints share a grid EntityId, or at least 30 % of the smaller one's block EntityIds (a copy or an edited save of the same build), whatever they are called, and only when the smaller blueprint has at least half the larger one's blocks. Baseline: canonical, else newest." });
+            head.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(1100, 0), ForeColor = Theme.Dim, Margin = new Padding(0, 2, 0, 0), Text = "Grouped by family like the Library; only families with a duplicate are listed. Exact: same blocks, positions, orientation and paint (any name). Near: the blueprints share a grid EntityId, or at least 30 % of the smaller one's block EntityIds (a copy or an edited save of the same build), whatever they are called, and only when the smaller blueprint has at least half the larger one's blocks; a near match with another name is listed under its baseline's family. Baseline (◆): canonical, else newest; it is never selected." });
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 6, 0, 0) };
             _dupDelete = Theme.Button("Snapshot and delete selected (0)");
             _dupDelete.ForeColor = Theme.Bad;
             _dupDelete.Click += (o, e) =>
             {
-                var list = Entries.Where(x => _dupTicked.Contains(x.Path)).ToList();
+                var baselines = new HashSet<string>(_dupFams.SelectMany(f => f.Rows).Where(r => r.Kind == DupKind.Baseline).Select(r => r.E.Path), StringComparer.OrdinalIgnoreCase);
+                var list = Entries.Where(x => _dupTicked.Contains(x.Path) && !baselines.Contains(x.Path)).ToList();
                 DeleteBlueprints(list);
                 _dupTicked.Clear();
             };
+            var selAll = Theme.Button("Select all duplicates"); selAll.AccessibleName = "Select all duplicates";
+            new ToolTip().SetToolTip(selAll, "Select every exact and near duplicate in every family listed. The baseline of each group stays unselected.");
+            selAll.Click += (o, e) => { DupFamilies.SelectAll(_dupFams, _dupTicked); RefreshDupTicks(); };
+            _dupFamilyBtn = Theme.Button("Select duplicates in this family"); _dupFamilyBtn.AccessibleName = "Select duplicates in this family";
+            new ToolTip().SetToolTip(_dupFamilyBtn, "Select the duplicates of the family the highlighted row belongs to (the baseline stays unselected).");
+            _dupFamilyBtn.Click += (o, e) => { var f = DupCurrentFamily(); if (f != null) { DupFamilies.SelectInFamily(f, _dupTicked); RefreshDupTicks(); } };
             var tickExact = Theme.Button("Select all exact copies");
-            tickExact.Click += (o, e) => { foreach (var g in Dups.Where(x => x.Exact)) foreach (var m in g.Members.Where(m => !m.Baseline)) _dupTicked.Add(m.E.Path); RebuildDups(); };
-            var keepAll = Theme.Button("Keep all (clear selects)");
-            keepAll.Click += (o, e) => { _dupTicked.Clear(); RebuildDups(); };
-            var dupCmp = Theme.Button("Compare selected with baseline…");
+            tickExact.Click += (o, e) => { foreach (var p in DupFamilies.ExactCandidates(_dupFams)) _dupTicked.Add(p); RefreshDupTicks(); };
+            var keepAll = Theme.Button("Select none");
+            keepAll.Click += (o, e) => { _dupTicked.Clear(); RefreshDupTicks(); };
+            var dupCmp = Theme.Button("Compare with baseline…");
             dupCmp.Click += (o, e) =>
             {
-                var m = _dupGrid.CurrentRow == null ? null : _dupGrid.CurrentRow.Tag as DupMember;
-                var g = m == null ? (_dupGrid.CurrentRow == null ? null : _dupGrid.CurrentRow.Tag as DupGroup) : Dups.FirstOrDefault(x => x.Members.Contains(m));
-                if (g == null) return;
-                var bl = g.Members.FirstOrDefault(x => x.Baseline) ?? g.Members[0];
-                var other = m != null && m != bl ? m : g.Members.FirstOrDefault(x => x != bl);
-                if (other != null) OpenCompare(bl.E, other.E);
+                var r = _dupGrid.CurrentRow == null ? null : _dupGrid.CurrentRow.Tag as DupRow;
+                var fam = DupCurrentFamily();
+                if (r == null && fam != null) r = fam.Duplicates.FirstOrDefault();
+                if (r == null) return;
+                if (r.Kind == DupKind.Baseline) { var other = fam == null ? null : fam.Duplicates.FirstOrDefault(x => x.Group == r.Group); if (other == null) return; r = other; }
+                var bl = r.BaselineMember;
+                if (bl != null && r.IsDuplicate) OpenCompare(bl.E, r.E);
             };
-            bar.Controls.AddRange(new Control[] { _dupDelete, tickExact, keepAll, dupCmp, Theme.Label("Nothing is deleted without a snapshot in .history. No other guards.", Theme.Dim) });
+            bar.Controls.AddRange(new Control[] { _dupDelete, selAll, _dupFamilyBtn, tickExact, keepAll, dupCmp, Theme.Label("Nothing is deleted without a snapshot in .history. No other guards.", Theme.Dim) });
             head.Controls.Add(bar);
+            HeadLayout.Head(head);   // v10: sized to its content + the shared button gap, so the table never starts at the buttons
 
             _dupGrid = new DataGridView();
             Theme.StyleGrid(_dupGrid);
             _dupGrid.Dock = DockStyle.Fill;
+            _dupGrid.AccessibleName = "Duplicates grid";
             _dupGrid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.None;
             _dupGrid.Columns.Add(new DataGridViewCheckBoxColumn { Name = "tick", HeaderText = "Delete", Width = 54, ThreeState = true, TrueValue = CheckState.Checked, FalseValue = CheckState.Unchecked, IndeterminateValue = CheckState.Indeterminate });
             AddCol(_dupGrid, "name", "Blueprint", 300);
-            AddCol(_dupGrid, "folder", "Folder", 170);
-            AddCol(_dupGrid, "blocks", "Blocks", 80, DataGridViewContentAlignment.MiddleRight);
+            AddCol(_dupGrid, "folder", "Folder", 140);
+            AddCol(_dupGrid, "blocks", "Blocks", 70, DataGridViewContentAlignment.MiddleRight);
             AddCol(_dupGrid, "delta", "vs baseline", 90, DataGridViewContentAlignment.MiddleRight);
             AddCol(_dupGrid, "changed", "Changed", 120);
+            AddCol(_dupGrid, "dup", "Duplicate", 130);
             AddCol(_dupGrid, "why", "Why", 260, fill: true);
             _dupGrid.CellFormatting += (o, e) =>
             {
                 if (e.RowIndex < 0) return;
                 var row = _dupGrid.Rows[e.RowIndex];
-                if (row.Tag is DupGroup) { e.CellStyle.BackColor = Theme.Panel; e.CellStyle.ForeColor = ((DupGroup)row.Tag).Exact ? Theme.Bad : Theme.Warn; e.CellStyle.Font = new Font("Segoe UI Semibold", 9.5f); return; }
                 var col = _dupGrid.Columns[e.ColumnIndex].Name;
-                if (col != "name") e.CellStyle.ForeColor = Theme.Dim;
+                if (row.Tag is DupFamily)
+                {
+                    e.CellStyle.BackColor = Theme.Panel;
+                    e.CellStyle.Font = col == "name" ? new Font("Segoe UI Semibold", 9.5f) : Theme.Ui;
+                    e.CellStyle.ForeColor = col == "dup" ? Theme.Warn : col == "name" ? Theme.Txt : Theme.Dim;
+                    return;
+                }
+                var r = row.Tag as DupRow;
+                if (r == null) return;
+                if (col == "name") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : Theme.Txt;
+                else if (col == "dup") e.CellStyle.ForeColor = r.Kind == DupKind.Exact ? Theme.Bad : r.Kind == DupKind.Near ? Theme.Warn : r.Kind == DupKind.Baseline ? Theme.Ok : Theme.Dim;
+                else e.CellStyle.ForeColor = Theme.Dim;
+            };
+            // a plain family member (neither a duplicate nor a baseline) has nothing to select: no box
+            _dupGrid.CellPainting += (o, e) =>
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex < 0 || _dupGrid.Columns[e.ColumnIndex].Name != "tick") return;
+                var r = _dupGrid.Rows[e.RowIndex].Tag as DupRow;
+                if (r == null || r.IsDuplicate) return;
+                e.Paint(e.ClipBounds, DataGridViewPaintParts.Background | DataGridViewPaintParts.Border | DataGridViewPaintParts.SelectionBackground);
+                e.Handled = true;
             };
             _dupGrid.CellMouseClick += (o, e) =>
             {
-                if (e.RowIndex < 0 || e.ColumnIndex < 0 || _dupGrid.Columns[e.ColumnIndex].Name != "tick") return;
+                if (e.RowIndex < 0 || e.ColumnIndex < 0 || e.Button != MouseButtons.Left) return;
                 var tag = _dupGrid.Rows[e.RowIndex].Tag;
-                var g = tag as DupGroup;
-                if (g != null) DupTicks.Toggle(g, _dupTicked);   // family box: every grid except the newest (and a canonical one), or clear
-                else
+                var f = tag as DupFamily;
+                var col = _dupGrid.Columns[e.ColumnIndex].Name;
+                if (col == "tick")
                 {
-                    var m = tag as DupMember;
-                    if (m == null) return;
-                    if (!_dupTicked.Remove(m.E.Path)) _dupTicked.Add(m.E.Path);
+                    if (f != null) DupFamilies.Toggle(f, _dupTicked);   // family box: every duplicate of the family, or clear
+                    else
+                    {
+                        var r = tag as DupRow;
+                        if (r == null || !r.IsDuplicate) return;      // the baseline and plain members are never selected
+                        if (!_dupTicked.Remove(r.E.Path)) _dupTicked.Add(r.E.Path);
+                    }
+                    _dupGrid.EndEdit();
+                    RefreshDupTicks();
+                    return;
                 }
-                _dupGrid.EndEdit();
-                RefreshDupTicks();
+                // collapse / expand only from the arrow at the left of a family title
+                if (f != null && col == "name" && e.X < ArrowHitWidth)
+                {
+                    if (!_dupCollapsed.Remove(f.Name)) _dupCollapsed.Add(f.Name);
+                    RebuildDups();
+                }
             };
             _dupGrid.CellDoubleClick += (o, e) =>
             {
                 if (e.RowIndex < 0) return;
-                var m = _dupGrid.Rows[e.RowIndex].Tag as DupMember;
-                if (m == null) return;
-                ShowTab("lib"); ShowDetail(m.E);
+                var r = _dupGrid.Rows[e.RowIndex].Tag as DupRow;
+                if (r == null) return;
+                ShowTab("lib"); ShowDetail(r.E);
             };
-            GridSort.Enable(_dupGrid, r => r.Tag is DupGroup);
+            _dupGrid.CurrentCellChanged += (o, e) => UpdateDupButton();
+            GridSort.Enable(_dupGrid, r => r.Tag is DupFamily);
             _dupPanel.Controls.Add(_dupGrid);
             _dupPanel.Controls.Add(head);
         }
 
         static CheckState ToCheck(TickState t) { return t == TickState.All ? CheckState.Checked : t == TickState.Some ? CheckState.Indeterminate : CheckState.Unchecked; }
 
-        /// <summary>Re-reads every tick box from _dupTicked: members on/off, family boxes on / mixed / off.</summary>
+        /// <summary>The family of the highlighted row (a family row or one of its blueprints).</summary>
+        DupFamily DupCurrentFamily()
+        {
+            var row = _dupGrid == null ? null : _dupGrid.CurrentRow;
+            if (row == null) return null;
+            var f = row.Tag as DupFamily;
+            if (f != null) return f;
+            var r = row.Tag as DupRow;
+            return r == null ? null : DupFamilies.FamilyOf(_dupFams, r.E.Path);
+        }
+
+        /// <summary>Re-reads every check box from _dupTicked: blueprints on/off, family boxes on / mixed / off.</summary>
         void RefreshDupTicks()
         {
             foreach (DataGridViewRow r in _dupGrid.Rows)
             {
-                var g = r.Tag as DupGroup; var m = r.Tag as DupMember;
-                if (g != null) r.Cells["tick"].Value = ToCheck(DupTicks.HeaderState(g, _dupTicked));
+                var f = r.Tag as DupFamily; var m = r.Tag as DupRow;
+                if (f != null) r.Cells["tick"].Value = ToCheck(DupFamilies.HeaderState(f, _dupTicked));
                 else if (m != null) r.Cells["tick"].Value = _dupTicked.Contains(m.E.Path) ? CheckState.Checked : CheckState.Unchecked;
             }
+            _dupGrid.Invalidate();
             UpdateDupButton();
         }
 
-        void UpdateDupButton() { _dupDelete.Text = "Snapshot and delete selected (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0; }
+        void UpdateDupButton()
+        {
+            if (_dupDelete == null) return;
+            _dupDelete.Text = "Snapshot and delete selected (" + _dupTicked.Count + ")"; _dupDelete.Enabled = _dupTicked.Count > 0;
+            if (_dupFamilyBtn != null) _dupFamilyBtn.Enabled = DupCurrentFamily() != null;
+        }
 
         void RebuildDups()
         {
             if (_dupGrid == null) return;
             _dupTicked.RemoveWhere(p => !Entries.Any(e => string.Equals(e.Path, p, StringComparison.OrdinalIgnoreCase)));
-            var ex = Dups.Count(g => g.Exact);
-            _dupTitle.Text = "Duplicates  ·  " + Plural.N(ex, "exact group") + ", " + Plural.N((Dups.Count - ex), "near group");
+            _dupFams = DupFamilies.Build(Entries, Dups);
+            var valid = new HashSet<string>(DupFamilies.AllCandidates(_dupFams), StringComparer.OrdinalIgnoreCase);
+            _dupTicked.RemoveWhere(p => !valid.Contains(p));   // only duplicates can be selected (a baseline never)
+            var exact = _dupFams.Sum(f => f.ExactCount); var near = _dupFams.Sum(f => f.NearCount);
+            _dupTitle.Text = "Duplicates  ·  " + Plural.N(_dupFams.Count, "family", "families") + ", " + Plural.N(exact, "exact copy", "exact copies") + ", " + Plural.N(near, "near copy", "near copies");
+            var firstRow = _dupGrid.FirstDisplayedScrollingRowIndex;
+            _dupGrid.SuspendLayout();
             _dupGrid.Rows.Clear();
-            foreach (var g in Dups.OrderByDescending(x => x.Exact).ThenBy(x => x.Title, StringComparer.OrdinalIgnoreCase))
+            var rows = new List<DataGridViewRow>();
+            foreach (var f in _dupFams)
             {
-                var i = _dupGrid.Rows.Add(ToCheck(DupTicks.HeaderState(g, _dupTicked)), (g.Exact ? "Exact  " : "Near  ") + g.Title, "", "", "", "", g.Members.Count + " blueprints  ·  select to select all but the newest");
-                _dupGrid.Rows[i].Tag = g;
-                foreach (var m in g.Members.OrderByDescending(x => x.Baseline).ThenByDescending(x => x.E.Blocks).ThenByDescending(x => x.E.SbcTicks))
+                var collapsed = _dupCollapsed.Contains(f.Name);
+                var badges = new List<string>();
+                if (f.ExactCount > 0) badges.Add(f.ExactCount + " exact");
+                if (f.NearCount > 0) badges.Add(f.NearCount + " near");
+                var hr = new DataGridViewRow();
+                hr.CreateCells(_dupGrid, ToCheck(DupFamilies.HeaderState(f, _dupTicked)),
+                    (collapsed ? "▸ " : "▾ ") + f.Name + "   " + f.Rows.Count + (f.Rows.Count == 1 ? " version" : " versions") + (collapsed ? "  · collapsed" : ""),
+                    "", f.Rows.Sum(x => x.E.Blocks).ToString("N0"), "", "", string.Join(" · ", badges), "select to select all duplicates in the family");
+                hr.Tag = f;
+                rows.Add(hr);
+                if (collapsed) continue;
+                foreach (var r in f.Rows)
                 {
-                    var r = _dupGrid.Rows.Add(_dupTicked.Contains(m.E.Path) ? CheckState.Checked : CheckState.Unchecked, "     " + (m.Baseline ? "◆ " : "") + m.E.Name,
-                        LibraryScan.FolderOf(m.E.RelPath) == "" ? "local" : LibraryScan.FolderOf(m.E.RelPath),
-                        m.E.Blocks.ToString("N0"), m.Baseline ? "baseline" : m.DeltaPct.ToString("+0.0;-0.0;0") + " %",
-                        m.E.Changed.ToString("yyyy-MM-dd HH:mm"), m.Baseline ? (m.E.Canonical ? "canonical (keep)" : "newest (baseline)") : m.Why);
-                    _dupGrid.Rows[r].Tag = m;
+                    var e = r.E;
+                    var row = new DataGridViewRow();
+                    row.CreateCells(_dupGrid, _dupTicked.Contains(e.Path) ? CheckState.Checked : CheckState.Unchecked,
+                        "     " + (e.Canonical ? "★ " : "") + (r.Kind == DupKind.Baseline ? "◆ " : "") + e.Name + (e.Error != null ? "  (unreadable)" : ""),
+                        LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath),
+                        e.Blocks.ToString("N0"),
+                        r.Kind == DupKind.Baseline ? "baseline" : r.IsDuplicate && r.Member != null ? r.Member.DeltaPct.ToString("+0.0;-0.0;0") + " %" : "",
+                        e.Changed.ToString("yyyy-MM-dd HH:mm"),
+                        r.Kind == DupKind.Baseline ? "Baseline" : r.Kind == DupKind.Exact ? "Exact duplicate" : r.Kind == DupKind.Near ? "Near duplicate" : "",
+                        r.Kind == DupKind.Baseline ? (e.Canonical ? "canonical (kept)" : "newest (kept)") : r.Kind == DupKind.None ? "" : r.Why);
+                    row.Tag = r;
+                    rows.Add(row);
                 }
             }
-            if (Dups.Count == 0) _dupGrid.Rows.Add(CheckState.Unchecked, "No duplicates found.", "", "", "", "", "");
+            if (_dupFams.Count == 0)
+            {
+                var none = new DataGridViewRow();
+                none.CreateCells(_dupGrid, CheckState.Unchecked, "No duplicates found.", "", "", "", "", "", "");
+                rows.Add(none);
+            }
+            _dupGrid.Rows.AddRange(rows.ToArray());
             GridSort.Apply(_dupGrid);
+            _dupGrid.ResumeLayout();
+            if (firstRow >= 0 && firstRow < _dupGrid.Rows.Count) try { _dupGrid.FirstDisplayedScrollingRowIndex = firstRow; } catch { }
             UpdateDupButton();
         }
 
@@ -473,7 +566,7 @@ namespace SEBlueprintOrganizer
         void BuildHistory()
         {
             _histPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg, Padding = new Padding(14, 10, 14, 8) };
-            var head = new FlowLayoutPanel { Dock = DockStyle.Top, Height = 90, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
+            var head = new FlowLayoutPanel { Dock = DockStyle.Top, FlowDirection = FlowDirection.TopDown, WrapContents = false, BackColor = Theme.Bg };
             head.Controls.Add(new Label { AutoSize = true, Font = new Font("Segoe UI Semibold", 13f), ForeColor = Theme.Txt, Text = "History  ·  snapshots" });
             _histInfo = new Label { AutoSize = true, ForeColor = Theme.Dim };
             head.Controls.Add(_histInfo);
@@ -492,6 +585,7 @@ namespace SEBlueprintOrganizer
             cmp.Click += (o, e) => CompareSnapshotWithCurrent(_histGrid.CurrentRow == null ? null : _histGrid.CurrentRow.Tag as SnapshotInfo);
             bar.Controls.AddRange(new Control[] { _histFamily, restore, restoreTo, cmp, open, refresh });
             head.Controls.Add(bar);
+            HeadLayout.Head(head);
 
             _histGrid = new DataGridView();
             Theme.StyleGrid(_histGrid);
