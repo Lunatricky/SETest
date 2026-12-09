@@ -45,6 +45,8 @@ namespace SEBlueprintOrganizer.Core
         [DataMember(Order = 20, EmitDefaultValue = false)] public string ScriptsShow;
         /// <summary>v9 Scripts panel sort: name (default) | count (blueprints using the script) | date (last modified / updated).</summary>
         [DataMember(Order = 21, EmitDefaultValue = false)] public string ScriptsSort;
+        /// <summary>v10: Workshop script ids the user removed from the Scripts panel list (Remove from list). Nothing is deleted; Tools > Show hidden Workshop scripts brings them back.</summary>
+        [DataMember(Order = 22, EmitDefaultValue = false)] public List<string> HiddenWorkshop;
 
         public string HistoryRoot
         {
@@ -110,6 +112,20 @@ namespace SEBlueprintOrganizer.Core
         }
 
         public static string Expand(string p) { return string.IsNullOrEmpty(p) ? p : Environment.ExpandEnvironmentVariables(p); }
+
+        public bool IsWorkshopHidden(string id) { return HiddenWorkshop != null && HiddenWorkshop.Any(x => string.Equals(x, id, StringComparison.OrdinalIgnoreCase)); }
+
+        /// <summary>Removes a Workshop script from the Scripts panel list (kept in settings.json; the workshop folder and the notes-file links are not touched).</summary>
+        public bool HideWorkshop(string id)
+        {
+            if (string.IsNullOrWhiteSpace(id) || IsWorkshopHidden(id)) return false;
+            if (HiddenWorkshop == null) HiddenWorkshop = new List<string>();
+            HiddenWorkshop.Add(id.Trim());
+            return true;
+        }
+
+        /// <summary>Brings every hidden Workshop script back; returns how many.</summary>
+        public int ShowAllWorkshop() { var n = HiddenWorkshop == null ? 0 : HiddenWorkshop.Count; HiddenWorkshop = null; return n; }
 
         public Project Find(string code)
         {
