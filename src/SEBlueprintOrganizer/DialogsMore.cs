@@ -74,7 +74,7 @@ namespace SEBlueprintOrganizer
             var f = e2 == null ? null : Families.Find(_index.Entries, e2.Family);
             Fill();
             if (f == null || f.Members.Count < 2) return;
-            if (MessageBox.Show(this, r.E.Name + " is now ★ canonical in family " + f.Name + ".\n\nAlso delete the other " + Plural.N((f.Members.Count - 1), "version") + "? You will see the list and sizes first.", "Keep selected", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!ChoiceDialog.YesCancel(this, r.E.Name + " is now ★ canonical in family " + f.Name + ".\n\nAlso delete the other " + Plural.N((f.Members.Count - 1), "version") + "? You will see the list and sizes first.", "Keep selected", false, "Show the list")) return;
             ConfirmAndDelete(Families.KeepSelected(f, _index.Entries, new[] { r.E.Name }));
         }
 
@@ -84,21 +84,30 @@ namespace SEBlueprintOrganizer
             if (f == null || _pusher == null) return;
             var r = Current();
             var def = r != null && !r.IsHeader ? r.E.Changed : DateTime.Today.AddDays(-30);
-            using (var d = new Form())
+            using (var d = OlderThanDialog(f.Name, def))
             {
-                Theme.Dialog(d);
-                d.Text = "Delete older versions of " + f.Name; d.ClientSize = new Size(440, 140);
-                d.Controls.Add(new Label { Text = "Delete versions last changed before:", Left = 14, Top = 16, Width = 300 });
-                var dt = new DateTimePicker { Left = 14, Top = 40, Width = 220, Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Value = def };
-                d.Controls.Add(dt);
-                var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
-                var ok = Theme.Button("Show plan", true); ok.DialogResult = DialogResult.OK;
-                var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
-                bar.Controls.Add(cancel); bar.Controls.Add(ok); d.Controls.Add(bar);
-                d.AcceptButton = ok; d.CancelButton = cancel;
                 if (d.ShowDialog(this) != DialogResult.OK) return;
-                ConfirmAndDelete(Families.OlderThan(f, _index.Entries, dt.Value));
+                ConfirmAndDelete(Families.OlderThan(f, _index.Entries, (DateTime)d.Tag));
             }
+        }
+
+        /// <summary>v12: "Delete older versions of X": pick the date, "Show plan" or Cancel (Esc / ✕ = Cancel). Built here so the dialog audit can check it.</summary>
+        internal static Form OlderThanDialog(string family, DateTime def)
+        {
+            var d = new Form();
+            Theme.Dialog(d);
+            d.Text = "Delete older versions of " + family; d.ClientSize = new Size(440, 140);
+            d.Controls.Add(new Label { Text = "Delete versions last changed before:", Left = 14, Top = 16, Width = 300 });
+            var dt = new DateTimePicker { Left = 14, Top = 40, Width = 220, Format = DateTimePickerFormat.Custom, CustomFormat = "yyyy-MM-dd HH:mm", Value = def };
+            d.Controls.Add(dt);
+            var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
+            var ok = Theme.Button("Show plan", true); ok.DialogResult = DialogResult.OK;
+            var cancel = Theme.Button("Cancel"); cancel.DialogResult = DialogResult.Cancel;
+            bar.Controls.Add(cancel); bar.Controls.Add(ok); d.Controls.Add(bar);
+            d.AcceptButton = ok; d.CancelButton = cancel;
+            d.Tag = dt.Value;
+            dt.ValueChanged += (o, e) => d.Tag = dt.Value;
+            return d;
         }
 
         void FamEditSidecar()
@@ -138,20 +147,47 @@ namespace SEBlueprintOrganizer
                       + string.Join("\n", plan.Delete.Select(d => "  delete  " + d.Name + "   " + d.Changed.ToString("yyyy-MM-dd HH:mm") + "   " + BlueprintIndex.FormatBytes(d.FolderBytes)))
                       + "\n\n" + kept + (prot.Length > 0 ? "\n" + prot : "")
                       + "\n\nFrees " + BlueprintIndex.FormatBytes(plan.Bytes) + " on disk. Each folder is snapshotted first to\n" + folder + "\n(about " + BlueprintIndex.FormatBytes(plan.EstimatedZipBytes) + "); the snapshots follow the family's retention (newest " + _pusher.History.KeepPerFamily + ").\nUndo with: bpo deleted restore <name>";
-            if (MessageBox.Show(this, msg, "Delete older versions?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-            Enabled = false; Cursor = Cursors.WaitCursor;
+            if (!ChoiceDialog.YesCancel(this, msg, "Delete older versions?", true, "Snapshot and delete")) return;
+            Cursor = Cursors.WaitCursor;
+            var stop = new BatchStop();
+            var batch = new BatchResult<BpEntry>();
+            var abort = ShowBatchAbort(stop);
             try
             {
                 var list = plan.Delete.ToList();
-                var done = await Task.Run(() => _pusher.DeleteBlueprints(list));
-                MessageBox.Show(this, "Deleted " + Plural.N(done.Count, "blueprint") + ". Snapshots: " + string.Join(", ", done.Select(d => d.SnapshotId)) + " in " + folder + ".", "Families", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                var done = await Task.Run(() => _pusher.DeleteBlueprints(list, null, stop, batch));
+                var sum = "Delete: " + batch.Summary("deleted") + ". Snapshots: " + string.Join(", ", done.Select(d => d.SnapshotId)) + " in " + folder + ".";
+                MessageBox.Show(this, sum, "Families", MessageBoxButtons.OK, batch.Stopped ? MessageBoxIcon.Warning : MessageBoxIcon.Information);
             }
             catch (Exception ex) { MessageBox.Show(this, ex.Message + "\n\nNothing was deleted without a checked snapshot.", "Delete failed", MessageBoxButtons.OK, MessageBoxIcon.Error); }
-            finally { Enabled = true; Cursor = Cursors.Default; var _r = _index.RefreshAsync(); }
+            finally { HideBatchAbort(abort); Cursor = Cursors.Default; var _r = _index.RefreshAsync(); }
+        }
+
+        /// <summary>v12: an Abort button shown at the bottom of the Families window while a batch delete runs (stops after the current blueprint).</summary>
+        Button ShowBatchAbort(BatchStop stop)
+        {
+            var b = Theme.Button("Abort");
+            b.ForeColor = Theme.Bad;
+            b.AccessibleName = "Abort";
+            new ToolTip().SetToolTip(b, "Stop after the blueprint that is being deleted now. It finishes (snapshot first), the others are not started.");
+            b.Click += (o, e) => { stop.Request(); b.Enabled = false; b.Text = "Stopping…"; };
+            var host = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 36, FlowDirection = FlowDirection.LeftToRight, BackColor = Theme.Bg, Padding = new Padding(10, 4, 0, 0) };
+            host.Controls.Add(b);
+            Controls.Add(host);
+            host.BringToFront();
+            b.Tag = host;
+            return b;
+        }
+
+        void HideBatchAbort(Button b)
+        {
+            var host = b == null ? null : b.Tag as Control;
+            if (host != null) { Controls.Remove(host); host.Dispose(); }
         }
     }
 
     // ---------------- sidecar editor ----------------
+
 
     class SidecarForm : QuietForm
     {
@@ -338,7 +374,7 @@ namespace SEBlueprintOrganizer
             _summary = new Label { Dock = DockStyle.Bottom, Height = 44, ForeColor = Theme.Txt, Padding = new Padding(12, 6, 12, 0) };
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
             _apply = Theme.Button("Apply", true);
-            var close = Theme.Button("Close"); close.DialogResult = DialogResult.Cancel;
+            var close = Theme.Button("Cancel"); close.DialogResult = DialogResult.Cancel;
             var recheck = Theme.Button("Re-check");
             _pick = Theme.Button("Pick PB to tag…");
             bar.Controls.Add(close); bar.Controls.Add(_apply); bar.Controls.Add(recheck); bar.Controls.Add(_pick);
@@ -447,7 +483,7 @@ namespace SEBlueprintOrganizer
         void Apply()
         {
             if (_rep == null || !_rep.HasWrites) return;
-            if (_rep.RequiredMissing > 0 && MessageBox.Show(this, Plural.N(_rep.RequiredMissing, "required item") + (_rep.RequiredMissing == 1 ? " is" : " are") + " still missing (they need building in game).\n\nWrite the tags, Custom Data and notes file anyway?", "Apply anyway?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (_rep.RequiredMissing > 0 && !ChoiceDialog.YesCancel(this, Plural.N(_rep.RequiredMissing, "required item") + (_rep.RequiredMissing == 1 ? " is" : " are") + " still missing (they need building in game).\n\nWrite the tags, Custom Data and notes file anyway?", "Apply anyway?", false, "Apply anyway")) return;
             Cursor = Cursors.WaitCursor;
             try
             {
@@ -483,7 +519,7 @@ namespace SEBlueprintOrganizer
             _list.Columns.Add("Blueprint", 380); _list.Columns.Add("Notes file last seen", 160); _list.Columns.Add("bp.sbc changed", 150);
             ListSort.Enable(_list);
             var bar = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 48, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 10, 4, 0), BackColor = Theme.Panel };
-            var close = Theme.Button("Close"); close.DialogResult = DialogResult.Cancel;
+            var close = Theme.Button("Cancel"); close.DialogResult = DialogResult.Cancel;
             var restore = Theme.Button("Restore selected", true);
             var forget = Theme.Button("Forget selected");
             bar.Controls.Add(close); bar.Controls.Add(restore); bar.Controls.Add(forget);

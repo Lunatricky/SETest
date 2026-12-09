@@ -136,7 +136,7 @@ namespace SEBlueprintOrganizer
             _force = new CheckBox { Text = "Also overwrite PBs whose program is stamped by another project", AutoSize = true, ForeColor = Theme.Txt, Margin = new Padding(0, 4, 0, 0) };
             opts.Controls.Add(_force);
             _reset.CheckedChanged += (o, e) => Preview();
-            _wipe.CheckedChanged += (o, e) => { if (_wipe.Checked && MessageBox.Show(this, "Wipe ALL Custom Data on the script PBs? Other scripts' settings on those PBs are lost (the snapshot keeps them).", Text, MessageBoxButtons.YesNo, MessageBoxIcon.Warning) != DialogResult.Yes) _wipe.Checked = false; Preview(); };
+            _wipe.CheckedChanged += (o, e) => { if (_wipe.Checked && !ChoiceDialog.YesCancel(this, "Wipe ALL Custom Data on the script PBs? Other scripts' settings on those PBs are lost (the snapshot keeps them).", Text, true, "Wipe ALL")) _wipe.Checked = false; Preview(); };
             _force.CheckedChanged += (o, e) => Preview();
 
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 10, 0, 0) };
@@ -331,7 +331,7 @@ namespace SEBlueprintOrganizer
             split.Controls.Add(left, 0, 0);
             split.Controls.Add(right, 1, 0);
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 10, 0, 0) };
-            var close = Theme.Button("Close");
+            var close = Theme.Button("Cancel");
             close.Click += (o, ev) => Close();
             buttons.Controls.Add(close);
             CancelButton = close;

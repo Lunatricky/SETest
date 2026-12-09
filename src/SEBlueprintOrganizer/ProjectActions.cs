@@ -33,7 +33,7 @@ namespace SEBlueprintOrganizer
                 if (!File.Exists(mp))
                 {
                     if (Manifest.FindCsproj(folder) == null &&
-                        MessageBox.Show(owner, "There is no .csproj in " + folder + ". MDK projects keep their manifest next to the .csproj.\n\nUse this folder anyway?", "No .csproj here", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                        !ChoiceDialog.YesCancel(owner, "There is no .csproj in " + folder + ". MDK projects keep their manifest next to the .csproj.\n\nUse this folder anyway?", "No .csproj here", false, "Use this folder"))
                         continue;
                     using (var f = new NewProjectForm(folder, s))
                     {
@@ -56,7 +56,7 @@ namespace SEBlueprintOrganizer
         public static bool Close(IWin32Window owner, AppSettings s, Project p)
         {
             if (p == null) return false;
-            if (MessageBox.Show(owner, "Remove " + p.Code + " · " + p.Name + " from the list?\n\nIt is only removed from this list. No files, blueprints or snapshots are deleted, and its manifest stays in the project folder.", "Remove from list", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return false;
+            if (!ChoiceDialog.OkCancel(owner, "Remove " + p.Code + " · " + p.Name + " from the list?\n\nIt is only removed from this list. No files, blueprints or snapshots are deleted, and its manifest stays in the project folder.", "Remove from list", false, "Remove from list")) return false;
             return s.RemoveProject(p.Code);
         }
     }

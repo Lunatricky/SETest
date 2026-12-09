@@ -26,7 +26,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                                    updates every listed script each blueprint carries in one pass, one snapshot per blueprint.
   bpo static-test <blueprint> [--setup Full] [--code FS]
                                    read-only file check (exit 0 ok, 2 something failed)
-  bpo dupes [--compare-old|--families|--family-counts]  exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
+  bpo dupes [--compare-old|--families|--family-counts|--parts]  exact duplicates (grid hash) and near duplicates (shared grid EntityIds, or >= 30 % of the smaller blueprint's
                                 block EntityIds) and the smaller has >= 50 % of the larger one's blocks; --compare-old lists how the old rule (similar names, blocks within 10 %) differs; --families prints them the way the Duplicates tab lists them (library families that hold a copy, baseline kept, older versions marked); --family-counts is a dry run of the family grouping: families by name vs by grid identity, and what moves. Read-only.
   bpo snapshot <blueprint>      take a snapshot now
   bpo history [--family F]      snapshots in the store, newest first
@@ -76,6 +76,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
                 case "clean-projections": return CleanProjectionsCmd(p, a);
                 case "compare": return CompareCmd(p, a);
                 case "thumb": return ThumbCmd(p, a);
+                case "dialog-audit": return DialogAudit.Run(p.S);
                 case "b5": return B5Cmd(p, a);
                 case "workshop": return WorkshopCmd(p, a);
                 case "find-grids":
@@ -242,6 +243,7 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var idx = LibIndex(p, a);
             if (a.Has("--compare-old")) return CompareDupes(idx);
             var groups = Duplicates.Find(idx.Entries);
+            if (a.Has("--parts")) return PartsCmd(idx, groups);
             if (a.Has("--families")) return DupFamiliesCmd(idx, groups);
             if (a.Has("--family-counts")) return FamilyCountsCmd(idx, groups);
             foreach (var g in groups)
@@ -254,18 +256,48 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             return 0;
         }
 
+        /// <summary>v12, read-only: every blueprint that is only a subgrid / part of a fuller blueprint, and how the Duplicates tab shows it.</summary>
+        static int PartsCmd(BlueprintIndex idx, List<DupGroup> groups)
+        {
+            var entries = idx.Entries.Where(e => e != null).ToList();
+            var links = SubgridParts.Find(entries);
+            var best = SubgridParts.BestLinks(links);
+            var fams = DupFamilies.Build(entries, groups);
+            var rowOf = new Dictionary<string, DupRow>(StringComparer.OrdinalIgnoreCase);
+            foreach (var f in fams) foreach (var r in f.Rows) if (!rowOf.ContainsKey(r.E.Path)) rowOf[r.E.Path] = r;
+            Console.WriteLine("Blueprints: " + entries.Count);
+            Console.WriteLine("Part links (a blueprint that is only a subgrid / part of a fuller one): " + links.Count + "   parts: " + best.Count + "   by grids: " + links.Count(l => l.ByGrids) + "   by block ids: " + links.Count(l => !l.ByGrids));
+            Console.WriteLine();
+            foreach (var l in best.Values.OrderBy(l => l.Whole.Name, StringComparer.OrdinalIgnoreCase).ThenBy(l => l.Part.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                DupRow pr, wr;
+                rowOf.TryGetValue(l.Part.Path, out pr); rowOf.TryGetValue(l.Whole.Path, out wr);
+                Console.WriteLine("  part  " + Trunc(l.Part.RelPath, 44).PadRight(46) + l.Part.Blocks.ToString().PadLeft(6) + " blocks " + l.PartGrids + " grids   " + l.Part.Changed.ToString("yyyy-MM-dd HH:mm"));
+                Console.WriteLine("  full  " + Trunc(l.Whole.RelPath, 44).PadRight(46) + l.Whole.Blocks.ToString().PadLeft(6) + " blocks " + l.WholeGrids + " grids   " + l.Whole.Changed.ToString("yyyy-MM-dd HH:mm"));
+                Console.WriteLine("        " + l.Why + (l.Part.SbcTicks > l.Whole.SbcTicks ? "   (the part is newer)" : ""));
+                Console.WriteLine("        Duplicates tab: part = " + (pr == null ? "not listed" : KindText(pr.Kind) + " in \"" + pr.Family + "\"") + ";  full = " + (wr == null ? "not listed" : KindText(wr.Kind) + " in \"" + wr.Family + "\""));
+                Console.WriteLine();
+            }
+            return 0;
+        }
+
+        static string KindText(DupKind k)
+        {
+            return k == DupKind.Baseline ? "Baseline (kept)" : k == DupKind.Exact ? "Exact duplicate" : k == DupKind.Near ? "Near duplicate" : k == DupKind.Older ? "Older version" : k == DupKind.Part ? "Part of" : "plain version (kept)";
+        }
+
         /// <summary>v10, read-only: the Duplicates tab as text: the library's families that hold a duplicate, copies marked, the baseline kept.</summary>
         static int DupFamiliesCmd(BlueprintIndex idx, List<DupGroup> groups)
         {
             var fams = DupFamilies.Build(idx.Entries, groups);
             foreach (var f in fams)
             {
-                Console.WriteLine(f.Name + "  (" + f.Rows.Count + " versions, " + f.ExactCount + " exact, " + f.NearCount + " near)");
+                Console.WriteLine(f.Name + "  (" + f.Rows.Count + " versions, " + f.ExactCount + " exact, " + f.NearCount + " near" + (f.PartCount > 0 ? ", " + f.PartCount + " part" + (f.PartCount == 1 ? "" : "s") : "") + ")");
                 foreach (var r in f.Rows)
-                    Console.WriteLine("   " + (r.Kind == DupKind.Baseline ? "keep  " : r.Kind == DupKind.Exact ? "EXACT " : r.Kind == DupKind.Near ? "NEAR  " : r.Kind == DupKind.Older ? "older " : "      ") + Trunc(r.E.RelPath, 50).PadRight(52) + r.E.Blocks.ToString().PadLeft(8) + " blocks" + (string.IsNullOrEmpty(r.Why) ? "" : "   " + r.Why));
+                    Console.WriteLine("   " + (r.Kind == DupKind.Baseline ? "keep  " : r.Kind == DupKind.Exact ? "EXACT " : r.Kind == DupKind.Near ? "NEAR  " : r.Kind == DupKind.Older ? "older " : r.Kind == DupKind.Part ? "PART  " : "      ") + Trunc(r.E.RelPath, 50).PadRight(52) + r.E.Blocks.ToString().PadLeft(8) + " blocks" + (string.IsNullOrEmpty(r.Why) ? "" : "   " + r.Why));
             }
             var sel = DupFamilies.AllCandidates(fams);
-            Console.WriteLine(Plural.N(fams.Count, "family", "families") + ", " + Plural.N(sel.Count, "duplicate") + " to select (" + Plural.N(DupFamilies.ExactCandidates(fams).Count, "exact copy", "exact copies") + "); baselines are never selected; " + Plural.N(DupFamilies.AllOlder(fams).Count, "older version") + " more with \"Also select older versions\"");
+            Console.WriteLine(Plural.N(fams.Count, "family", "families") + ", " + Plural.N(sel.Count, "duplicate") + " to select (" + Plural.N(DupFamilies.ExactCandidates(fams).Count, "exact copy", "exact copies") + "); baselines are never selected; " + Plural.N(DupFamilies.AllOlder(fams).Count, "older version") + " more with \"Also select older versions\"" + (fams.Sum(f => f.PartCount) > 0 ? "; " + Plural.N(fams.Sum(f => f.PartCount), "part") + " of a fuller blueprint (not selected)" : ""));
             return 0;
         }
 
@@ -378,13 +410,19 @@ SE Blueprint Organizer (library under BlueprintsDir, any folder depth; snapshots
             var idx = LibIndex(p, a);
             var dirs = a.Pos.Select(x => FindBp(p, idx, x)).ToList();
             if (!a.Has("--yes")) { foreach (var d in dirs) Console.WriteLine("would snapshot and delete " + LibraryScan.RelPath(p.BlueprintsDir, d)); Console.WriteLine("Add --yes to delete."); return 2; }
-            foreach (var d in dirs)
-            {
-                var e = idx.Find(d);
-                var s = LibraryOps.Delete(p.History, d, e == null ? null : e.Family);
-                Console.WriteLine("Deleted " + LibraryScan.RelPath(p.BlueprintsDir, d) + " (snapshot " + s.Id + ")");
-            }
-            return 0;
+            var stop = new BatchStop();
+            BatchResult<string> r;
+            using (CliStop.Watch(stop))
+                r = BatchRun.Run(dirs, d =>
+                {
+                    var e = idx.Find(d);
+                    var s = LibraryOps.Delete(p.History, d, e == null ? null : e.Family);   // snapshot, then delete
+                    return new KeyValuePair<BatchItemState, string>(BatchItemState.Done, "snapshot " + s.Id);
+                }, stop);
+            foreach (var it in r.Items)
+                Console.WriteLine("  " + (it.State == BatchItemState.Done ? "Deleted    " : it.State == BatchItemState.NotStarted ? "not started" : "FAILED     ") + " " + LibraryScan.RelPath(p.BlueprintsDir, it.Item) + (string.IsNullOrEmpty(it.Message) ? "" : " (" + it.Message + ")"));
+            Console.WriteLine("Delete: " + r.Summary("deleted"));
+            return r.Stopped ? 3 : r.Failed > 0 ? 1 : 0;
         }
     }
 }

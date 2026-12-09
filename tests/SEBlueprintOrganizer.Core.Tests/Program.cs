@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -50,6 +50,10 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("HiddenWorkshop", HiddenWorkshopTests),
                 new KeyValuePair<string, Action>("FamilyResolver", FamilyResolverTests),
                 new KeyValuePair<string, Action>("OlderVersions", OlderVersionsTests),
+                new KeyValuePair<string, Action>("SubgridParts", SubgridPartTests),
+                new KeyValuePair<string, Action>("BatchRun", BatchRunTests),
+                new KeyValuePair<string, Action>("BatchAbortPaths", BatchAbortPathTests),
+                new KeyValuePair<string, Action>("TabSearch", TabSearchTests),
                 new KeyValuePair<string, Action>("CdMerge", CdMergeTests),
                 new KeyValuePair<string, Action>("Snapshots (zip)", () => SnapshotTests("zip")),
                 new KeyValuePair<string, Action>("Snapshots (7z)", () => SnapshotTests("7z")),

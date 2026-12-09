@@ -48,6 +48,9 @@ namespace SEBlueprintOrganizer
         string _tab = "lib";
         SearchBox _searchBox;
         ToolStripStatusLabel _status, _statusRight;
+        ToolStripButton _abortBtn;
+        /// <summary>v12: the stop request of the batch that is running (delete, clear nested projections), null when none.</summary>
+        internal BatchStop _batchStop;
 
         // library
         ListBox _scripts;
@@ -293,7 +296,9 @@ namespace SEBlueprintOrganizer
             var ss = new StatusStrip { BackColor = Theme.Side, ForeColor = Theme.Dim, Renderer = new ToolStripProfessionalRenderer(new DarkColors()), SizingGrip = false };
             _status = new ToolStripStatusLabel { Spring = true, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Theme.Dim };
             _statusRight = new ToolStripStatusLabel { ForeColor = Theme.Dim };
-            ss.Items.Add(_status); ss.Items.Add(_statusRight);
+            _abortBtn = new ToolStripButton("Abort") { Visible = false, ForeColor = Theme.Bad, DisplayStyle = ToolStripItemDisplayStyle.Text, ToolTipText = "Stop after the blueprint that is being worked on now. It finishes (snapshot first), the others are not started." };
+            _abortBtn.Click += (o, e) => { if (_batchStop != null) { _batchStop.Request(); _abortBtn.Enabled = false; _abortBtn.Text = "Stopping…"; } };
+            ss.Items.Add(_status); ss.Items.Add(_abortBtn); ss.Items.Add(_statusRight);
 
             _content = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Bg };
             BuildBanner();
@@ -395,14 +400,18 @@ namespace SEBlueprintOrganizer
             Library.AssignCodes(Entries, S.Projects);
             Dups = Duplicates.Find(Entries);
             FamPlace = FamilyResolver.Resolve(Entries, Dups);   // v11: one family resolution for the library table and the Duplicates tab
+            Parts = SubgridParts.BestLinks(SubgridParts.Find(Entries));   // v12: blueprints that are only a subgrid / part of a fuller one
             _dupStatus.Clear();
             foreach (var g in Dups)
                 foreach (var m in g.Members)
                 {
-                    if (m.Baseline) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = DupTicks.BaselineStatus(g); continue; }
+                    if (m.Baseline && !Parts.ContainsKey(m.E.Path ?? "")) { if (!_dupStatus.ContainsKey(m.E.Path)) _dupStatus[m.E.Path] = DupTicks.BaselineStatus(g); continue; }
+                    PartLink pl;
+                    if (Parts.TryGetValue(m.E.Path ?? "", out pl)) { _dupStatus[m.E.Path] = "Part of " + pl.Whole.Name; continue; }
                     _dupStatus[m.E.Path] = g.Exact ? "Exact duplicate" : "Near duplicate";
                 }
-            _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline)) + ")";
+            foreach (var pl in Parts.Values) if (!_dupStatus.ContainsKey(pl.Part.Path)) _dupStatus[pl.Part.Path] = "Part of " + pl.Whole.Name;
+            _tabButtons["dup"].Text = Dups.Count == 0 ? "Duplicates" : "Duplicates (" + Dups.Sum(g => g.Members.Count(m => !m.Baseline && !Parts.ContainsKey(m.E.Path ?? ""))) + ")";
             var nested = ProjectionsLibrary.WithNested(Entries).Count;
             _tabButtons["proj"].Text = nested == 0 ? "Projections" : "Projections (" + nested + ")";
             if (_tab == "proj") RebuildProjections();
@@ -420,6 +429,8 @@ namespace SEBlueprintOrganizer
         }
 
         /// <summary>v11: where each blueprint sits in the family grouping (its own family, or the family of the grid it matches).</summary>
+        /// <summary>v12: part path -> the fuller blueprint it is only a subgrid / part of.</summary>
+        internal Dictionary<string, PartLink> Parts = new Dictionary<string, PartLink>(StringComparer.OrdinalIgnoreCase);
         internal Dictionary<string, FamilyPlacement> FamPlace = new Dictionary<string, FamilyPlacement>(StringComparer.OrdinalIgnoreCase);
         internal string FamilyOf(BpEntry e) { return FamilyResolver.FamilyOf(FamPlace, e); }
         internal FamilyPlacement PlacementOf(BpEntry e) { FamilyPlacement p; return e != null && e.Path != null && FamPlace.TryGetValue(e.Path, out p) ? p : null; }
@@ -746,8 +757,8 @@ namespace SEBlueprintOrganizer
         void RemoveWorkshopScript(WorkshopScript w)
         {
             if (w == null) return;
-            if (MessageBox.Show(this, "Remove \"" + w.Title + "\" (workshop " + w.Id + ") from the list?\n\nIt is only hidden in this list. The Steam workshop folder, your blueprints and the links recorded in their notes files are not touched. Tools > Show hidden Workshop scripts brings it back.",
-                "Remove from list", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, "Remove \"" + w.Title + "\" (workshop " + w.Id + ") from the list?\n\nIt is only hidden in this list. The Steam workshop folder, your blueprints and the links recorded in their notes files are not touched. Tools > Show hidden Workshop scripts brings it back.",
+                "Remove from list", false, "Remove from list")) return;
             var wasFilter = _view.WorkshopIds.Contains(w.Id);
             if (wasFilter) _view.ToggleWorkshop(w.Id);
             S.HideWorkshop(w.Id);
@@ -1286,7 +1297,7 @@ namespace SEBlueprintOrganizer
             var msg = e.RelPath + "\n\n" + B5.Describe(st, sbcT, b5T) +
                       "\n\nThe app cannot write a valid bp.sbcB5 itself (it is the game's protobuf format), so it only removes the stale one.\n\n" +
                       "The whole folder is snapshotted to .history first; Restore in the History tab puts the old B5 back. bp.sbc is not changed.\n\nDelete the stale bp.sbcB5?";
-            if (MessageBox.Show(this, msg, "Delete stale bp.sbcB5", MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, msg, "Delete stale bp.sbcB5", true, "Snapshot and delete")) return;
             Bg("Deleting stale bp.sbcB5 of " + e.Name, () => B5.DeleteStale(H, e.Path, e.Family), r =>
             {
                 SetStatus(e.Name + ": " + r.Message);
@@ -1305,14 +1316,51 @@ namespace SEBlueprintOrganizer
         {
             if (list.Count == 0) return;
             var names = string.Join("\n", list.Take(12).Select(e => "  " + e.RelPath)) + (list.Count > 12 ? "\n  … and " + (list.Count - 12) + " more" : "");
-            if (MessageBox.Show(this, "Snapshot and delete " + Plural.N(list.Count, "blueprint") + "?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
-                AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!ChoiceDialog.YesCancel(this, "Snapshot and delete " + Plural.N(list.Count, "blueprint") + "?\n\n" + names + "\n\nEach one is snapshotted to .history first (restore from the History tab). There are no other guards.",
+                AppTitle, true, "Snapshot and delete")) return;
+            var stop = BeginBatch();
             Bg("Deleting " + Plural.N(list.Count, "blueprint"), () =>
             {
-                var done = 0;
-                foreach (var e in list) { LibraryOps.Delete(H, e.Path, e.Family); done++; Progress("Deleted " + done + " of " + list.Count); }
-                return done;
-            }, n => { SetStatus("Deleted " + Plural.N(n, "blueprint") + "; snapshots in " + H.Root); if (_detailEntry != null && list.Any(x => x.Path == _detailEntry.Path)) CloseDetail(); RefreshIndex(); });
+                return BatchRun.Run(list, e =>
+                {
+                    LibraryOps.Delete(H, e.Path, e.Family);   // snapshot, then delete: one blueprint is all or nothing
+                    return new KeyValuePair<BatchItemState, string>(BatchItemState.Done, "deleted");
+                }, stop, (i, n, e) => Progress("Deleting " + i + " of " + n + ": " + e.RelPath));
+            }, r =>
+            {
+                EndBatch();
+                var text = "Delete: " + r.Summary("deleted") + "; snapshots in " + H.Root;
+                SetStatus(text);
+                if (_detailEntry != null && r.Items.Any(x => x.State == BatchItemState.Done && x.Item.Path == _detailEntry.Path)) CloseDetail();
+                RefreshIndex();
+                ShowBatchSummary("Snapshot and delete", text, r.Items.Where(x => x.State != BatchItemState.Done).Select(x => KindWord(x.State) + "  " + x.Item.RelPath + (string.IsNullOrEmpty(x.Message) ? "" : "  (" + x.Message + ")")));
+            });
+        }
+
+        // ---------- v12: abortable batches ----------
+
+        internal BatchStop BeginBatch()
+        {
+            _batchStop = new BatchStop();
+            if (_abortBtn != null) { _abortBtn.Text = "Abort"; _abortBtn.Enabled = true; _abortBtn.Visible = true; }
+            return _batchStop;
+        }
+
+        internal void EndBatch()
+        {
+            _batchStop = null;
+            if (_abortBtn != null) _abortBtn.Visible = false;
+        }
+
+        internal static string KindWord(BatchItemState s)
+        {
+            return s == BatchItemState.Done ? "done       " : s == BatchItemState.NotStarted ? "not started" : s == BatchItemState.Failed ? "failed     " : "skipped    ";
+        }
+
+        internal void ShowBatchSummary(string title, string text, IEnumerable<string> lines)
+        {
+            var l = lines.ToList();
+            MessageBox.Show(this, text + (l.Count > 0 ? "\n\n" + string.Join("\n", l.Take(20)) + (l.Count > 20 ? "\n… and " + (l.Count - 20) + " more" : "") : ""), title, MessageBoxButtons.OK, MessageBoxIcon.Information);
         }
 
         internal static string FmtSize(long b)

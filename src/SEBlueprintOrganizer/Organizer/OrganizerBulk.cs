@@ -102,7 +102,7 @@ namespace SEBlueprintOrganizer
                        "Clearing removes only those (projections held by the blueprint's own projectors stay; the projector blocks and their settings stay too). The size is an estimate from the block counts."
             });
             var bar = new FlowLayoutPanel { AutoSize = true, WrapContents = false, BackColor = Theme.Bg, Margin = new Padding(0, 4, 0, 0) };
-            _projSearch = new SearchBox("Search name or folder", "Search blueprints with nested projections") { Width = 260, Margin = new Padding(0, 4, 12, 0) };
+            _projSearch = new SearchBox("Search name, family or folder", "Search blueprints with nested projections") { Width = 260, Margin = new Padding(0, 4, 12, 0) };
             var projTimer = new Timer { Interval = 200 };
             projTimer.Tick += (o, e) => { projTimer.Stop(); _projQuery = _projSearch.Text.Trim(); RebuildProjections(); };
             _projSearch.TextChanged += (o, e) => { projTimer.Stop(); projTimer.Start(); };
@@ -225,7 +225,7 @@ namespace SEBlueprintOrganizer
         {
             var q = _projQuery ?? "";
             return ProjectionsLibrary.WithNested(Entries)
-                .Where(e => q.Length == 0 || (e.Name ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 || (e.RelPath ?? "").IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                .Where(e => TabSearch.Matches(q, e.Name, e.RelPath, FamilyOf(e), LibraryScan.FolderOf(e.RelPath) == "" ? "local" : LibraryScan.FolderOf(e.RelPath)))   // v12: name, family, folder
                 .OrderByDescending(e => e.NestedProjBytesEstimate).ThenBy(e => e.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
 
@@ -266,10 +266,11 @@ namespace SEBlueprintOrganizer
             if (list.Count == 0 || _projBusy > 0) return;
             var est = list.Sum(e => e.NestedProjBytesEstimate);
             var names = string.Join("\n", list.Take(12).Select(e => "• " + (e.RelPath ?? e.Name) + "  (" + Plural.N(e.NestedProj, "nested projection") + ")"));
-            if (MessageBox.Show(this, "Clear the nested projections of " + Plural.N(list.Count, "blueprint") + " (about " + BlueprintIndex.FormatBytes(est) + ")?\n\n" + names + (list.Count > 12 ? "\n… +" + (list.Count - 12) + " more" : "") +
+            if (!ChoiceDialog.OkCancel(this, "Clear the nested projections of " + Plural.N(list.Count, "blueprint") + " (about " + BlueprintIndex.FormatBytes(est) + ")?\n\n" + names + (list.Count > 12 ? "\n… +" + (list.Count - 12) + " more" : "") +
                 "\n\nOnly projections inside projected grids go; the projectors stay. Each blueprint gets one snapshot in .history first, is checked afterwards and restored if the check fails.",
-                "Clear nested projections", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+                "Clear nested projections", true, "Clear nested projections")) return;
             _projBusy++;
+            var stop = BeginBatch();
             UpdateProjButton();
             _projBar.Minimum = 0; _projBar.Maximum = list.Count; _projBar.Value = 0; _projBar.Visible = true;
             _projSummary.Text = "Clearing 0 of " + list.Count + "…"; _projSummary.Visible = true;
@@ -277,17 +278,19 @@ namespace SEBlueprintOrganizer
             {
                 long before = 0, after = 0;
                 foreach (var e in list) before += SizeOf(e.Path);
-                var res = ProjectionsLibrary.CleanNested(H, list, false, (i, n, t) =>
+                var res = ProjectionsLibrary.CleanNestedBatch(H, list, false, (i, n, t) =>
                 {
                     try { BeginInvoke((Action)(() => { _projBar.Value = Math.Min(_projBar.Maximum, i); _projSummary.Text = "Clearing " + i + " of " + n + ": " + t; })); } catch { }
-                });
+                }, stop);
                 foreach (var e in list) after += SizeOf(e.Path);
-                return new KeyValuePair<List<KeyValuePair<BpEntry, WriteOutcome>>, long>(res, before - after);
+                return new KeyValuePair<BatchResult<BpEntry>, long>(res, before - after);
             }, done =>
             {
                 _projBusy--;
+                EndBatch();
                 _projBar.Visible = false;
-                var res = done.Key;
+                var batch = done.Key;
+                var res = batch.Items.Where(i => i.Outcome != null).Select(i => new KeyValuePair<BpEntry, WriteOutcome>(i.Item, i.Outcome)).ToList();
                 int ok = res.Count(r => r.Value.Ok && r.Value.Status != "Unchanged"), same = res.Count(r => r.Value.Status == "Unchanged"), bad = res.Count(r => !r.Value.Ok);
                 _projSummary.Text = "Cleared nested projections in " + Plural.N(ok, "blueprint") + (done.Value > 0 ? ", " + BlueprintIndex.FormatBytes(done.Value) + " smaller" : "") + (same > 0 ? "; " + same + " had none left" : "") + (bad > 0 ? "; " + bad + " failed (restored from the snapshot)" : "") + ". Snapshots are in .history.";
                 _projSummary.ForeColor = bad > 0 ? Theme.Warn : Theme.Ok; _projSummary.Visible = _projSummary.Text.Length > 0;
@@ -300,6 +303,9 @@ namespace SEBlueprintOrganizer
                 }
                 RefreshIndex();
                 UpdateProjButton();
+                var sum = "Clear nested projections: " + batch.Summary("cleared");
+                _projSummary.Text = sum + "  ·  " + _projSummary.Text; _projSummary.Visible = true;
+                ShowBatchSummary("Clear nested projections", sum, batch.Items.Where(x => x.State != BatchItemState.Done).Select(x => KindWord(x.State) + "  " + (x.Item.RelPath ?? x.Item.Name) + (string.IsNullOrEmpty(x.Message) ? "" : "  (" + x.Message + ")")));
             });
         }
 
@@ -329,9 +335,13 @@ namespace SEBlueprintOrganizer
             go.Click += (o, e) => DialogResult = DialogResult.OK;
             var clean = Theme.Button("Clean up first", true); clean.Margin = new Padding(8, 0, 0, 0); clean.AccessibleName = "Clean up first";
             clean.Click += (o, e) => DialogResult = DialogResult.Yes;
-            bar.Controls.Add(clean); bar.Controls.Add(go);
+            var cancel = Theme.Button("Cancel"); cancel.Margin = new Padding(8, 0, 0, 0); cancel.AccessibleName = "Cancel";
+            new ToolTip().SetToolTip(cancel, "Do nothing and go back (Esc)");
+            cancel.Click += (o, e) => DialogResult = DialogResult.Cancel;
+            // the app's existing order (right-to-left flow, first added = rightmost): Cancel at the right, then the actions
+            bar.Controls.Add(cancel); bar.Controls.Add(clean); bar.Controls.Add(go);
             Controls.Add(sub); Controls.Add(msg); Controls.Add(bar);
-            AcceptButton = clean; CancelButton = null;
+            AcceptButton = clean; CancelButton = cancel;
             KeyPreview = true;
             KeyDown += (o, e) => { if (e.KeyCode == Keys.Escape) DialogResult = DialogResult.Cancel; };
         }
@@ -433,8 +443,8 @@ namespace SEBlueprintOrganizer
             _link = Theme.Button("Record links only"); _link.AccessibleName = "Record links only";
             new ToolTip().SetToolTip(_link, "Record in each blueprint's notes file (bpo-notes.json) which workshop script the selected PBs run. Nothing in bp.sbc changes.");
             _link.Click += (o, e) => Confirm(true);
-            var close = Theme.Button("Close"); close.Click += (o, e) => DialogResult = DialogResult.Cancel;
-            bottom.Controls.Add(_update); bottom.Controls.Add(_link); bottom.Controls.Add(close); bottom.Controls.Add(_count);
+            var close = Theme.Button("Cancel"); close.Click += (o, e) => DialogResult = DialogResult.Cancel; close.AccessibleName = "Cancel";
+            bottom.Controls.Add(close); bottom.Controls.Add(_update); bottom.Controls.Add(_link); bottom.Controls.Add(_count);
             CancelButton = close;
             Controls.Add(_g); Controls.Add(bottom); Controls.Add(top);
             Fill();
@@ -545,7 +555,7 @@ namespace SEBlueprintOrganizer
                        "\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
                        (linkOnly ? "\n\nOnly bpo-notes.json changes; bp.sbc, PB names and Custom Data stay as they are (a snapshot of the blueprint is taken first)."
                                  : "\n\nEach blueprint gets one snapshot in .history before it is written, is checked afterwards and restored if the check fails.");
-            if (MessageBox.Show(this, text, linkOnly ? "Record links only" : "Update scripts in selected", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, text, linkOnly ? "Record links only" : "Update scripts in selected", false, linkOnly ? "Record links only" : "Update")) return;
             Picks = c;
             DialogResult = linkOnly ? DialogResult.Yes : DialogResult.OK;
         }

@@ -1,4 +1,4 @@
-# In-process window captures of the organizer for review, run against the bpo-selftest sandbox
+﻿# In-process window captures of the organizer for review, run against the bpo-selftest sandbox
 # (run tools\bpo-selftest.ps1 first). Uses the sandbox settings only and never presses a button that writes.
 # Expects a sandbox blueprint named Bushy carrying FS (the self-test creates it).
 param([string]$App = "$env:TEMP\bpo-sandbox\app", [string]$Out = "$env:TEMP\bpo-shots")
@@ -857,5 +857,63 @@ V11Check 'C1: Projections: the right-click menu acts on the highlighted' ((MenuH
 Shot $f '87-projections-multi-select'
 Call $f 'ShowTab' @('lib'); Pump 500
 
+# ============ v12: subgrid parts, search on Duplicates / History / Projections, abort, Cancel on every dialog (prepared, not run this round) ============
+function V12Check($name, [bool]$ok) { if (-not $ok) { throw "v12 check failed: $name" }; Write-Host "ok  $name" }
+function ButtonsOf($root) { $res = @(); foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button]) { $res += $c }; $res += ButtonsOf $c }; $res }
+
+# --- 1: subgrid part in the Duplicates tab
+Call $f 'ShowTab' @('dup'); Pump 1200
+$dg = (Get $f '_dupGrid').psobject.BaseObject
+$partRows = @($dg.Rows | ? { $_.Tag -ne $null -and $_.Tag.GetType().Name -eq 'DupRow' -and $_.Tag.Kind.ToString() -eq 'Part' })
+V12Check 'v12: the Duplicates tab has a "Part of" row (the newer hinge part)' ($partRows.Count -ge 1)
+V12Check 'v12: the part row says "Part of Turret 4 railgun"' (@($partRows | ? { $_.Cells['dup'].Value -eq 'Part of Turret 4 railgun' }).Count -ge 1)
+V12Check 'v12: the part row says "only the subgrid of ..." in Why' (@($partRows | ? { $_.Cells['why'].Value -like 'only the subgrid*1 of 3 grids*' }).Count -ge 1)
+V12Check 'v12: the part is not selectable' (@($partRows | ? { $_.Tag.CanSelect }).Count -eq 0)
+$fullRow = @($dg.Rows | ? { $_.Tag -ne $null -and $_.Tag.GetType().Name -eq 'DupRow' -and $_.Tag.E.Name -eq 'Turret 4 railgun' })
+V12Check 'v12: the full (older) turret is the baseline' ($fullRow.Count -ge 1 -and $fullRow[0].Tag.Kind.ToString() -eq 'Baseline')
+Shot $f '88-duplicates-part-of-full-turret'
+
+# --- 2: search boxes on Duplicates, History, Projections
+$dupPanel = (Get $f '_dupPanel').psobject.BaseObject
+$ds = (Get $f '_dupSearch').psobject.BaseObject
+V12Check 'v12: Duplicates tab has the shared SearchBox' ($ds -ne $null -and $ds.GetType().Name -eq 'SearchBox')
+$rowsBefore = $dg.Rows.Count
+$ds.Text = 'turret'; Pump 800
+V12Check 'v12: Duplicates search narrows the rows' ($dg.Rows.Count -lt $rowsBefore)
+V12Check 'v12: the ✕ shows while there is text' ($ds.ClearVisible)
+Shot $f '89-duplicates-search'
+$ds.ClearAndFocus(); Pump 800
+V12Check 'v12: the ✕ clears the search and all rows are back' ($dg.Rows.Count -eq $rowsBefore)
+Call $f 'ShowTab' @('hist'); Call $f 'LoadHistory' @(); Pump 1500
+$hs = (Get $f '_histSearch').psobject.BaseObject; $hg = (Get $f '_histGrid').psobject.BaseObject
+V12Check 'v12: History tab has the shared SearchBox' ($hs -ne $null -and $hs.GetType().Name -eq 'SearchBox')
+$hb = $hg.Rows.Count; $hs.Text = 'delete'; Pump 800
+V12Check 'v12: History search (action text) narrows the rows' ($hg.Rows.Count -le $hb)
+Shot $f '90-history-search'
+$hs.ClearAndFocus(); Pump 600
+Call $f 'ShowTab' @('proj'); Pump 1000
+$ps = (Get $f '_projSearch').psobject.BaseObject
+V12Check 'v12: Projections search box is the shared SearchBox' ($ps.GetType().Name -eq 'SearchBox')
+
+# --- abort: the button is in the status strip and hidden while no batch runs
+$ab = (Get $f '_abortBtn').psobject.BaseObject
+V12Check 'v12: an Abort button exists and is hidden while no batch runs' ($ab -ne $null -and -not $ab.Available)
+
+# --- Cancel on every dialog that offers actions
+$dialogs = @()
+$dialogs += [Activator]::CreateInstance($exe.GetType('SEBlueprintOrganizer.CleanupAdviceDialog'), $BF, $null, @([Activator]::CreateInstance($core.GetType('SEBlueprintOrganizer.Core.CleanupAdvice'))), $null)
+$audit = $exe.GetType('SEBlueprintOrganizer.DialogAudit')
+foreach ($d in $dialogs) {
+  $prob = $audit.GetMethod('Problem', $BF).Invoke($null, @($d.psobject.BaseObject))
+  V12Check ('v12: Clean up first? dialog has a Cancel button and Esc/✕ = Cancel' + $(if ($prob) { " ($prob)" } else { '' })) ($prob -eq $null)
+  $bs = @(ButtonsOf $d.psobject.BaseObject | % { $_.Text })
+  V12Check 'v12: Clean up first? dialog buttons: Cancel, Clean up first, Continue anyway' (($bs -contains 'Cancel') -and ($bs -contains 'Clean up first') -and ($bs -contains 'Continue anyway'))
+  $d.psobject.BaseObject.StartPosition = 'Manual'; $d.psobject.BaseObject.Location = New-Object System.Drawing.Point -20000, 100
+  $d.psobject.BaseObject.Show(); Pump 400
+  Shot $d.psobject.BaseObject '91-cleanup-advice-cancel'
+  $d.psobject.BaseObject.Close()
+}
+
+Call $f 'ShowTab' @('lib'); Pump 500
 Write-Host ("shots in $Out")
 $f.Close(); Pump 500

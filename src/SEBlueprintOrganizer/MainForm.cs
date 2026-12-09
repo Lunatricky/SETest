@@ -475,7 +475,7 @@ namespace SEBlueprintOrganizer
                 return;
             }
             if (CdMode == CustomDataMode.WipeAll &&
-                MessageBox.Show(this, "This empties the Custom Data of EVERY block in the blueprint, including other scripts' settings and GPS libraries.\n\nTo remove only " + d.Code + "'s own sections, unselect \"Wipe ALL\" and keep \"Clear this script's Custom Data\".\n\nWipe everything?", "Wipe ALL Custom Data?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                !ChoiceDialog.YesCancel(this, "This empties the Custom Data of EVERY block in the blueprint, including other scripts' settings and GPS libraries.\n\nTo remove only " + d.Code + "'s own sections, unselect \"Wipe ALL\" and keep \"Clear this script's Custom Data\".\n\nWipe everything?", "Wipe ALL Custom Data?", true, "Wipe everything"))
                 return;
             var mode = CdMode;
             Cursor = Cursors.WaitCursor;
@@ -512,7 +512,7 @@ namespace SEBlueprintOrganizer
                 if (dr != DialogResult.OK || f.Selected == null) return;
                 var name = f.Selected;
                 if (!name.StartsWith(S.TestPrefix, StringComparison.OrdinalIgnoreCase) &&
-                    MessageBox.Show(this, "\"" + name + "\" is not a " + S.TestPrefix + " blueprint.\nPush " + code + " into it anyway? A backup is made first.", "Push to a regular blueprint?", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    !ChoiceDialog.YesCancel(this, "\"" + name + "\" is not a " + S.TestPrefix + " blueprint.\nPush " + code + " into it anyway? A backup is made first.", "Push to a regular blueprint?", false, "Push anyway"))
                     return;
                 PushInteractive(Path.Combine(P.BlueprintsDir, name));
             }

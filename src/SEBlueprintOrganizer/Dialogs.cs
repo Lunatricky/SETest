@@ -320,8 +320,8 @@ namespace SEBlueprintOrganizer
                     catch (CopyExistsException ex)
                     {
                         var name = Path.GetFileName(ex.DestDir);
-                        if (MessageBox.Show(this, "\"" + name + "\" already exists.\nReplace it? A backup of the existing copy is made first. The original blueprint is not changed.",
-                            "Replace existing test copy?", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                        if (!ChoiceDialog.YesCancel(this, "\"" + name + "\" already exists.\nReplace it? A backup of the existing copy is made first. The original blueprint is not changed.",
+                            "Replace existing test copy?", true, "Replace"))
                             return;
                         r = _pusher.CopyToTest(src, d.Code, d.Setup, true);
                     }
@@ -586,9 +586,8 @@ namespace SEBlueprintOrganizer
                 body = others.Count + " programmable blocks in " + bp.Name + " hold another script:\n\n"
                     + string.Join("\n", others.Select(p => "    " + p.DisplayName + "  —  " + p.StampText))
                     + "\n\nOverwrite all of them with " + code + "?";
-            return MessageBox.Show(_owner, body,
-                others.Count == 1 ? "Overwrite another script?" : "Overwrite other scripts?",
-                MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) == DialogResult.Yes;
+            return ChoiceDialog.YesCancel(_owner, body,
+                others.Count == 1 ? "Overwrite another script?" : "Overwrite other scripts?", true, "Overwrite");
         }
     }
 }

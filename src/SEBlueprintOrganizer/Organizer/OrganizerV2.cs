@@ -78,7 +78,7 @@ namespace SEBlueprintOrganizer
             {
                 if (d.ShowDialog(this) != DialogResult.OK) return;
                 var file = d.FileName;
-                if (MessageBox.Show(this, "Replace thumb.png of " + e.Name + " with\n" + file + "?\n\nThe folder is snapshotted first." + (Thumbs.IsPng(file) ? "" : "\nThe picture is converted to PNG."), AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
+                if (!ChoiceDialog.YesCancel(this, "Replace thumb.png of " + e.Name + " with\n" + file + "?\n\nThe folder is snapshotted first." + (Thumbs.IsPng(file) ? "" : "\nThe picture is converted to PNG."), AppTitle, false, "Replace")) return;
                 Bg("Setting thumbnail of " + e.Name, () =>
                 {
                     var png = file;
@@ -116,7 +116,7 @@ namespace SEBlueprintOrganizer
             {
                 SetStatus(r.Message);
                 if (!r.Written) MessageBox.Show(this, r.Message, AppTitle, MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                else if (MessageBox.Show(this, r.Message + "\n\nOpen the folder?", AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Information) == DialogResult.Yes)
+                else if (ChoiceDialog.YesCancel(this, r.Message + "\n\nOpen the folder?", AppTitle, false, "Open the folder"))
                     try { System.Diagnostics.Process.Start("explorer.exe", "/select,\"" + r.Output + "\""); } catch { }
             });
         }
@@ -322,7 +322,7 @@ namespace SEBlueprintOrganizer
                 else if (_g.Columns[ev.ColumnIndex].Name == "depth" && r.Nested) ev.CellStyle.ForeColor = Theme.Warn;
             };
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            var close = Theme.Button("Close"); close.Click += (o, ev) => Close();
+            var close = Theme.Button("Cancel"); close.Click += (o, ev) => Close();
             _nested = Theme.Button("Clear nested projections", true);
             _nested.Click += (o, ev) => Run(ProjectionClean.Nested, null);
             _checked = Theme.Button("Clear selected projections");
@@ -373,7 +373,7 @@ namespace SEBlueprintOrganizer
             if (plan.Count == 0) return;
             var msg = "Clear " + Plural.N(plan.Count, "projection") + " in " + E.Name + "?\n\n" + string.Join("\n", plan.Take(12).Select(r => "  #" + r.Index + " " + r.Name + (r.Nested ? "  (in " + r.Grid + ")" : "") + "  " + r.ProjectedBlocks.ToString("N0") + " blocks"))
                       + (plan.Count > 12 ? "\n  …" : "") + "\n\nThe blueprint is snapshotted to .history first. PBs inside those projections go with them.";
-            if (MessageBox.Show(this, msg, OrganizerForm.AppTitle, MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+            if (!ChoiceDialog.YesCancel(this, msg, OrganizerForm.AppTitle, true, "Clear projections")) return;
             F.Bg("Clearing projections in " + E.Name, () => Projections.Clean(F.H, E.Path, mode, sel, false, E.Family), r =>
             {
                 F.SetStatus(r.ToString());
@@ -445,7 +445,7 @@ namespace SEBlueprintOrganizer
             _report = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, BackColor = Theme.LogBg, ForeColor = Theme.Txt, Font = Theme.Mono, BorderStyle = BorderStyle.None };
             split.Panel1.Controls.Add(_g); split.Panel2.Controls.Add(_report);
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
-            var close = Theme.Button("Close"); close.Click += (o, ev) => Close();
+            var close = Theme.Button("Cancel"); close.Click += (o, ev) => Close();
             var copy = Theme.Button("Copy report"); copy.Click += (o, ev) => { if (_report.Text.Length > 0) Clipboard.SetText(_report.Text); };
             bottom.Controls.Add(close); bottom.Controls.Add(copy);
             CancelButton = close;

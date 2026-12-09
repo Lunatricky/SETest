@@ -123,7 +123,7 @@ namespace SEBlueprintOrganizer
                 }
                 if (dr != DialogResult.OK || f.Selected == null || code == null) { RefreshPush(); return; }
                 var name = f.Selected;
-                if (MessageBox.Show(this, "Push " + code + " into \"" + name + "\"? A backup is made first.", "Push", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                if (!ChoiceDialog.YesCancel(this, "Push " + code + " into \"" + name + "\"? A backup is made first.", "Push", false, "Push")) return;
                 PushInteractive(Path.Combine(P.BlueprintsDir, name));
             }
         }

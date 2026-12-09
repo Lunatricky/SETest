@@ -1,4 +1,4 @@
-<#
+﻿<#
   SE Blueprint Organizer sandbox self-test (CLI). Never writes a real blueprint, manifest or recipe:
    - copies the built exe to %TEMP%\bpo-sandbox\app with its own data\settings.json (BlueprintsDir = sandbox\Blueprints\local,
      history = sandbox\Blueprints\.history, IngameScriptsDir = sandbox\scripts),
@@ -26,10 +26,17 @@ $fsProj = "$env:USERPROFILE\source\repos\FlightSystems\Flight Systems"
 $fsDeploy = "$env:APPDATA\SpaceEngineers\IngameScripts\local\Flight Systems\script.cs"
 $sources = @('Bushy nuke trigger script', 'H2 Missile_1', 'chip', 'chip_1')
 $Exe = (Resolve-Path $Exe).Path
-foreach ($b in $sources) { if (-not (Test-Path "$realBp\$b\bp.sbc")) { throw "source blueprint not found: $b" } }
+# v12: a source blueprint that is no longer in the real library (H2 Missile_1 was deleted there) is taken from a saved fixture copy instead
+$fixtureBp = Join-Path $env:TEMP 'bpo-fixtures'
+$srcOf = @{}
+foreach ($b in $sources) {
+  if (Test-Path "$realBp\$b\bp.sbc") { $srcOf[$b] = "$realBp\$b" }
+  elseif (Test-Path "$fixtureBp\$b\bp.sbc") { $srcOf[$b] = "$fixtureBp\$b"; Write-Host "note: '$b' is not in the real library any more; using the fixture copy $fixtureBp\$b" }
+  else { throw "source blueprint not found: $b" }
+}
 $realHist = "$env:APPDATA\SpaceEngineers\Blueprints\.history"
 $histBefore = if (Test-Path $realHist) { (Get-ChildItem $realHist -Recurse -File | ForEach-Object { $_.FullName + '|' + $_.Length }) -join "`n" } else { '' }
-$before = @{}; foreach ($b in $sources) { Get-ChildItem "$realBp\$b" -File | ForEach-Object { $before[$_.FullName] = Hash $_.FullName } }
+$before = @{}; foreach ($b in $sources) { Get-ChildItem $srcOf[$b] -File | ForEach-Object { $before[$_.FullName] = Hash $_.FullName } }
 
 # ---------------- sandbox ----------------
 $sb = Join-Path $env:TEMP 'bpo-sandbox'
@@ -57,12 +64,12 @@ WriteJson ([ordered]@{
 }) "$sb\app\data\settings.json"
 $x = "$sb\app\SEBlueprintOrganizer.exe"
 New-Item -ItemType Directory "$local\Ships", "$local\Drones", "$local\Missiles", "$local\Weapons\Old" -Force | Out-Null
-Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy" -Recurse
-Copy-Item "$realBp\Bushy nuke trigger script" "$local\Drones\Survey Drone" -Recurse
-Copy-Item "$realBp\H2 Missile_1" "$local\Missiles\H2 Missile_1" -Recurse
-Copy-Item "$realBp\chip" "$local\Weapons\chip" -Recurse
-Copy-Item "$realBp\chip_1" "$local\Weapons\chip_1" -Recurse
-Copy-Item "$realBp\chip" "$local\Weapons\Old\chip copy" -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" "$local\Ships\Bushy" -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" "$local\Drones\Survey Drone" -Recurse
+Copy-Item $srcOf['H2 Missile_1'] "$local\Missiles\H2 Missile_1" -Recurse
+Copy-Item "$($srcOf['chip'])" "$local\Weapons\chip" -Recurse
+Copy-Item "$($srcOf['chip_1'])" "$local\Weapons\chip_1" -Recurse
+Copy-Item "$($srcOf['chip'])" "$local\Weapons\Old\chip copy" -Recurse
 Write-Host "Sandbox: $sb  (format $Format)"
 
 # ---------------- library ----------------
@@ -189,7 +196,7 @@ $r = Run @('delete', 'Weapons/Old/chip copy', '--yes')
 Check "delete with snapshot" ($r.Code -eq 0 -and -not (Test-Path "$local\Weapons\Old\chip copy") -and $r.Out -match 'snapshot') $r.Out
 
 # ---------------- v2: Assign script (untagged PBs) ----------------
-Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy v2test" -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" "$local\Ships\Bushy v2test" -Recurse
 $v2 = "$local\Ships\Bushy v2test\bp.sbc"
 $r = Run @('pbs', 'Ships/Bushy v2test')
 Check "pbs lists an untagged PB" ($r.Code -eq 0 -and $r.Out -match '#0\s' -and $r.Out -match 'untagged') $r.Out
@@ -281,9 +288,9 @@ $r = Run @('deleted')
 Check "deleted lists the .history delete snapshots only (no legacy archive)" ($r.Code -eq 0 -and $r.Out -notmatch '(?i)legacy|_setest-backup|ARCHIVE MISSING') $r.Out
 Check "no _setest-backup folder was created" (-not (Test-Path "$sb\Blueprints\_setest-backup"))
 # left untagged for the GUI shots (Assign script dialog)
-Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy fresh" -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" "$local\Ships\Bushy fresh" -Recurse
 # carries CS, for the GUI shots (tag-replace confirmation when assigning FS)
-Copy-Item "$realBp\Bushy nuke trigger script" "$local\Ships\Bushy cs" -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" "$local\Ships\Bushy cs" -Recurse
 $r = Run @('tag', 'Ships/Bushy cs', '--code', 'CS', '--pb', '#0')
 Check "setup: Bushy cs tagged [CS]" ($r.Code -eq 0 -and ([IO.File]::ReadAllText("$local\Ships\Bushy cs\bp.sbc") -match '<CustomName>Programmable Block \[CS\]</CustomName>')) $r.Out
 
@@ -390,8 +397,8 @@ Check "workshop: summary counts" ($r.Out -match '2 workshop script') $r.Out
 
 # a grid with an older copy of the workshop script, one with an older FS build, untagged
 $wsBp = "$local\Ws\Sorter ship"; $oldFs = "$local\Ships\Old FS"
-Copy-Item "$realBp\Bushy nuke trigger script" $wsBp -Recurse
-Copy-Item "$realBp\Bushy nuke trigger script" $oldFs -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" $wsBp -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" $oldFs -Recurse
 SetPb0 $wsBp (FakeWs 'Isy' 24 3) 'Sorter'
 $fsText = [IO.File]::ReadAllText("$sb\scripts\Flight Systems\script.cs")
 SetPb0 $oldFs ($fsText.Substring(0, [int]($fsText.Length * 0.8))) 'Flight PB'
@@ -427,7 +434,7 @@ $t = [IO.File]::ReadAllText("$oldFs\bp.sbc")
 Check "local update with tagging: PB renamed with [FS] and stamped" ($r.Code -eq 0 -and $t -match '<CustomName>Programmable Block \[FS\]</CustomName>' -and $t -match '// FS [0-9a-f]{7}') $r.Out
 Check "local update: one snapshot, B5 deleted" ($snapA.Count -eq 1 -and -not (Test-Path "$oldFs\bp.sbcB5")) "new snapshots: $($snapA.Count)"
 $csOld = "$local\Ships\Cs old"
-Copy-Item "$realBp\Bushy nuke trigger script" $csOld -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" $csOld -Recurse
 SetPb0 $csOld ($fsText.Substring(0, [int]($fsText.Length * 0.8))) 'Gunner [CS]'
 $hcs = Hash "$csOld\bp.sbc"
 $r = Run @('find-grids', 'FS')
@@ -459,7 +466,7 @@ Check "v7: workshop links lists it" ($r.Code -eq 0 -and $r.Out -match 'Isy Inven
 
 # mark only: another grid with an older copy, notes file only
 $wsMark = "$local\Ws\Sorter marked"
-Copy-Item "$realBp\Bushy nuke trigger script" $wsMark -Recurse
+Copy-Item "$($srcOf['Bushy nuke trigger script'])" $wsMark -Recurse
 SetPb0 $wsMark (FakeWs 'Isy' 22 4) 'Cargo sorter'
 $hm = Hash "$wsMark\bp.sbc"
 $snapB = SnapIds
@@ -521,7 +528,7 @@ $o = & "$fr\bpo.exe" config 2>&1 | Out-String
 Check "first run moves settings.json from next to the exe into data\" ((Test-Path "$fr\data\settings.json") -and -not (Test-Path "$fr\settings.json") -and $o -match 'data:') $o
 
 # old-named data: a blueprint with setest-bp.json, a project with setest.json, an old app folder with settings.json, bpindex.json and setest.log
-$oldBp = "$local\Ships\OldNotes"; Copy-Item "$realBp\chip" $oldBp -Recurse
+$oldBp = "$local\Ships\OldNotes"; Copy-Item "$($srcOf['chip'])" $oldBp -Recurse
 Remove-Item "$oldBp\bpo-notes.json" -Force -ErrorAction SilentlyContinue
 WriteJson ([ordered]@{ family = 'OldNotes'; notes = 'from the old file name' }) "$oldBp\setest-bp.json"
 $oldPrj = "$sb\proj\OM"; New-Item -ItemType Directory $oldPrj | Out-Null
@@ -643,6 +650,36 @@ Check "v11 dupes --families: Rover family: baseline Rover_4 says the family has 
 Check "v11 dupes --families: Rover and Rover_2 are older versions" ($r.Out -match 'older\s+Near/Rover\s.*older than "Rover_5"' -and $r.Out -match 'older\s+Near/Rover_2\s') $r.Out
 Check "v11 dupes --families: the family's newest (Rover_5) is not offered" ($r.Out -notmatch 'older\s+Near/Rover_5' -and $r.Out -match 'Near/Rover_5\s.*newest version of the family \(kept\)') $r.Out
 Check "v11: the family dry run left the library alone" ((Hash "$local\Near\Frigate\bp.sbc") -eq $near)
+
+# ---------------- v12: subgrid / part of a fuller blueprint ----------------
+function WriteBpMulti($dir, $grids) {   # $grids: list of @(gridId, ids)
+  New-Item -ItemType Directory $dir -Force | Out-Null
+  $gs = ($grids | ForEach-Object { $blocks = ($_[1] | ForEach-Object { & $bk9 $_ $_ }) -join ''; "<CubeGrid><SubtypeName /><EntityId>$($_[0])</EntityId><GridSizeEnum>Large</GridSizeEnum><CubeBlocks>$blocks</CubeBlocks><DisplayName>g</DisplayName></CubeGrid>" }) -join ''
+  $name = Split-Path $dir -Leaf
+  $x9 = "<?xml version=`"1.0`"?>`n<Definitions xmlns:xsd=`"http://www.w3.org/2001/XMLSchema`" xmlns:xsi=`"http://www.w3.org/2001/XMLSchema-instance`"><ShipBlueprints><ShipBlueprint xsi:type=`"MyObjectBuilder_ShipBlueprintDefinition`"><Id Type=`"MyObjectBuilder_ShipBlueprintDefinition`" Subtype=`"$name`" /><DisplayName>Morto</DisplayName><CubeGrids>$gs</CubeGrids></ShipBlueprint></ShipBlueprints></Definitions>"
+  [IO.File]::WriteAllText("$dir\bp.sbc", $x9, (New-Object Text.UTF8Encoding $false))
+}
+# like Daniel's Turret 4 railgun: the full turret has 3 grids, the newer "hinge part" is only the top subgrid
+WriteBpMulti "$local\TurretTest\Turret 4 railgun" @(@(8101, (9001..9006)), @(8102, (9101..9102)), @(8103, (9201..9245)))
+Start-Sleep -Milliseconds 40
+WriteBp9 "$local\TurretTest\Turret 4 railgun hinge part" 8103 (9201..9245)
+$r = Run @('dupes', '--families')
+Check "v12 subgrid: the full turret is kept (baseline) although it is older" ($r.Out -match '(?s)\nTurret 4 railgun\s+\(\d+ versions.*?keep\s+TurretTest/Turret 4 railgun\s') $r.Out
+Check "v12 subgrid: the newer hinge part is 'PART', not a near duplicate" ($r.Out -match 'PART\s+TurretTest/Turret 4 railgun hinge part') $r.Out
+Check "v12 subgrid: the why says only the subgrid of the full turret (1 of 3 grids)" ($r.Out -match 'only the subgrid of "Turret 4 railgun" \(1 of 3 grids\)') $r.Out
+$r = Run @('dupes', '--parts', '--no-refresh')
+Check "v12 dupes --parts: lists the hinge part with the full turret as the full blueprint" ($r.Code -eq 0 -and $r.Out -match '(?s)part\s+TurretTest/Turret 4 railgun hinge part.*?full\s+TurretTest/Turret 4 railgun\s') $r.Out
+Check "v12 dupes --parts: says the part is newer and the full one is the baseline" ($r.Out -match 'the part is newer' -and $r.Out -match 'full = Baseline \(kept\)') $r.Out
+
+# ---- v12: every dialog has a Cancel button; Esc / ✕ = Cancel; Cancel is not the default unless destructive ----
+$r = Run @('dialog-audit')
+Check "v12 dialogs: dialog-audit passes (every dialog has Cancel, Esc/✕ = Cancel)" ($r.Code -eq 0 -and $r.Out -match '0 break the Cancel rule') $r.Out
+Check "v12 dialogs: 'Clean up first?' has Cancel next to Clean up first and Continue anyway" ($r.Out -match 'Clean up first\? \(CleanupAdviceDialog\).*\r?\n\s+buttons:.*Cancel') $r.Out
+$srcDir = Join-Path $PSScriptRoot '..\src\SEBlueprintOrganizer'
+if (Test-Path $srcDir) {
+  $choiceMb = @(Get-ChildItem $srcDir -Recurse -Filter *.cs | Select-String -Pattern 'MessageBoxButtons\.(YesNo|OKCancel|YesNoCancel|RetryCancel|AbortRetryIgnore)')
+  Check "v12 dialogs: no Yes/No, OK/Cancel or Yes/No/Cancel message boxes left (all use ChoiceDialog)" ($choiceMb.Count -eq 0) (($choiceMb | ForEach-Object { $_.Path + ':' + $_.LineNumber }) -join ', ')
+}
 
 # ---------------- real blueprints untouched ----------------
 $same = $true; foreach ($k in $before.Keys) { if (-not (Test-Path $k) -or (Hash $k) -ne $before[$k]) { $same = $false; Write-Host "changed: $k" } }

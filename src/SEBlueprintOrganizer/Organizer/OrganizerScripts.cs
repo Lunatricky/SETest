@@ -199,8 +199,8 @@ namespace SEBlueprintOrganizer
         void FetchWorkshopTitles()
         {
             if (_ws == null || _ws.Scripts.Count == 0) return;
-            if (MessageBox.Show(this, "Ask the public Steam web API for the titles of " + _ws.Scripts.Count + " workshop scripts?\n\nOnly the workshop item ids are sent (no account, no key). The titles are saved in workshop-titles.json next to the app.",
-                "Get titles from Steam", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, "Ask the public Steam web API for the titles of " + _ws.Scripts.Count + " workshop scripts?\n\nOnly the workshop item ids are sent (no account, no key). The titles are saved in workshop-titles.json next to the app.",
+                "Get titles from Steam", false, "Get titles")) return;
             var ids = _ws.Scripts.Select(w => w.Id).ToList();
             Bg("Getting workshop titles from Steam", () => WorkshopScripts.FetchTitles(ids, Cli.TitlesPath), n =>
             {
@@ -231,7 +231,7 @@ namespace SEBlueprintOrganizer
             var list = string.Join("\n", todo.Take(14).Select(l => "• " + (l.E.RelPath ?? l.E.Name) + "  #" + l.Pb + " " + (l.PbInfo != null ? l.PbInfo.Name : l.Link.Name)));
             var text = sum + ".\n\nWrite the current Script.cs of " + w.Title + " into:\n" + list + (todo.Count > 14 ? "\n… +" + (todo.Count - 14) + " more" : "") +
                        "\n\nEach blueprint gets one snapshot in .history first, is checked afterwards and restored if the check fails.";
-            if (MessageBox.Show(this, text, "Update linked blueprints", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, text, "Update linked blueprints", false, "Update")) return;
             var picks = todo.Select(l => new GridMatch { E = l.E, Pb = l.Pb }).ToList();
             RunFindUpdate(src, picks, false);
         }
@@ -408,8 +408,8 @@ namespace SEBlueprintOrganizer
             var bottom = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft, BackColor = Theme.Bg, Padding = new Padding(0, 8, 0, 0) };
             _ok = Theme.Button("Update selected", true);
             _ok.Click += (o, e) => Confirm();
-            var close = Theme.Button("Close"); close.Click += (o, e) => DialogResult = DialogResult.Cancel;
-            bottom.Controls.Add(_ok); bottom.Controls.Add(close);
+            var close = Theme.Button("Cancel"); close.Click += (o, e) => DialogResult = DialogResult.Cancel;
+            bottom.Controls.Add(close); bottom.Controls.Add(_ok);
             if (Ws)
             {
                 // v7: record / remove the link in the sidecar only (no bp.sbc write; the notes file is snapshotted first)
@@ -489,7 +489,7 @@ namespace SEBlueprintOrganizer
             {
                 var lines = other.Take(12).Select(m => "• " + (m.E.RelPath ?? m.E.Name) + "  #" + m.Pb + " '" + m.PbName + "' carries " + string.Join(", ", m.OtherTags) + " -> '" + "(default name) " + R.Script.PbTag + "'");
                 var msg = Plural.N(other.Count, "selected PB") + " carry another project's tag. Replace it with " + R.Script.PbTag + "?\n\n" + string.Join("\n", lines) + (other.Count > 12 ? "\n… +" + (other.Count - 12) + " more" : "") + "\n\nNo = leave those PBs out.";
-                var a = MessageBox.Show(this, msg, "Replace tags?", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+                var a = ChoiceDialog.Ask(this, msg, "Replace tags?", false, ChoiceDialog.Action("Replace", DialogResult.Yes), ChoiceDialog.Action("Leave those PBs out", DialogResult.No));
                 if (a == DialogResult.Cancel) return;
                 if (a == DialogResult.No) { t = t.Except(other).ToList(); bps = t.GroupBy(m => m.E.Path, StringComparer.OrdinalIgnoreCase).ToList(); if (t.Count == 0) return; }
                 else ReplaceTags = true;
@@ -499,7 +499,7 @@ namespace SEBlueprintOrganizer
                           : "tag " + Plural.N(t.Count(m => !m.Tagged), "PB") + " with " + R.Script.PbTag + " and push the current " + R.Script.Code + " build to " + Plural.N(t.Count, "PB") + " (missing Custom Data defaults filled from recipe.json when there is one)";
             var text = "Update " + Plural.N(bps.Count, "blueprint") + ": " + what + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
                        "\n\nEach blueprint gets one snapshot in .history before it is written, is checked afterwards and restored if the check fails.";
-            if (MessageBox.Show(this, text, "Update selected", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, text, "Update selected", false, "Update")) return;
             Picks = t;
             DialogResult = DialogResult.OK;
         }
@@ -514,7 +514,7 @@ namespace SEBlueprintOrganizer
             var text = (unlink ? "Remove the recorded link to " : "Record in the notes file that these PBs use ") + R.Script.Title + " (workshop " + R.Script.Workshop.Id + ")" + (unlink ? " from " : ": ") +
                        Plural.N(t.Count, "PB") + " in " + Plural.N(bps.Count, "blueprint") + ".\n\n" + list + (bps.Count > 14 ? "\n… +" + (bps.Count - 14) + " more" : "") +
                        "\n\nOnly bpo-notes.json changes; bp.sbc, PB names and Custom Data stay as they are (a snapshot of the blueprint is taken first).";
-            if (MessageBox.Show(this, text, unlink ? "Unlink selected" : "Record link only", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return;
+            if (!ChoiceDialog.OkCancel(this, text, unlink ? "Unlink selected" : "Record link only", false, unlink ? "Unlink" : "Record link")) return;
             Picks = t;
             DialogResult = unlink ? DialogResult.No : DialogResult.Yes;
         }
