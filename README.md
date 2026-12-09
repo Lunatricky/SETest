@@ -230,6 +230,17 @@ powershell -STA -ExecutionPolicy Bypass -File tools\bpo-gui-shots.ps1   # window
 - **v12 Abort.** Batch delete (Duplicates tab, Families dialog) and clearing nested projections run in the background with progress "n of m" and an **Abort** button in the status strip. Abort stops after the blueprint being worked on finishes (each one is snapshot-then-write), then a summary lists done, skipped and not started. The CLI: Ctrl+C does the same for `bpo delete`, `bpo clean-projections --library` and `bpo family delete-older/keep` (exit code 3 when stopped).
 - **v12 Cancel.** Every dialog that offers actions has a **Cancel** button that does nothing (Esc and ✕ are Cancel too); Yes/No-style message boxes were replaced by `ChoiceDialog`. `bpo dialog-audit` checks every dialog.
 
+## v12b: "Docked in X" and filters on Duplicates, History and Projections
+
+- **"Docked in X".** A blueprint that is only a subgrid part of a much bigger build with a *different* name/family (for example "Atmo medium miner" inside "Areion") gets the status **Docked in X** in its own colour. It stays listed in its own family, is never offered for deletion and is never selected automatically (not by "Select all duplicates" and not by "Select all older versions"). Only same-family cases (such as "Turret 4 railgun hinge part" in "Turret 4 railgun") stay **Part of X**, with the full blueprint kept.
+- **The full blueprint is listed alongside.** Wherever a part or a docked blueprint is shown in a family, the full blueprint is listed in that family too, as a "full" row (status **Full blueprint (kept)**), even when it belongs to another family.
+- **CLI.** `bpo dupes --parts` prints the counts `same family ("Part of"): n   different family ("Docked in"): m`. In the families output, docked rows are labelled `DOCK` and companion rows `full`.
+- **Filters…** On the Duplicates, History and Projections tabs a **Filters…** button sits right after the search box. The button shows how many filters are active ("Filters… (n)"). Each active filter appears as a removable label ("Type: docked in   ✕") on the same row, right after the button; click a label to remove that filter. The head row keeps its 12 px gap to the table.
+  - **Duplicates:** Type (exact, near, older version, part of, docked in), Matched by (grid or blocks), Folder (local or Workshop), and **Selected only**.
+  - **History:** Action (edit, delete, move, notes, restore), a date range (from / to), and **Blueprint no longer exists**.
+  - **Projections:** Nesting depth (1, 2, 3 or more), Projectors (1, 2–5, 6 or more), Projected grid size (Small, Large, Mixed) and Folder (local or Workshop).
+  - Filters are combined with each other and with the search text (all must match). The "Clear all filters" entry in the drop-down resets them.
+
 ## Layout
 
 - `src\SEBlueprintOrganizer.Core`: settings (`AppSettings.cs`), file locations (`AppPaths.cs`), `Migration.cs`, manifests, git stamp, blueprint XML (`Blueprint.cs`, streaming readers `BlueprintInfo.cs`, `BlueprintIndex.cs`, `BlueprintScan.cs` on the shared projector-aware walker `BlueprintWalk.cs`), INI sections, push (`Pusher.cs`, `PusherNotes.cs`), watcher, `Sidecar.cs` (the notes file), `Families.cs`, `Recipe.cs`, `Plural.cs`. Shared by both front ends.

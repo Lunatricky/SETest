@@ -141,5 +141,88 @@ namespace SEBlueprintOrganizer.Core.Tests
             Check("clean: the cleared one has no nested projections and a snapshot", BlueprintIndex.Parse(rows[0].Path).NestedProj == 0 && b2.Items[0].Outcome != null && b2.Items[0].Outcome.Snapshot != null);
             Check("clean: the others keep their nested projections", rows.Skip(1).All(e => BlueprintIndex.Parse(e.Path).NestedProj == 1));
         }
+
+        static void DockedTests()
+        {
+            // same family (grid identity puts the hinge part into "Turret 4 railgun"): "Part of"
+            var full = PartE("Turret 4 railgun", "Turret 4 railgun", Range(1, 19), new[] { "g-base", "g-mid", "g-top" }, "hf", 10, 53);
+            var part = PartE("Turret 4 railgun hinge part", "Turret 4 railgun", Range(1, 11), new[] { "g-top" }, "hp", 20, 45);
+            // different family: a miner sitting inside a big base
+            var baseB = PartE("Big base", "Big base", Range(500, 60), new[] { "bb1", "bb2", "bb3", "bb4" }, "hbb", 30, 5000);
+            var miner = PartE("Atmo miner", "Atmo miner", Range(500, 12), new[] { "bb3" }, "hm", 31, 240);
+            var all = new List<BpEntry> { full, part, baseB, miner };
+            var groups = Duplicates.Find(all);
+            var fams = DupFamilies.Build(all, groups);
+            var rows = fams.SelectMany(f => f.Rows).ToList();
+            var pr = rows.First(r => r.E == part && !r.Companion);
+            var mr = rows.First(r => r.E == miner && !r.Companion);
+            Eq("same family: the hinge part is 'Part of'", DupKind.Part, pr.Kind);
+            Eq("different family: the miner is 'Docked in'", DupKind.Docked, mr.Kind);
+            Eq("status text part", "Part of Turret 4 railgun", SubgridParts.StatusText(pr.PartOf));
+            Eq("status text docked", "Docked in Big base", SubgridParts.StatusText(mr.PartOf));
+            var mf = fams.First(f => f.Rows.Contains(mr));
+            Eq("the docked one stays in its own family", "Atmo miner", mf.Name);
+            var comp = mf.Rows.FirstOrDefault(r => r.Companion && r.E == baseB);
+            Check("the full blueprint (Big base) is listed alongside the docked one", comp != null);
+            Check("the companion says it is the full blueprint", comp != null && comp.Why.Contains("the full blueprint (kept)") && comp.Why.Contains("docked in it"), comp == null ? "" : comp.Why);
+            Check("docked: no check box", !mr.CanSelect);
+            Check("companion: no check box", comp != null && !comp.CanSelect);
+            var sel = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            DupFamilies.SelectAll(fams, sel); DupFamilies.SelectOlder(fams, sel);
+            Check("Select all duplicates / older versions never select a docked one or a companion", !sel.Contains(miner.Path) && !sel.Contains(baseB.Path) && !sel.Contains(part.Path));
+            Eq("docked counted in its family", 1, mf.DockedCount);
+        }
+
+        static void TabFilterTests()
+        {
+            var d = new DupFilters();
+            var full = PartE("Turret 4 railgun", "Turret 4 railgun", Range(1, 19), new[] { "g-base", "g-mid", "g-top" }, "hf", 10, 53);
+            var part = PartE("Turret 4 railgun hinge part", "Turret 4 railgun", Range(1, 11), new[] { "g-top" }, "hp", 20, 45);
+            var all = new List<BpEntry> { full, part };
+            var fams = DupFamilies.Build(all, Duplicates.Find(all));
+            var pr = fams.SelectMany(f => f.Rows).First(r => r.E == part);
+            Check("no filter: everything passes", d.Passes(pr, false));
+            d.Type.Selected.Add(DupFilters.Docked);
+            Check("type docked: a 'Part of' row is hidden", !d.Passes(pr, false));
+            d.Type.Selected.Add(DupFilters.Part);
+            Check("type part of (or docked): the part row is shown", d.Passes(pr, false));
+            d.Matched.Selected.Add(DupFilters.ByBlocks);
+            Check("matched by blocks: a grid-subset part is hidden", !d.Passes(pr, false));
+            d.Matched.Selected.Clear(); d.Matched.Selected.Add(DupFilters.ByGrid);
+            Check("matched by grid: the grid-subset part is shown", d.Passes(pr, false));
+            d.SelectedOnly = true;
+            Check("selected only: an unselected row is hidden", !d.Passes(pr, false));
+            Check("selected only: a selected row is shown", d.Passes(pr, true));
+            Eq("folder: local", "local", DupFilters.FolderOf("Ships/Nau"));
+            Eq("folder: workshop", "Workshop", DupFilters.FolderOf("Workshop/123/Nau"));
+            Eq("chip text", "Type: part of, docked in", d.Type.ChipText);
+
+            var h = new HistoryFilters();
+            Eq("trigger delete", "delete", HistoryFilters.ActionOf("Before delete of Nau"));
+            Eq("trigger move", "move", HistoryFilters.ActionOf("Before move to Ships"));
+            Eq("trigger notes", "notes", HistoryFilters.ActionOf("Before saving notes"));
+            Eq("trigger restore", "restore", HistoryFilters.ActionOf("Before restore of Nau"));
+            Eq("trigger edit", "edit", HistoryFilters.ActionOf("Before Update scripts"));
+            var s1 = new SnapshotInfo { Trigger = "Before delete of Nau", Created = "2026-12-01T10:00:00Z" };
+            h.Action.Selected.Add(HistoryFilters.Delete);
+            Check("history action delete passes", h.Passes(s1, true));
+            h.From = new DateTime(2026, 12, 5);
+            Check("history date from later: hidden", !h.Passes(s1, true));
+            h.From = null; h.GoneOnly = true;
+            Check("gone only: existing blueprint hidden", !h.Passes(s1, true));
+            Check("gone only: missing blueprint shown", h.Passes(s1, false));
+
+            var p = new ProjectionFilters();
+            var e = new BpEntry { Name = "Carrier", RelPath = "Ships/Carrier" };
+            var st = new ProjectionStats { Depth = 2, Projectors = 3, ProjectedSize = "Small" };
+            Check("no projection filter: passes", p.Passes(e, st));
+            p.Depth.Selected.Add(ProjectionFilters.D2);
+            Check("depth 2 passes", p.Passes(e, st));
+            p.Projectors.Selected.Add(ProjectionFilters.P6);
+            Check("projectors 6+ hides 3", !p.Passes(e, st));
+            p.Projectors.Selected.Clear();
+            p.Size.Selected.Add(ProjectionFilters.Large);
+            Check("size Large hides Small", !p.Passes(e, st));
+        }
     }
 }

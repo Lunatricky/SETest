@@ -533,12 +533,23 @@ Call $f 'ShowTab' @('lib'); Pump 300
 function V10Check($name, [bool]$ok) { if (-not $ok) { throw "v10 check failed: $name" }; Write-Host "ok  $name" }
 Add-Type -Namespace Bpo -Name Win -MemberDefinition '[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t); [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);'
 # presses a button of the next message box with this title (the box is off-screen, centred on the off-screen window)
+# all buttons inside a form (also used by AutoAnswer, which can fire early, so keep it above)
+function ButtonsOf($root) { $res = @(); foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button]) { $res += $c }; $res += ButtonsOf $c }; $res }
 function AutoAnswer($title, $button) {
   $script:ans = @{ T = $title; B = $button; N = 0 }
   $script:ansTimer = New-Object System.Windows.Forms.Timer; $script:ansTimer.Interval = 250
   $script:ansTimer.Add_Tick({
     $script:ans.N++
     $h = [Bpo.Win]::FindWindow('#32770', $script:ans.T)
+    if ($h -eq [IntPtr]::Zero) {
+      # v12: choice prompts are ChoiceDialog forms, not message boxes
+      $cd = @([System.Windows.Forms.Application]::OpenForms | ? { $_.Text -eq $script:ans.T -and $_.GetType().Name -eq 'ChoiceDialog' })
+      if ($cd.Count -gt 0) {
+        $want = $script:ans.B
+        $btn = @(ButtonsOf $cd[0] | ? { $_.Text -eq $want -or ($want -eq 'OK' -and $_.Text -ne 'Cancel') }) | select -First 1
+        if ($btn -ne $null) { $btn.PerformClick(); $script:ansTimer.Stop(); return }
+      }
+    }
     if ($h -ne [IntPtr]::Zero) { $b = [Bpo.Win]::FindWindowEx($h, [IntPtr]::Zero, 'Button', $script:ans.B); if ($b -ne [IntPtr]::Zero) { [Bpo.Win]::SendMessage($b, 0xF5, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; $script:ansTimer.Stop() } }
     if ($script:ans.N -gt 60) { $script:ansTimer.Stop() }
   })
@@ -592,8 +603,9 @@ $dg = (Get $f '_dupGrid').psobject.BaseObject
 $fams = FieldRaw $f '_dupFams'
 V10Check 'item 4: some families are listed' ($fams.Count -gt 0)
 $allOk = $true; $baseSet = @{}; $copySet = @{}; $exactSet = @{}
-foreach ($fm in $fams) { $hasCopy = $false; foreach ($r in $fm.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Exact' -or $k -eq 'Near') { $hasCopy = $true; $copySet[$r.E.Path] = 1; if ($k -eq 'Exact') { $exactSet[$r.E.Path] = 1 } }; if ($k -eq 'Baseline') { $baseSet[$r.E.Path] = 1 } }; if (-not $hasCopy) { $allOk = $false } }
-V10Check 'item 4: every listed family holds an exact or near copy' $allOk
+foreach ($fm in $fams) { $hasCopy = $false; foreach ($r in $fm.Rows) { $k = $r.Kind.ToString(); if ($k -eq 'Part' -or $k -eq 'Docked') { $hasCopy = $true }
+  if ($k -eq 'Exact' -or $k -eq 'Near') { $hasCopy = $true; $copySet[$r.E.Path] = 1; if ($k -eq 'Exact') { $exactSet[$r.E.Path] = 1 } }; if ($k -eq 'Baseline') { $baseSet[$r.E.Path] = 1 } }; if (-not $hasCopy) { $allOk = $false } }
+V10Check 'item 4: every listed family holds an exact or near copy (v12: or a part / docked)' $allOk
 $heads = 0; for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily') { $heads++ } }
 V10Check 'item 4: one family row per family (the same rows as the Library table)' ($heads -eq $fams.Count)
 $dupPanel = (Get $f '_dupPanel').psobject.BaseObject
@@ -609,7 +621,7 @@ V10Check 'item 4: Select all duplicates selects every copy' ($ticked.Count -eq $
 $bad = $false; foreach ($p in $ticked) { if ($baseSet.ContainsKey($p) -and -not $copySet.ContainsKey($p)) { $bad = $true } }
 V10Check 'item 4: no baseline is selected' (-not $bad)
 $tc = $dg.Columns['tick'].Index; $okHead = $true
-for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily' -and [string]$dg.Rows[$i].Cells[$tc].Value -ne 'Checked') { $okHead = $false } }
+for ($i = 0; $i -lt $dg.Rows.Count; $i++) { if ($dg.Rows[$i].Tag -ne $null -and $dg.Rows[$i].Tag.GetType().Name -eq 'DupFamily' -and @($dg.Rows[$i].Tag.Duplicates).Count -gt 0 -and [string]$dg.Rows[$i].Cells[$tc].Value -ne 'Checked') { $okHead = $false } }
 V10Check 'item 4: every family box shows all selected' $okHead
 Shot $f '74-duplicates-select-all'
 (FindButton $dupPanel 'Select none').PerformClick(); Pump 400
@@ -781,7 +793,8 @@ $fams = FieldRaw $f '_dupFams'
 $dupRow = $null; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.E.Path -eq $mv.E.Path) { $dupRow = $r } } }
 V11Check 'B: Duplicates tab: the same blueprint is listed, in the same family as the Library table' ($dupRow -ne $null -and $dupRow.Family -eq $found)
 V11Check 'B: Duplicates tab: its why says it was grouped by grid identity' ($dupRow.Why -like '*grouped by grid identity*own family: *')
-$sameAll = $true; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { $pl = $place[$r.E.Path]; if ($pl -eq $null -or $pl.Family -ne $r.Family) { $sameAll = $false } } }
+$sameAll = $true; foreach ($fm in $fams) { foreach ($r in $fm.Rows) { if ($r.Companion) { continue }   # v12b: the full blueprint listed alongside a docked one stays in its own family
+  $pl = $place[$r.E.Path]; if ($pl -eq $null -or $pl.Family -ne $r.Family) { $sameAll = $false } } }
 V11Check 'B: every Duplicates row sits in the family the Library resolution gives it' $sameAll
 
 # --- C2: older versions
@@ -857,9 +870,12 @@ V11Check 'C1: Projections: the right-click menu acts on the highlighted' ((MenuH
 Shot $f '87-projections-multi-select'
 Call $f 'ShowTab' @('lib'); Pump 500
 
+# v12b: remove the Abort copies an earlier run left in the sandbox (they are copies of the full turret and would become its "whole")
+$sbLocal0 = [Environment]::ExpandEnvironmentVariables((Get $s 'BlueprintsDir'))
+if ((Test-Path (Join-Path $sbLocal0 'AbortShot')) -and ((Resolve-Path $sbLocal0).Path -like "$env:TEMP\*")) { Remove-Item (Join-Path $sbLocal0 'AbortShot') -Recurse -Force; Call $f 'RefreshIndex' @(); Pump 4000 }
+
 # ============ v12: subgrid parts, search on Duplicates / History / Projections, abort, Cancel on every dialog (prepared, not run this round) ============
 function V12Check($name, [bool]$ok) { if (-not $ok) { throw "v12 check failed: $name" }; Write-Host "ok  $name" }
-function ButtonsOf($root) { $res = @(); foreach ($c in $root.Controls) { if ($c -is [System.Windows.Forms.Button]) { $res += $c }; $res += ButtonsOf $c }; $res }
 
 # --- 1: subgrid part in the Duplicates tab
 Call $f 'ShowTab' @('dup'); Pump 1200
@@ -913,6 +929,154 @@ foreach ($d in $dialogs) {
   Shot $d.psobject.BaseObject '91-cleanup-advice-cancel'
   $d.psobject.BaseObject.Close()
 }
+
+# ============ v12b: docked, filters, Abort mid-batch, end summary, Cancel dialogs ============
+function DupRows($g) { @($g.Rows | ? { $_.Tag -ne $null -and $_.Tag.GetType().Name -eq 'DupRow' }) }
+function ChipLabels($bar) { @($bar.Controls | ? { $_ -is [System.Windows.Forms.Label] -and $_.AccessibleName -like 'Filter *' }) }
+function GapCheck($name, $head, $grid) {
+  # HeadLayout is internal, so measure on screen: the top of the table minus the lowest visible control in the head
+  $gap = (ScreenRect $grid.psobject.BaseObject).Top - (Lowest $head.psobject.BaseObject)
+  V12Check ("v12b: $name head gap is at least 12 px (was $gap)") ($gap -ge 12)
+}
+
+# --- docked
+Call $f 'ShowTab' @('dup'); Pump 1200
+$dg = (Get $f '_dupGrid').psobject.BaseObject
+$docked = @(DupRows $dg | ? { $_.Tag.Kind.ToString() -eq 'Docked' })
+V12Check 'v12b: the Duplicates tab has a "Docked in" row (Tiny miner)' (@($docked | ? { $_.Cells['dup'].Value -eq 'Docked in Big base carrier' }).Count -ge 1)
+V12Check 'v12b: the docked row is not selectable' (@($docked | ? { $_.Tag.CanSelect }).Count -eq 0)
+$comp = @(DupRows $dg | ? { $_.Tag.Companion -and $_.Tag.E.Name -eq 'Big base carrier' })
+V12Check 'v12b: the full blueprint (Big base carrier) is listed alongside the docked one' ($comp.Count -ge 1)
+$turretPart = @(DupRows $dg | ? { $_.Tag.Kind.ToString() -eq 'Part' -and $_.Tag.E.Name -eq 'Turret 4 railgun hinge part' })
+V12Check 'v12b: the same-family hinge part is still "Part of Turret 4 railgun"' (@($turretPart | ? { $_.Cells['dup'].Value -eq 'Part of Turret 4 railgun' }).Count -ge 1)
+if ($docked.Count -ge 1) { $dg.FirstDisplayedScrollingRowIndex = [Math]::Max(0, $docked[0].Index - 1); Pump 600 }   # show the docked row and its full blueprint in the shot
+Shot $f '92-duplicates-docked-in-with-full-blueprint'
+
+# --- filters on Duplicates
+$fb = (Get $f '_dupFilterBar').psobject.BaseObject
+$fbtn = $fb.Button
+$bar = $fbtn.Parent
+$ds = (Get $f '_dupSearch').psobject.BaseObject
+V12Check 'v12b: Duplicates has a "Filters…" button right after the search box' ($fbtn.Text -eq 'Filters…' -and $bar.Controls.IndexOf($fbtn) -eq $bar.Controls.IndexOf($ds) + 1)
+$all = $dg.Rows.Count
+$flt = (Get $f '_dupFilters').psobject.BaseObject
+$flt.Type.Selected.Add('docked in') | Out-Null
+$fb.Refresh(); Pump 800
+$chips = @(ChipLabels $bar)
+V12Check 'v12b: the active filter shows as a removable label "Type: docked in"' ($chips.Count -eq 1 -and $chips[0].Text -like 'Type: docked in*')
+$rows = @(DupRows $dg)
+V12Check 'v12b: the type filter "docked in" shows the docked row' (@($rows | ? { $_.Tag.Kind.ToString() -eq 'Docked' }).Count -ge 1)
+V12Check 'v12b: the type filter "docked in" hides parts and duplicates' (@($rows | ? { $_.Tag.Kind.ToString() -eq 'Part' -or $_.Tag.Kind.ToString() -eq 'Near' -or $_.Tag.Kind.ToString() -eq 'Exact' }).Count -eq 0)
+V12Check 'v12b: the full blueprint stays next to the docked row under the filter' (@($rows | ? { $_.Tag.Companion }).Count -ge 1)
+GapCheck 'Duplicates (filter label)' $bar.Parent $dg
+Shot $f '93-duplicates-filter-docked-label'
+$ds.Text = 'turret'; Pump 900
+V12Check 'v12b: search "turret" plus filter "docked in" shows nothing (they combine)' (@(DupRows $dg).Count -eq 0)
+Shot $f '94-duplicates-filter-and-search'
+$ds.ClearAndFocus(); Pump 800
+$chips[0].GetType().GetMethod('OnClick', $BF).Invoke($chips[0], @([EventArgs]::Empty)) | Out-Null
+Pump 800
+V12Check 'v12b: clicking the label removes the filter and all rows are back' ($dg.Rows.Count -eq $all -and @(ChipLabels $bar).Count -eq 0)
+$fb.GetType().GetMethod('ShowDropDown', $BF).Invoke($fb, @()) | Out-Null
+Pump 600
+$drop = $fb.GetType().GetField('_drop', $BF).GetValue($fb)
+Shot $drop '95-duplicates-filters-dropdown'
+$drop.Close(); Pump 300
+
+# --- filters on History and Projections
+Call $f 'ShowTab' @('hist'); Call $f 'LoadHistory' @(); Pump 1500
+$hfb = (Get $f '_histFilterBar').psobject.BaseObject
+$hbar = $hfb.Button.Parent
+$hs = (Get $f '_histSearch').psobject.BaseObject
+$hg = (Get $f '_histGrid').psobject.BaseObject
+V12Check 'v12b: History has a "Filters…" button right after the search box' ($hbar.Controls.IndexOf($hfb.Button) -eq $hbar.Controls.IndexOf($hs) + 1)
+$hf = (Get $f '_histFilters').psobject.BaseObject
+$hbefore = $hg.Rows.Count
+$hf.Action.Selected.Add('delete') | Out-Null
+$hfb.Refresh(); Pump 800
+V12Check 'v12b: History action filter "delete" shows a label and only delete snapshots' (@(ChipLabels $hbar).Count -eq 1 -and $hg.Rows.Count -le $hbefore -and @($hg.Rows | ? { $_.Tag -ne $null -and $_.Tag.Trigger -notmatch 'delete' }).Count -eq 0)
+GapCheck 'History (filter label)' $hbar.Parent $hg
+Shot $f '96-history-filter-action-delete'
+$hf.Clear(); $hfb.Refresh(); Pump 500
+
+Call $f 'ShowTab' @('proj'); Pump 1200
+$pfb = (Get $f '_projFilterBar').psobject.BaseObject
+$pbar = $pfb.Button.Parent
+$ps = (Get $f '_projSearch').psobject.BaseObject
+V12Check 'v12b: Projections has a "Filters…" button right after the search box' ($pbar.Controls.IndexOf($pfb.Button) -eq $pbar.Controls.IndexOf($ps) + 1)
+$pfb.GetType().GetMethod('ShowDropDown', $BF).Invoke($pfb, @()) | Out-Null
+Pump 600
+$pdrop = $pfb.GetType().GetField('_drop', $BF).GetValue($pfb)
+Shot $pdrop '97-projections-filters-dropdown'
+$pdrop.Close(); Pump 300
+
+# --- Abort mid-batch and the end summary (sandbox only)
+$env:BPO_NO_PROMPT = '1'; $env:BPO_BATCH_DELAY_MS = '2500'
+$abortBps = @()
+foreach ($n in 'Abort shot 1', 'Abort shot 2', 'Abort shot 3') {
+  $d = Join-Path $sbLocal "AbortShot\$n"
+  if (Test-Path $d) { Remove-Item $d -Recurse -Force }
+  Copy-Item (Join-Path $sbLocal 'TurretTest\Turret 4 railgun') $d -Recurse
+  $abortBps += $d
+}
+Call $f 'RefreshIndex' @(); Pump 5000
+$list = New-Object System.Collections.Generic.List[SEBlueprintOrganizer.Core.BpEntry]
+foreach ($e in (FieldRaw $f 'Entries')) { if ($e.RelPath -like 'AbortShot/*') { $list.Add($e) } }
+V12Check 'v12b: three sandbox blueprints for the abort shot' ($list.Count -eq 3)
+Call $f 'ShowTab' @('dup'); Pump 800
+Call $f 'DeleteBlueprints' @(, $list)
+$ab = (Get $f '_abortBtn').psobject.BaseObject
+$t0 = [DateTime]::Now
+while (-not $ab.Available -and ([DateTime]::Now - $t0).TotalSeconds -lt 10) { Pump 200 }
+V12Check 'v12b: the Abort button is shown while the batch delete runs' ($ab.Available)
+Pump 1500
+$status = (Get $f '_status').psobject.BaseObject
+V12Check ('v12b: the status shows the progress "Deleting n of m" (' + $status.Text + ')') ($status.Text -match 'Deleting \d of \d')
+Shot $f '98-abort-button-mid-batch-delete'
+$ab.PerformClick(); Pump 300
+V12Check 'v12b: after Abort the button says it is stopping' ($ab.Text -like 'Stopping*')
+$t0 = [DateTime]::Now
+while ($ab.Available -and ([DateTime]::Now - $t0).TotalSeconds -lt 30) { Pump 300 }
+Pump 800
+$sum = @([System.Windows.Forms.Application]::OpenForms | ? { $_.GetType().Name -eq 'BatchSummaryDialog' })
+V12Check 'v12b: the end summary is shown' ($sum.Count -ge 1)
+$left = @($abortBps | ? { Test-Path $_ }).Count
+V12Check ("v12b: the batch stopped after the current blueprint (left: $left of 3)") ($left -ge 1 -and $left -lt 3)
+if ($sum.Count -ge 1) {
+  $txt = (@($sum[0].Controls | ? { $_ -is [System.Windows.Forms.Label] }) | % { $_.Text }) -join ' '
+  V12Check ('v12b: the summary says "Stopped after k of 3: … not started" (' + ($txt -replace '\s+', ' ') + ')') ($txt -match 'Stopped after \d of 3:.*not started')
+  $sum[0].Location = New-Object System.Drawing.Point -20000, 100
+  Shot $sum[0] '99-end-summary-stopped'
+  $sum[0].Close()
+}
+Remove-Item Env:\BPO_BATCH_DELAY_MS
+foreach ($d in $abortBps) { if (Test-Path $d) { Remove-Item $d -Recurse -Force } }   # sandbox only: don't leave turret copies behind
+if (Test-Path (Join-Path $sbLocal 'AbortShot')) { Remove-Item (Join-Path $sbLocal 'AbortShot') -Recurse -Force }
+Call $f 'RefreshIndex' @(); Pump 4000
+
+# --- Cancel dialogs
+function ShotDialog($d, $name, $expect, [bool]$destructive = $false) {
+  $d = $d.psobject.BaseObject
+  $prob = $audit.GetMethod('Check', $BF).Invoke($null, @('', $d, $destructive, $false)).Problem   # destructive: Cancel may be the default
+  V12Check ("v12b: $name has a Cancel button and Esc/✕ = Cancel" + $(if ($prob) { " ($prob)" } else { '' })) ($prob -eq $null)
+  $bs = @(ButtonsOf $d | % { $_.Text })
+  foreach ($x in $expect) { V12Check "v12b: $name has the button '$x'" ($bs -contains $x) }
+  $d.StartPosition = 'Manual'; $d.Location = New-Object System.Drawing.Point -20000, 100
+  $d.Show(); Pump 400
+  Shot $d $name
+  $d.Close(); Pump 200
+}
+$mk = $exe.GetType('SEBlueprintOrganizer.ChoiceDialog').GetConstructors($BF)[0]
+$pairT = [System.Collections.Generic.KeyValuePair[string, System.Windows.Forms.DialogResult]]
+$acts = [Array]::CreateInstance($pairT, 1)
+$acts.SetValue((New-Object $pairT ('Snapshot and delete', [System.Windows.Forms.DialogResult]::Yes)), 0)
+$cd1 = $mk.Invoke(@('Snapshot and delete?', "Snapshot and delete 3 blueprints?`n`nEach one is snapshotted to .history first.", $true, $acts))
+ShotDialog $cd1 '100-choice-dialog-destructive-cancel-default' @('Cancel', 'Snapshot and delete') $true
+$acts2 = [Array]::CreateInstance($pairT, 2)
+$acts2.SetValue((New-Object $pairT ('Replace', [System.Windows.Forms.DialogResult]::Yes)), 0)
+$acts2.SetValue((New-Object $pairT ('Leave those PBs out', [System.Windows.Forms.DialogResult]::No)), 1)
+$cd2 = $mk.Invoke(@('Replace tags?', 'Some PBs carry another project''s tag.', $false, $acts2))
+ShotDialog $cd2 '101-choice-dialog-three-choices' @('Cancel', 'Replace', 'Leave those PBs out')
 
 Call $f 'ShowTab' @('lib'); Pump 500
 Write-Host ("shots in $Out")

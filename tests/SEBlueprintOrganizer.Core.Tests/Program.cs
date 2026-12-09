@@ -54,6 +54,8 @@ namespace SEBlueprintOrganizer.Core.Tests
                 new KeyValuePair<string, Action>("BatchRun", BatchRunTests),
                 new KeyValuePair<string, Action>("BatchAbortPaths", BatchAbortPathTests),
                 new KeyValuePair<string, Action>("TabSearch", TabSearchTests),
+                new KeyValuePair<string, Action>("Docked", DockedTests),
+                new KeyValuePair<string, Action>("TabFilters", TabFilterTests),
                 new KeyValuePair<string, Action>("CdMerge", CdMergeTests),
                 new KeyValuePair<string, Action>("Snapshots (zip)", () => SnapshotTests("zip")),
                 new KeyValuePair<string, Action>("Snapshots (7z)", () => SnapshotTests("7z")),

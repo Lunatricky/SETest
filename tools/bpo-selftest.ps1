@@ -671,6 +671,17 @@ $r = Run @('dupes', '--parts', '--no-refresh')
 Check "v12 dupes --parts: lists the hinge part with the full turret as the full blueprint" ($r.Code -eq 0 -and $r.Out -match '(?s)part\s+TurretTest/Turret 4 railgun hinge part.*?full\s+TurretTest/Turret 4 railgun\s') $r.Out
 Check "v12 dupes --parts: says the part is newer and the full one is the baseline" ($r.Out -match 'the part is newer' -and $r.Out -match 'full = Baseline \(kept\)') $r.Out
 
+# ---- v12b: "Docked in X" (a part inside a much bigger build of another family) and the full blueprint listed alongside ----
+WriteBpMulti "$local\DockTest\Big base carrier" @(@(8301, (9301..9330)), @(8302, (9331..9360)), @(8303, (9361..9390)), @(8304, (9391..9420)))
+Start-Sleep -Milliseconds 40
+WriteBp9 "$local\DockTest\Tiny miner" 8303 (9361..9370)
+$r = Run @('dupes', '--families')
+Check "v12b docked: a part in a different family is 'DOCK', not 'PART'" ($r.Out -match 'DOCK\s+DockTest/Tiny miner') $r.Out
+Check "v12b docked: the full blueprint (Big base carrier) is listed alongside it" ($r.Out -match '(?s)DockTest/Big base carrier\s+\d+ blocks\s+the full blueprint \(kept\): Tiny miner is docked in it') $r.Out
+Check "v12b docked: the same-family hinge part stays 'PART'" ($r.Out -match 'PART\s+TurretTest/Turret 4 railgun hinge part') $r.Out
+$r = Run @('dupes', '--parts', '--no-refresh')
+Check "v12b dupes --parts: counts same family (Part of) and different family (Docked in)" ($r.Out -match 'same family \("Part of"\): 1\s+different family \("Docked in"\): 1') $r.Out
+
 # ---- v12: every dialog has a Cancel button; Esc / ✕ = Cancel; Cancel is not the default unless destructive ----
 $r = Run @('dialog-audit')
 Check "v12 dialogs: dialog-audit passes (every dialog has Cancel, Esc/✕ = Cancel)" ($r.Code -eq 0 -and $r.Out -match '0 break the Cancel rule') $r.Out
